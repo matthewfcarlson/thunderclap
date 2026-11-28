@@ -4194,3 +4194,27 @@ queue shots, the player's settings, TAA, 1280x960):
 - Checks: coop:16000:2 and :3 all hashes equal with and without HULK_COOP_SHIM=seed=7,delay=40,jitter=20,loss=3
   (112610, 112622; HEAD 112609 in 112623 / 112624); coop_loop.sh 3 peers COOP_LOOP_MB=28, plain and shimmed, PASS;
   play3 records identical to HEAD's to 60,000 (112625, control 112609).
+
+## 2026-11-28 wvk2: the far field's template was sometimes a decal
+
+- The lead's Bazzite run (a68f6fd, Vulkan + validation, every remastered option, far_field=1) had `HULK_RM_BIND_CHECK`
+  report `far field rooms draw of vs_rm_decal|fs_px_decal left s_rmDecalDepth (stage 6) unbound` from present 43,349.
+  Reproduced on Metal (112608, mac2, same settings): the far field's template (the frame's first room draw of the pass
+  with the most room draws last frame) was a game decal (66/66, blend, no depth write, kind 0), already switched to
+  Lasting Decals' fit program in `late()`; its depth sampler is bound only by `decals bind` (order 90), after the far
+  field's hook (10) submitted its copies (here ~50 a frame, ~310 on the device). Two causes: decal buffers match rooms
+  by position (the decals are copies of the collision triangles they lie on), and the far field compared sink views
+  (`p.pass`), which a split changes: when the post-split view held the most matched draws (the 85 decals among them),
+  its first matched draw, a decal, became the template. Earlier in the run decals and blended rooms were templates too,
+  while the fit was not live (no unbound sampler, but the far rooms drawn with the decal's combiner).
+- Fix (farfield.cpp): only opaque, depth-writing room draws count and template; passes by `rm::currentGamePass()`. Metal
+  pair 112630 (cand 112628 vs HEAD 112627, mac2, 1280x960, play3 to 47,000, HULK_HUD_RES=2): bind check 0 unbound over
+  the run (HEAD: 21,651 from 43,349); shots 43,400/43,500/43,700/46,000 differ only in edge noise (<= 0.02% of pixels
+  over 8): the far rooms at that place are hidden by the street's buildings. play3 null records identical to HEAD's to
+  56,500 (112631).
+- Cost (`HULK_FARFIELD_AB=30` 112632, `HULK_DECAL_AB=30` 112633, both on studio (M2 Ultra), 1280x960, every remastered
+  option, play3 frames 38,400-49,800): far field +0.14 ms GPU, +0.31 ms render thread, 0.12 ms main thread for ~373 far
+  draws a frame; Lasting Decals +0.12 ms GPU, +0.05 ms render thread. Nothing out of line on the Macs: the device's
+  14-15 fps over 38,400-50,400 under Khronos validation is most likely the per-draw validation cost of the far field's
+  ~370 extra draws (and the other runner passes' ~350), not a far field bug; the merge of far groups into ~100 draws
+  (docs/far-field.md plan 1) is what would cut it.

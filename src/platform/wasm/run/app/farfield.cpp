@@ -778,11 +778,19 @@ class FarFieldPass final : public rm::Pass {
         m_roomDraws++;
         if (ref->room < s_cur->rooms.size())
             s_cur->rooms[ref->room].drawnRecently = 0;
-        if (p.viewMode == 0 && rm::passIsScene(p.pass))
-            m_passRooms[p.pass]++;
-        // the template: the frame's first room draw in the scene pass that drew the most room draws last frame (the
-        // world: other scene passes draw rooms too, the map's for one)
-        if (m_drewThisFrame || !p.modelview || p.viewMode != 0 || !rm::passIsScene(p.pass) || p.pass != m_worldPass)
+        // (wvk2) only opaque room draws count and template: the game's decals (66-vertex copies of the collision
+        // triangles around a hit, blended, no depth writes) share the rooms' positions, so their buffers match rooms
+        // too. A decal taken as the template drew the far rooms through its program (Lasting Decals' fit, whose depth
+        // copy was never bound for them) and its blend. The pass is the game's id: a split (decals' depth copy, AO,
+        // contact shadows) moves the rest of the world pass to a new view, whose first draws are the decals.
+        bool opaque = !p.state.blend && p.state.depthWrite;
+        uint16_t game = rm::currentGamePass();
+        if (opaque && p.viewMode == 0 && rm::passIsScene(p.pass))
+            m_passRooms[game]++;
+        // the template: the frame's first opaque room draw in the scene pass that drew the most of them last frame
+        // (the world: other scene passes draw rooms too, the map's for one)
+        if (m_drewThisFrame || !opaque || !p.modelview || p.viewMode != 0 || !rm::passIsScene(p.pass) ||
+            game != m_worldPass)
             return;
         m_drewThisFrame = true;
         // the camera: rooms are in world space, so the room draw's modelview is the view (row vectors)
@@ -792,6 +800,9 @@ class FarFieldPass final : public rm::Pass {
             cam[i] = -(t[0] * m[4 * i + 0] + t[1] * m[4 * i + 1] + t[2] * m[4 * i + 2]);
         float r = (m_drawDistance + 25.0f) * 1.3f;
         unsigned n = 0;
+        if (m_abOff)
+            return;
+        double t0 = abOn() ? nowMs() : 0.0;
         m_rooms = m_resident = m_near = 0;
         for (auto& room : s_cur->rooms) {
             if (room.groups.empty())
@@ -830,11 +841,14 @@ class FarFieldPass final : public rm::Pass {
             }
         }
         m_lastDraws = n;
+        if (abOn())
+            m_abMain += nowMs() - t0, m_abDraws += n;
     }
     void frame() override
     {
         if (!m_on)
             return;
+        abCost();
         m_drewThisFrame = false;
         unsigned most = 0;
         for (auto& c : m_passRooms)
@@ -863,14 +877,51 @@ class FarFieldPass final : public rm::Pass {
     }
 
   private:
+    // HULK_FARFIELD_AB=N: the far rooms not drawn and drawn in turns of N presented frames (GPU and render thread
+    // time a frame; main thread: the draw hook's submits)
+    static int abFrames()
+    {
+        static int n = -1;
+        if (n < 0)
+            n = getenv("HULK_FARFIELD_AB") ? atoi(getenv("HULK_FARFIELD_AB")) : 0;
+        return n;
+    }
+    static bool abOn() { return abFrames() > 0; }
+    void abCost()
+    {
+        int n = abFrames();
+        if (n <= 0)
+            return;
+        const bgfx::Stats* st = bgfx::getStats();
+        if (st && m_abFrame > 2 && st->gpuTimerFreq > 0 && st->gpuTimeEnd > st->gpuTimeBegin) {
+            int i = m_abOff ? 0 : 1;
+            m_abGpu[i] += 1e3 * (double)(st->gpuTimeEnd - st->gpuTimeBegin) / (double)st->gpuTimerFreq;
+            m_abCpu[i] += 1e3 * (double)(st->cpuTimeEnd - st->cpuTimeBegin) / (double)st->cpuTimerFreq;
+            m_abN[i]++;
+        }
+        if (++m_abFrame >= (unsigned)n) {
+            m_abFrame = 0;
+            m_abOff = !m_abOff;
+            if (++m_abTurns % 20 == 0 && m_abN[0] && m_abN[1])
+                fprintf(stderr, "hulk-app: far field cost: GPU %.3f ms off, %.3f ms on; render thread %.3f / %.3f ms; "
+                        "main thread %.3f ms on, %.0f far draws a frame (%u / %u frames, %ux%u)\n",
+                        m_abGpu[0] / m_abN[0], m_abGpu[1] / m_abN[1], m_abCpu[0] / m_abN[0], m_abCpu[1] / m_abN[1],
+                        m_abMain / m_abN[1], m_abDraws / m_abN[1], m_abN[0], m_abN[1],
+                        st ? (unsigned)st->width : 0, st ? (unsigned)st->height : 0);
+        }
+    }
+    bool m_abOff = false;
+    unsigned m_abFrame = 0, m_abTurns = 0, m_abN[2] = {0, 0};
+    double m_abGpu[2] = {0, 0}, m_abCpu[2] = {0, 0}, m_abMain = 0, m_abDraws = 0;
+
     bool m_on = false, m_drewThisFrame = false;
     bool m_debug = getenv("HULK_FARFIELD_DEBUG") && *getenv("HULK_FARFIELD_DEBUG") == '1';
     float m_drawDistance = 270.0f;
     unsigned m_unmatchedWrites = 0, m_roomDraws = 0, m_bufDraws = 0, m_calls = 0, m_transient = 0;
     unsigned m_matches = 0, m_lastDraws = 0, m_frames = 0, m_rooms = 0, m_resident = 0, m_near = 0;
     std::unordered_map<int, int> m_locVotes;
-    std::unordered_map<uint16_t, unsigned> m_passRooms;   // this frame's room draws by scene pass
-    uint16_t m_worldPass = 0xffff;
+    std::unordered_map<uint16_t, unsigned> m_passRooms;   // this frame's opaque room draws by game scene pass
+    uint16_t m_worldPass = 0xffff;                        // (the game's pass id)
 };
 HULK_RM_REGISTER_PASS(FarFieldPass);
 

@@ -62,6 +62,15 @@ All of it is an rm pass (rm_pass.h); the module's memory is never read or writte
   disc, props and cars missing, on every renderer). `makePending` now keeps 1,536 of each pool for the game and makes
   the biggest groups first (downtown: ~2,500 of 6,750) and only the textures those name; the log line says how many.
 - `HULK_FARFIELD_DEBUG=1` draws the far field magenta and untextured, to see it in a screenshot.
+- **The template is an opaque room draw of the world's game pass** (wvk2): the game's decals (CDecalQueue's 66-vertex
+  copies of the collision triangles around a hit) share the rooms' positions, so their buffers match rooms too. Only
+  opaque, depth-writing room draws count towards the world pass and can be the template, and passes are counted by
+  the game's id (`rm::currentGamePass`), not the sink view, which a split (the decals' depth copy, AO, contact
+  shadows) changes mid-pass. Before, when the post-split view held the most matched draws, a decal became the template
+  and the far rooms went through Lasting Decals' fit program with its depth copy unbound (`HULK_RM_BIND_CHECK`: play3
+  43,349-43,800) and the decal's blend.
+- `HULK_FARFIELD_AB=N`: the far rooms skipped and drawn in turns of N presented frames; `far field cost:` lines give
+  GPU and render-thread time off / on, the draw hook's main-thread time and far draws a frame (cumulative).
 
 The game state is unchanged with it on (checkpoint records byte-identical in the scripted run and in play3).
 
