@@ -96,15 +96,22 @@ HEAD control 112389:
   8, the same as the control against itself (112392: max 4 at f17,170, max 2 at f56,570): run-to-run noise.
 - Cost (metal-ab 112386, studio, `HULK_WATER_AB=30`, play3 to 56,500, 17,947 of 25,380 water-on frames with water
   drawn): GPU 2.036 -> 2.136 ms by bgfx's timer (+0.10 ms; it reads ~1.8x high, so ~0.06 ms real), render thread +0.02 ms.
-- play4 (`play4:N` tests with the Metal environment passed by hand: build/wwater1/scripts/play4metal.sh; the metal test
-  kinds replay play3 only) replays to 91,000 with the row on; its outskirts sea is drawn (76,335..77,486) but never seen.
+- play4 (`play4:N` tests with the Metal environment passed by hand: build/wwater1/scripts/play4metal.sh; since wplay5
+  `metal:play4:FRAMES:SHOTS`) replays to 91,000 with the row on; its outskirts sea is drawn (76,335..77,486) but never
+  seen. wplay5 (112712, every remastered default, `HULK_WATER_LOG=1`, to 91,500): every water draw past play3 is the
+  blended sea (no opaque draw: the river is never drawn); its clipped area is 5-24% of the view only around 76,700..
+  76,920 (the jump out of the city, the sea behind the terrain: no shot shows it) and again after the playthrough's last
+  input (91,518).
 - The shaders compile for metal, spirv and essl (tools/rm_shaders.py's shaderc with the same arguments).
 
 ## Not done yet
 
 - The river, the dam's lake and the daytime sea are not on screen in play3 or play4: the daylight look (sun glint, the
   blue sky in the Fresnel term) and the opaque river's path are checked only on the disc's data and by the program's
-  code paths, not in a picture. A save in the outskirts (c02m01 onwards) or at the dam would show them.
+  code paths, not in a picture. play4 is in the outskirts by day (c02m01) from ~76,950 but never goes near the river:
+  the river is rooms os_day r301..r304, r334, r364, r394, r425/426, r457/458, r460 and r489 (the rooms whose data names
+  WATEROS), which a later session has to walk to (the dusk outskirts are c06m00..c07m02); the dam's
+  lake is the_dam_night, mission c07m03 only (docs/playthrough.md "Reaching the daytime city").
 - Opaque water has no shore (foam, soft edge, clear shallows): it is drawn among the rooms, before its banks' depth.
 - The sea drawn among the sky's draws (before the rooms, a few frames in play3) takes no copies and no screen-space
   reflection that frame (its projection is the sky's).

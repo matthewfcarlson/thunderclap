@@ -24,10 +24,11 @@ between jobs, so a rebuild with the same inputs compiles only what changed. The 
 Outputs: wb-out/{summary.json, hulk-aot | hulk-app (+ Hulk.app with bundle), hulk.wasm (spec keep_wasm), link.json,
 compile-summary.json}. Exit status: 0 done, 3 toolchain or inputs missing on the host, 4 a build step failed.
 
-Metal tests (wqgpu1; metal, metal-input, metal-ab): the app with the real Metal renderer, its window hidden, on the
-host's GPU (the queue user is logged in at the console, so a job started over ssh reaches the window server and the
-Metal device directly). One Metal run at a time per host: the daemon dispatches at most `gpu_max` (1) `gpu` jobs per
-host, and every Metal run also holds ~/hulk-jobs/gpu.lock (the wait is reported). Each role's directory keeps
+Metal tests (wqgpu1; metal, metal-input, metal-ab; wplay5: metal / metal-ab of a playthrough, judged by its own
+records): the app with the real Metal renderer, its window hidden, on the host's GPU (the queue user is logged in at
+the console, so a job started over ssh reaches the window server and the Metal device directly). One Metal run at a
+time per host: the daemon dispatches at most `gpu_max` (1) `gpu` jobs per host, and every Metal run also holds
+~/hulk-jobs/gpu.lock (the wait is reported). Each role's directory keeps
 shots/game-N.png (HULK_GFX_SHOT_GAME), stats.txt (the gfxstats: and `... cost:` lines), stdout.txt and, for replays,
 trace.txt.ckref; with a control, shots-diff/ holds |cand - ctl| x4 images and the summary the per-shot differences.
 """
@@ -450,7 +451,11 @@ def test_play3(t, exes, base):
             m.update(gpu_wait_s=gl.wait_s, load=[round(load0, 2), round(load1, 2)])
             res[role].update(m)
             res[role]["ok"] = bool(m["metal"] and (info.get("last_frame") or -1) >= t["frames"]
-                                   and not m["shots_missing"] and (t["kind"] != "metal-ab" or "ab" in m))
+                                   and not m["shots_missing"] and (t["kind"] != "metal-ab" or "ab" in m)
+                                   # (wplay5) a playthrough's records are our own: a Metal replay must give them
+                                   and (ok or not t.get("rec")))
+            if t.get("rec"):
+                res[role]["records_ok"] = ok
         # the records stay in wb-out; the full trace is big: keep its last lines
         tr = os.path.join(out, "trace.txt")
         if os.path.exists(tr) and os.path.getsize(tr) > (4 << 20):

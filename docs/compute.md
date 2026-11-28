@@ -508,7 +508,10 @@ $J $W wait $id; $J $W fetch $id --dest build/ME/metal-$id
 
 - **Kinds.** `metal:FRAMES[:SHOTS]` replays play3 (tools/native_replay.py, as `play3`); `metal-input:FRAMES[:SHOTS]`
   is a free run as `input` (HULK_INPUT, HULK_FRAMES, HULK_HASH_EVERY=10); `metal-ab:FRAMES` is a play3 replay that
-  must be given a `HULK_<PASS>_AB=N` knob with `--test-env`. SHOTS are game frames for `HULK_GFX_SHOT_GAME` (comma
+  must be given a `HULK_<PASS>_AB=N` knob with `--test-env`. `metal:REC:FRAMES[:SHOTS]` and `metal-ab:REC:FRAMES`
+  replay the playthrough REC instead (tools/playthrough.py's NAME, build/playthrough/REC/: its .hrp, its .self.ckref
+  and a from-save playthrough's seed save travel with the job, as for `REC:FRAMES`; wplay5), e.g.
+  `--test metal:play4:91500:76816,89000`. SHOTS are game frames for `HULK_GFX_SHOT_GAME` (comma
   separated, at most 64, each at least 30 frames before FRAMES: the run stops about a second after its target and
   bgfx writes a shot a frame or two late). The job sets `HULK_GFX_RENDERER=metal`, `HULK_GFX_HIDDEN=1`,
   `HULK_GFX_SHOT_DIR`, its own `HULK_APP_DIR` / save / title / user data dirs in the run directory, and
@@ -518,7 +521,9 @@ $J $W wait $id; $J $W fetch $id --dest build/ME/metal-$id
   an `--exe` that is a hulk-app).
 - **Verdict.** A Metal run is ok when it used the Metal device, reached its target frame (or, `metal-input`, exited 0
   with its hashes) and wrote every requested shot (`metal-ab`: and printed its pass's cost line). The records against
-  play3.ckref are reported (`vs_reference`), not judged: play3 alone shows the camera transient from 5,875. With
+  play3.ckref are reported (`vs_reference`), not judged: play3 alone shows the camera transient from 5,875. A
+  playthrough's run is judged by its records too (`records_ok`): REC.self.ckref is our own records, which every
+  renderer must give (play4's first segment, clock rule 1, replays only with Metal; docs/playthrough.md). With
   `--control` the pair is reported, not judged beyond both runs being ok: per shot `identical` or the mean / max channel
   difference and the share of pixels off by more than 8, `records_identical` (replays), and for `metal-input` the game
   hashes (with Metal they include host heap pointers, waud1, so a difference there is not by itself a bug).

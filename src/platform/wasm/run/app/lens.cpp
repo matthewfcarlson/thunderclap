@@ -348,6 +348,9 @@ class LensPass final : public rm::Pass {
         if (flare) {
             float sunUv[2] = {0, 0}, sunAmt = 0;
             bool sun = cam && sunOnScreen(view, proj, sunUv, &sunAmt);
+            if (sun && logOn() >= 3)        // (wplay5: where the sun is on screen, to find the frames that show it)
+                fprintf(stderr, "hulk-app: lens: update %u sun at %.2f,%.2f amount %.2f\n", m_lastUpdate, sunUv[0],
+                        sunUv[1], sunAmt);
             float fu[4][4] = {{1.0f / w, 1.0f / h, m_threshold, 6.0f / qw},
                               {m_ghostGain, m_haloGain, aspect, sun ? sunAmt * m_sunGain : 0.0f},
                               {sunUv[0], sunUv[1], 0, 0},

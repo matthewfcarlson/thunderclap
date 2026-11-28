@@ -187,6 +187,9 @@ class DecalsPass final : public rm::Pass {
             auto o = m_ordinalOf.find(vid);
             if (o != m_ordinalOf.end() && o->second)
                 m_wantOrd[o->second] = x;
+            if (logLevel() >= 2)
+                fprintf(stderr, "hulk-app: decals: texture %016llx made again (ordinal %u, frame %u)\n",
+                        (unsigned long long)x, o != m_ordinalOf.end() ? o->second : 0, m_frames);
         }
     }
     void textureDropped(uint32_t vid) override
@@ -215,6 +218,9 @@ class DecalsPass final : public rm::Pass {
                         m_looks[i].dormant = true;
                         m_dormant[h]++;
                         m_slept++;
+                        if (logLevel() >= 2)
+                            fprintf(stderr, "hulk-app: decals: look %zu stage %d sleeps on texture %016llx (ordinal %u, "
+                                    "frame %u)\n", i, k, (unsigned long long)h, ord, m_frames);
                     } else
                         dropLook((int)i);
                 }
@@ -690,6 +696,9 @@ class DecalsPass final : public rm::Pass {
                 if (!waiting) {
                     L.dormant = false;
                     m_revived++;
+                    if (logLevel() >= 2)
+                        fprintf(stderr, "hulk-app: decals: a look revived on texture %016llx (ordinal %u, frame %u)\n",
+                                (unsigned long long)h, p.stage[k].ordinal, m_frames);
                 }
             }
             m_dormant.erase(h);

@@ -20,6 +20,7 @@ such job per host at a time), hidden window, screenshots, gfxstats and A/B cost 
   ... submit --name ME --target app --test metal:4100:1500,4000          # play3 replay, shots of game frames 1500, 4000
   ... test --name ME --exe NEW --control OLD --test metal:6000:2000,5900  # before/after shots (+ shots-diff/) on one host
   ... test --name ME --exe JOB --test metal-input:1500:1200 [--test-env HULK_INPUT=...]   # scripted free run (30 fps)
+  ... test --name ME --exe JOB --test metal:play4:70000:60000,65000        # a playthrough's replay (wplay5), its shots
   ... test --name ME --exe JOB --test metal-ab:6000 --test-env HULK_LIGHT_AB=30 --test-env HULK_SETTINGS=remastered=1
 Timing on a shared host is approximate (the GPU is exclusive, the CPU is not): compare within one job on one host.
 
@@ -572,8 +573,8 @@ METAL_KINDS = ("metal", "metal-input", "metal-ab")
 SHOT_MAX = 64
 AB_KNOB = re.compile(r"^HULK_[A-Z0-9]+_AB$")
 TEST_USAGE = ("play3:FRAMES, PLAYTHROUGH:FRAMES (tools/playthrough.py's NAME), rolltest:A:B, input:FRAMES[:EVERY], "
-              "coop:FRAMES[:PEERS[:SECOND_JOIN_S]], metal:FRAMES[:SHOTS], metal-input:FRAMES[:SHOTS] or "
-              "metal-ab:FRAMES (SHOTS: game frames, comma-separated)")
+              "coop:FRAMES[:PEERS[:SECOND_JOIN_S]], metal:[PLAYTHROUGH:]FRAMES[:SHOTS], metal-input:FRAMES[:SHOTS] or "
+              "metal-ab:[PLAYTHROUGH:]FRAMES (SHOTS: game frames, comma-separated)")
 TEST_ENV_OK = re.compile(r"^(HULK_[A-Z0-9_]+|SDL_[A-Z0-9_]+)$")
 FETCHED = os.path.join(jobq.JOBS, "wb-fetched.json")
 
@@ -638,7 +639,13 @@ def playthrough_files(name):
 
 def parse_metal(sp, name, kind, f, env, timeout, names):
     """metal:FRAMES[:SHOTS] (a play3 replay), metal-input:FRAMES[:SHOTS] (a HULK_INPUT run), metal-ab:FRAMES (a play3
-    replay timing a pass's HULK_<PASS>_AB turns, which --test-env must name)."""
+    replay timing a pass's HULK_<PASS>_AB turns, which --test-env must name). (wplay5) metal:REC:FRAMES[:SHOTS] and
+    metal-ab:REC:FRAMES replay the playthrough REC (tools/playthrough.py's NAME) instead, judged by its NAME.self.ckref."""
+    rec = None
+    if f and not f[0].isdigit() and kind != "metal-input":
+        if not playthrough_files(f[0]):
+            sys.exit("--test %s: no playthrough %s (build/playthrough/%s/%s.hrp and .self.ckref)" % (sp, f[0], f[0], f[0]))
+        rec, f = f[0], f[1:]
     if not f or not f[0].isdigit() or len(f) > (1 if kind == "metal-ab" else 2):
         sys.exit("--test %s: %s" % (sp, TEST_USAGE))
     frames = int(f[0])
@@ -657,8 +664,11 @@ def parse_metal(sp, name, kind, f, env, timeout, names):
                  % sp)
     if "HULK_GFX_SHOT_GAME" in env:
         sys.exit("--test %s: give the shots in the test (metal:FRAMES:SHOTS), not HULK_GFX_SHOT_GAME" % sp)
-    t = {"kind": kind, "name": re.sub(r"[^A-Za-z0-9_.-]", "_", name or "-".join([kind] + [x.replace(",", "_") for x in f])),
+    t = {"kind": kind, "name": re.sub(r"[^A-Za-z0-9_.-]", "_", name or "-".join(
+        [kind] + ([rec] if rec else []) + [x.replace(",", "_") for x in f])),
          "env": env, "timeout": timeout, "frames": frames, "shots": shots}
+    if rec:
+        t["rec"] = rec
     if t["name"] in names:
         sys.exit("--test: two tests named %s (NAME=...)" % t["name"])
     names.add(t["name"])
@@ -953,7 +963,7 @@ def main():
 
     def test_opts(q):
         q.add_argument("--test", action="append", help="[NAME=]play3:FRAMES | rolltest:A:B | input:FRAMES[:EVERY] | "
-                       "metal:FRAMES[:SHOTS] | metal-input:FRAMES[:SHOTS] | metal-ab:FRAMES")
+                       "metal:[REC:]FRAMES[:SHOTS] | metal-input:FRAMES[:SHOTS] | metal-ab:[REC:]FRAMES")
         q.add_argument("--test-env", action="append", help="HULK_*/SDL_* K=V for every test run")
         q.add_argument("--test-timeout", type=int, default=3600, help="seconds per test run")
     test_opts(p)

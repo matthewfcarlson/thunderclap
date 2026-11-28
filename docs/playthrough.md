@@ -123,10 +123,16 @@ mission (new game, the next / acquired mission, mission select) looks the locati
 
 play3 covers the desert tutorial (c00m01, `desert_tutorial_dusk`, lit like day), then the night city (downtown_night,
 frames ~15,000-28,000) and a third mission from ~33,600 to its end (56,575). The first story missions and the Church hub
-are all night. The day and dusk city come with later story missions (and the c10 side missions); which mission first
-uses `downtown_day` is in init.lua's table, not in the repo, so: **play on through the story**, taking the next story
-mission each time; the city's look changes with the mission. If you have a save further on in the story, a playthrough
-from that save (`--from-save`, above) is the fastest way there.
+are all night. Decoded from init.lua's bytecode (wplay5: Lua 5.0-layout chunks, `AddValidMission` called with two
+constants), the story's locations are: c00m01 / c00m10 desert_tutorial_dusk, c00m02 banners_cabin_day, c01m00..c01m04,
+c01m10, c04m00..c04m04, c04m10/11 downtown_night, c01m05 division_bio_facility_night, c02m00..c02m03 and c05m04
+outskirts_day, c02m04 proving_ground_night, c03m00 / c03m02 / c03m03 downtown_dusk, c03m04 nuclear_power_plant_night,
+c04m05 turning_point_night, c05m01 vault_interior_night, c06m00 / c06m01 / c07m00..c07m02 outskirts_dusk, c06m02
+church_night, c06m03 crossroads_night, c07m03 the_dam_night; the c10 side missions are downtown_night except c10m04,
+05, 12, 22, 23, 25, 28, 35, 39, 40, 45 (outskirts_day) and c10m37 (downtown_dusk). No mission uses `downtown_day`
+(its rooms are on the disc). So: **play on through the story** (or start from a save further on, `--from-save`):
+outskirts by day is chapter 2 (play4 reaches it), the dusk city chapter 3, the dusk outskirts chapters 6-7 and the dam
+c07m03.
 
 ## Tests (wplay4)
 

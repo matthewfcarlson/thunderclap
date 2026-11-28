@@ -310,7 +310,11 @@ nothing blinks. They survive leaving an area and coming back as the game's own d
 world frames in a row with no decal after some, i.e. a mission unloading) drops them, so a new mission starts clean as
 in the game. A decal texture the game drops (an inventory unloaded while only copies use it) puts its copies to
 sleep under the texture's content key (its top level's bytes); when the game makes the same texture again (the area
-loaded again) they are drawn again with it. The game leaves a different texture factor at each decal (fifteen steps)
+loaded again) they are drawn again with it. (wplay5: play3 and play4 to 91,500 with Metal and `HULK_DECAL_LOG=2` drop
+decal textures 20 times; each is either a mission (re)load, the same textures made again in the same frame and the
+game's queue cleared 6-52 frames later, or a front-end stretch, nothing made again and a clear 48-2,239 frames later.
+No decal texture goes while a mission's decals stay, so no look is ever revived in these replays: the revival path is
+still unseen.) The game leaves a different texture factor at each decal (fifteen steps)
 that the decals' combiner never reads; a look ignores it, so the copies batch by texture. Pages take bgfx buffer handles only while 1,536 are
 left for the game (farfield.cpp's reserve).
 
@@ -321,7 +325,8 @@ z-fighting), and faded out where the scene's surface behind it is further away t
 normal (the face from the point's derivatives), from a linear depth copy of the scene taken at the frame's first decal
 (as soft particles take theirs). A decal over a kerb, a step or a gap no longer floats in the air.
 
-Knobs: `HULK_DECAL_LOG=1` (counts every 300 frames), `2` (the first looks), `3` (how new looks differ);
+Knobs: `HULK_DECAL_LOG=1` (counts every 300 frames), `2` (the first looks; each sleep, texture made again and
+revival), `3` (how new looks differ);
 `HULK_DECAL_FIT=floatStart,floatEnd,pull,pullPerDepth,cosFloor`; `HULK_DECAL_AB=N` (copies and fit off/on in turns).
 Linux/Vulkan: the fit program declares the combiner's four stages (the sink binds them for every packet) and
 `s_rmDecalDepth` (stage 6), which the pass binds before each of its own submits and, for the game's decal draws, from a
