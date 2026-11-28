@@ -140,6 +140,15 @@ class WindowsPass final : public rm::Pass {
                 memcpy(m_mats[i], mats[i], sizeof m_mats[i]);
                 *outs[i] = m_mats[i];
             }
+        // wsweep2: the stages the faithful combiner reads beyond the facade (bit 0 stage 1, bit 1 stage 2). A building
+        // drawn with two stages (c1060b6b, TEX TTEX) has no stage 2, and an unbound stage samples white: the shader
+        // took that white for the game's painted window light, so every window of such a tower was lit and alike
+        // (play3 f38000, f50000: the uniform grid)
+        int stages = 1;
+        for (const char* k = p.combinerKey; *k; k++)
+            stages += *k == '|';
+        m_used = (stages > 1 && p.stage[1].texture != kSinkNone ? 1 : 0) +
+                 (stages > 2 && p.stage[2].texture != kSinkNone ? 2 : 0);
         m_q.combinerKey = "";
         m_q.programName = "";
         m_pending = true;
@@ -167,6 +176,7 @@ class WindowsPass final : public rm::Pass {
         if (ht != m_height.end())
             m_footMin = fminf(m_footMin, ht->second.first);
         m_k[3][2] = m_ground < 1e29f ? m_ground : -1e30f;      // (none yet: the foot alone)
+        m_k[3][3] = (float)(1 + m_used);
         rm::uniform("u_rmWin", &m_k[0][0], 4);
         m_q.pipeline = prog;
         m_q.query = kSinkNone;
@@ -207,6 +217,7 @@ class WindowsPass final : public rm::Pass {
     }
     int m_mode = 0;
     bool m_pending = false;
+    int m_used = 3;                         // (the faithful combiner's stages 1 and 2: bits)
     DrawPacket m_q;
     float m_vc[96][4];
     SinkLight m_lights[8];

@@ -59,6 +59,38 @@ anisotropy clean the streets' shimmer; draw distance and reduced fog open up the
   pass, rm::nightAmount): by day the start stays the game's and the end goes x1.15 (the haze back, a little clearer
   than faithful), at night both x2.5 as before (the skyline). `HULK_FOG=dayStart,dayEnd,nightStart,nightEnd` tunes
   the scales, `HULK_FOG_LOG=1` prints the rooms' planes. Crops: build/wsweep1/png/desert-7000.png (never committed).
+- *Second sweep* (wsweep2; Metal shots of play3 with the player's settings pinned, one option group at a time off the
+  full set and over faithful). Crops: build/wsweep2/png/ (never committed).
+  - *A lime pool under a day health orb* (f10000, the tutorial's "Power-ups are also spawned"). The orbs' light
+    (lighting.cpp) had one strength by day and night and the colour 0.45 / 1 / 0.3, a yellow-green: on the sunlit sand
+    it read as a lime floodlight 8 units wide. By day an orb now gives 0.3 of its light (rm::nightAmount; the sun's
+    baked light already fills the ground), and the colour is the faithful sprite's mint green (0.4 / 1 / 0.5).
+  - *The fire at f41000*. The street and the smoke beside the fireball were lit lime (green minus red +20 over the
+    faithful +2). Besides the orbs' colour, a health orb dropped beside the fire was lit twice: by the orbs' light and
+    again by the Night Lights, which took its sprite for a glow (its texture's mean, lime, over 10-18 units, scattered
+    into the smoke by the atmosphere). The Night Lights now leave the orbs' textures to the orbs' light
+    (rm::orbTexture): the smoke beside the fire +11 -> +4 (faithful -2). Still open: the wet street under the fire
+    stays greener than the faithful one (+26 against +3, f41000). No single option owns it: the orb's own light (its
+    design: an orb lights the ground at night, now mint), the reflections of the fireball and the orb in the wet
+    asphalt, HDR's bloom and the grade's vibrance on the greenish asphalt each add a share (all of the Night Lights,
+    orbs, grade, atmosphere and reflections off: +6). A fire-coloured light for the explosions' glows (they are lit
+    as warm white or yellow, 1 / 0.86 / 0.49) is the next step.
+  - *The letterbox bars* (f38000, f50000; possibly the lead's "band along the bottom"). The reflections composited
+    over the bars' rows: the game draws the bars into the scene before its effects, over ground the reflections'
+    G-buffer still holds, so a mirrored city showed in the lower bar. fs_rm_ssrapply.sc now skips rows that are black
+    across the scene copy, as fs_rm_lens.sc does. The light strip across the bottom of f52000 itself is the game's:
+    the faithful picture shows it in that frame only (a road marking under the camera for one frame), as the
+    remastered one does.
+  - *The uniform window grid* (f38000, f50000). Buildings drawn with two texture stages (combiner c1060b6b, TEX
+    TTEX) have no stage 2, and a stage the draw leaves unbound samples white: fs_rm_window.sc took that white for the
+    game's painted window light, so every window of such a tower was "lit by the game" with the same white lamp, a
+    bright uniform grid where the faithful picture has dark glass. windows.cpp now passes which stages the combiner
+    reads (u_rmWin[3].w); such towers keep their own share of lit rooms (a fifth at night).
+  - *Desert walls darker under Cinematic* (f9000-f12000). The grade's own vignette (0.16 by day, 0.22 at night)
+    darkened the frame's edges with the Vignette row Off, and the day contrast's pivot 0.45 pulled the walls' shaded
+    mid-darks (0.15-0.35) down by up to a sixth. Cinematic now has no vignette of its own (the Vignette row is the
+    player's), and by day its pivot is 0.30 and its toe -0.006: the shaded walls keep their level, lit sand and sky
+    gain, blacks still deepen.
 
 ## 2. Three art directions
 
@@ -338,7 +370,7 @@ grade is the step that sets that mood on the whole picture.
 - **What** (display-referred, parametric; fs_rm_grade.sh): exposure; contrast as an S around a pivot that keeps 0 and
   1; split toning (a tint of luminance 1 in the shadows and another in the highlights); saturation plus vibrance (more
   where the colour is weak, so the Hulk's green and skin barely move); a toe (deeper blacks, 0 and 1 kept); a soft
-  vignette. HDR light above 1 passes through untouched.
+  vignette (0 in every preset since wsweep2). HDR light above 1 passes through untouched.
 - **Time of day.** From the rooms' fog colour (as the reflections' night test): luminance 0.12-0.35 blends a night
   look into the day look (downtown night 0.087 is full night, the desert's 0.50 full day).
 - **Presets.**
@@ -347,12 +379,13 @@ grade is the step that sets that mood on the whole picture.
 |---|---|---|---|---|---|---|
 | Natural, day | 1.06 | 1.05 / 0.10 | barely cool | barely warm | 0 | 0 |
 | Natural, night | 1.08 | 1.06 / 0.12 | cool | warm | 0 | 0 |
-| Cinematic, day | 1.18 | 1.07 / 0.30 | teal-blue | warm | 0.16 | 0.012 |
-| Cinematic, night | 1.18 | 1.10 / 0.15 | blue-teal | barely warm (1.03 / 1.00 / 0.95) | 0.22 | 0.010 (exposure 1.08) |
+| Cinematic, day | 1.18 (pivot 0.30) | 1.07 / 0.30 | teal-blue | warm | 0 (wsweep2; was 0.16) | 0.006 |
+| Cinematic, night | 1.18 | 1.10 / 0.15 | blue-teal | barely warm (1.03 / 1.00 / 0.95) | 0 (was 0.22) | 0.010 (exp. 1.08) |
 
   Cinematic is the remastered default: the night city gets cool shadows and warm lit windows and street lights (the
-  classic complementary split of night photography of cities), firmer contrast and a gentle vignette; the desert by day
-  gets a warmer, punchier look without crushing its sky.
+  classic complementary split of night photography of cities) and firmer contrast; the desert by day gets a warmer,
+  punchier look without crushing its sky or darkening its shaded walls. (No preset darkens the corners since wsweep2:
+  that is the Vignette row's, lens.cpp.)
 - Knobs: `HULK_GRADE=contrast,saturation,vibrance,vignette,tints,night` scales the preset (1 each; night < 0 takes the
   fog's estimate, 0..1 forces it); `HULK_GRADE_LOG=1` (the fog, the night estimate, frames graded); `HULK_GRADE_AB=N`.
   `HULK_GRADE_NIGHT=contrast,saturation,vibrance,shadowR,G,B,highlightR,G,B,exposure` replaces Cinematic's night look.

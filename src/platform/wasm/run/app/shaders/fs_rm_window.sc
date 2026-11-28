@@ -22,7 +22,9 @@ $input v_pxbase, v_pxspec, v_fog, v_texcoord0, v_texcoord1, v_texcoord2, v_texco
 //               painted pane, 3 its window light, 4 the reflection, 5 the room types), z the share of rooms lit by
 //               day, w the share lit at night beyond the game's own lit panes
 //   u_rmWin[3]  x the lowest world height of the draw's prim buffer (its foot), y its top, z the street's height (the
-//               lowest foot drawn lately; -1e30 none yet): shops and lobbies stay on the first storey above it
+//               lowest foot drawn lately; -1e30 none yet): shops and lobbies stay on the first storey above it; w 1 +
+//               the stages the faithful combiner reads (bit 0 stage 1, bit 1 stage 2: an unread stage samples white;
+//               0 not known: both)
 #include <bgfx_shader.sh>
 
 SAMPLER2D(s_pddiTex0, 0);
@@ -59,8 +61,9 @@ vec3 winKelvin(float k)
 // UV set) is the window light the game paints at night
 void winStages(vec2 uv1, vec2 uv2, out vec3 refl, out vec3 glow)
 {
-    vec3 t1 = texture2D(s_pddiTex1, uv1).rgb;
-    vec3 t2 = texture2D(s_pddiTex2, uv2).rgb;
+    float used = u_rmWin[3].w > 0.5 ? u_rmWin[3].w - 1.0 : 3.0;
+    vec3 t1 = texture2D(s_pddiTex1, uv1).rgb * step(0.5, mod(used, 2.0));
+    vec3 t2 = texture2D(s_pddiTex2, uv2).rgb * step(1.5, used);
     float g1 = step(3.5, u_vc[49].x), g2 = step(3.5, u_vc[50].x);
     refl = t1 * g1 + t2 * g2;
     glow = t1 * (1.0 - g1) + t2 * (1.0 - g2);

@@ -58,6 +58,11 @@ Health orbs become point lights for the draws around them:
   light's radius (8 units) and a wrapped N.L. For the baked world (unlit draws) the light adds to the vertex colour (the baked
   irradiance) before the combiner's texture modulation, so the ground under an orb glows in its texture's colour.
   Surfaces without normals use the face normal from screen-space derivatives.
+- **Colour and day** (wsweep2): the light is the faithful sprite's mint green (0.4 / 1 / 0.5; it was 0.45 / 1 / 0.3,
+  which read lime on the sand and the city's greenish streets), at full strength at night and 0.3 of it by day
+  (rm::nightAmount: the sun's baked light already fills the ground; play3 f10000 showed a lime pool 8 units wide).
+  The Night Lights skip the orbs' textures (rm::orbTexture): they took an orb's sprite for a glow and lit it a second
+  time, lime and over 10-18 units (f41000). `HULK_LIGHT_ORB=strength,radius,day,r,g,b` tunes them.
 - **Order within a frame:** the world is drawn before the effects, so a frame's orbs are known only after the ground
   is drawn. The lights are kept in world space and applied the next presented frame: each frame's camera (the view
   matrix) is taken from the first static world draw, whose modelview is the view. One presented frame of latency in
@@ -69,8 +74,8 @@ Health orbs become point lights for the draws around them:
 - Lights are render-only state, rebuilt every presented frame from the stream (nothing to snapshot or restore:
   rollback and HULK_ROLLTEST are unaffected), at most 8 per frame (the nearest to the camera). Only opaque draws of
   the world's pass receive them (not the glows themselves, nor the HUD's models, which have a camera of their own).
-- `HULK_LIGHT_LOG=1`: per-pixel draws and lights a frame, and some orb positions; `HULK_LIGHT_ORB=strength,radius`
-  tunes the lights (development). `HULK_LIGHT_TRACE=a:b`: one line for each presented frame a..b (counted from the
+- `HULK_LIGHT_LOG=1`: per-pixel draws and lights a frame, and some orb positions;
+  `HULK_LIGHT_ORB=strength,radius,day,r,g,b` tunes the lights (development). `HULK_LIGHT_TRACE=a:b`: one line for each presented frame a..b (counted from the
   start): the camera, the draws that took the lights, the orbs found (camera space) and the lights applied
   (build/wpol1/scripts/lt.py, lt2.py count the frames where a light goes off and on again).
 

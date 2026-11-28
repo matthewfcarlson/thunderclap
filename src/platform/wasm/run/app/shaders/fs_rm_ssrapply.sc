@@ -4,7 +4,8 @@ $input v_texcoord0
 // half size) is gathered over a disc that grows with the surface's roughness (depth-weighted, so edges stay sharp),
 // weighted by Schlick's Fresnel and the surface's strength, and blended over the scene (source alpha): where no ray
 // hit, the scene keeps the game's own surface (its REFL / sphere-map reflection).
-//   u_rmSsr0, u_rmSsr1, u_rmSsr2.xy as fs_rm_ssr.sc; u_rmSsr2.z the gather's least radius (trace texels; wlook3)
+//   u_rmSsr0, u_rmSsr1, u_rmSsr2.xy as fs_rm_ssr.sc; u_rmSsr2.z the gather's least radius (trace texels; wlook3),
+//             w 1: s_rmTex3 is the scene copy, and a letterbox bar's rows take no reflection (wsweep2)
 //   u_rmSsr3  x the strength of every reflection, y 1: textures have v = 0 at the bottom, zw the trace's texel (uv)
 //   u_rmSsr4  x the gather's radius at roughness 1 (trace texels), y development view (HULK_SSR_SHOW), z F0 of wet
 //             ground, w F0 of the metal-like (environment-mapped) class; glass and stone 0.04
@@ -13,6 +14,7 @@ $input v_texcoord0
 SAMPLER2D(s_rmTex0, 0);         // the G-buffer's depth
 SAMPLER2D(s_rmTex1, 1);         // the G-buffer
 SAMPLER2D(s_rmTex2, 2);         // the traced reflection (rgb x confidence, confidence)
+SAMPLER2D(s_rmTex3, 3);         // the scene as the trace saw it (the letterbox bars' rows)
 uniform vec4 u_rmSsr0;
 uniform vec4 u_rmSsr1;
 uniform vec4 u_rmSsr2;
@@ -37,6 +39,17 @@ vec3 octDecode(vec2 o)
     return normalize(n);
 }
 
+// wsweep2: a letterbox bar's row (the game draws the bars into the scene before its effects, over ground the G-buffer
+// still holds): black across the scene copy, as fs_rm_lens.sc tells them. The reflections drew the city mirrored into
+// the bars (play3 f38000, f50000)
+float ssrBar(float v)
+{
+    float m = 0.0;
+    for (int i = 0; i < 5; i++)
+        m = max(m, dot(texture2DLod(s_rmTex3, vec2(0.1 + 0.2 * float(i), v), 0.0).rgb, vec3_splat(1.0)));
+    return m < 0.004 ? 1.0 : 0.0;
+}
+
 void main()
 {
     vec2 tuv = v_texcoord0.xy;
@@ -49,7 +62,7 @@ void main()
         gl_FragColor = vec4(g.z > 0.0 ? k * saturate(g.z) : vec3_splat(0.0), 1.0);
         return;
     }
-    if (g.z <= 0.0 || d >= 0.99999) {
+    if (g.z <= 0.0 || d >= 0.99999 || (u_rmSsr2.w > 0.5 && ssrBar(tuv.y) > 0.5)) {
         if (show > 1.5)
             gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
         else

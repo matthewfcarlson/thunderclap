@@ -312,6 +312,11 @@ class NightLightsPass final : public rm::Pass {
             return;
         if (p.state.srcBlend != kBlendOne && p.state.srcBlend != kBlendSrcAlpha)
             return;
+        // wsweep2: a health orb's sprite or mesh is the dynamic lights' (lighting.cpp, the orb's own colour and
+        // radius); as a night light too it lit the street around it a second time, lime (its texture's mean) and over
+        // 10-18 units (play3 f41000: the street and smoke beside the fire)
+        if (rm::orbTexture(p.stage[0].texture))
+            return;
         const float* c = p.vertexConstants;
         float centre[3], size = 0, vcol[3] = {1, 1, 1};
         if (p.transient != kSinkNone) {

@@ -60,6 +60,9 @@ and asphalt do not).
    TAA), weighted by Schlick's Fresnel (F0 by class, the grazing peak
    lowered on rough surfaces) and the strength, and blended over the scene (source alpha, colour only). Where no ray
    hit, the game's own surface stays: its `REFL` / sphere-map reflection is the fallback, as it always was.
+   A letterbox bar's rows take none (wsweep2): the game draws the bars into the scene before its effects, over
+   ground the G-buffer still holds, so the city showed mirrored in the lower bar (play3 f38000, f50000). A row black
+   across the scene copy (stage 3, five samples, as fs_rm_lens.sc) is a bar; `u_rmSsr2.w` 1 turns the test on.
 
 Display rates: interp.cpp re-draws every presented frame's draws through rm, so the G-buffer, the trace and the
 composite are made for every presented frame from the interpolated constants; nothing is accumulated across frames

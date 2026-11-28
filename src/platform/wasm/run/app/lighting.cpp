@@ -149,8 +149,9 @@ class LightingPass final : public rm::Pass {
     int order() const override { return 10; }
     void settingsChanged(const rm::Settings& s) override
     {
-        if (const char* e = getenv("HULK_LIGHT_ORB"))            // (tuning: strength, radius)
-            sscanf(e, "%f,%f", &m_dynStrength, &m_dynRadius);
+        if (const char* e = getenv("HULK_LIGHT_ORB"))            // (tuning: strength, radius, day share, colour)
+            sscanf(e, "%f,%f,%f,%f,%f,%f", &m_dynStrength, &m_dynRadius, &m_orbDay, &m_orbColour[0], &m_orbColour[1],
+                   &m_orbColour[2]);
         if (s[rm::kLighting] != m_perPixel || s[rm::kDynLights] != m_dynMode)
             fprintf(stderr, "hulk-app: lighting %s, dynamic lights %s\n", s[rm::kLighting] ? "per-pixel" : "original",
                     s[rm::kDynLights] ? "health orbs" : "off");
@@ -450,13 +451,18 @@ class LightingPass final : public rm::Pass {
             n++;
         }
         std::sort(near, near + n, [](const Near& a, const Near& b) { return a.d2 < b.d2; });
+        // wsweep2: an orb lights the ground fully only at night; by day the sun's baked light already fills it, and
+        // the same light read as a lime floodlight on the desert's sand (play3 f10000)
+        float day = m_orbDay + (1.0f - m_orbDay) * rm::nightAmount();
         for (int k = 0; k < n && k < kMax; k++) {
             const Light& l = *near[k].l;
             float* o = m_dynCam[2 * k];
             for (int i = 0; i < 3; i++)
                 o[i] = m_view[i][0] * l.pos[0] + m_view[i][1] * l.pos[1] + m_view[i][2] * l.pos[2] + m_view[i][3];
             o[3] = l.radius;
-            memcpy(m_dynCam[2 * k + 1], l.colour, sizeof l.colour);
+            for (int i = 0; i < 3; i++)
+                m_dynCam[2 * k + 1][i] = l.colour[i] * day;
+            m_dynCam[2 * k + 1][3] = l.colour[3];
             m_dynCount++;
         }
     }
@@ -509,11 +515,25 @@ class LightingPass final : public rm::Pass {
     } m_mesh = {};                          // an unknown orb-like mesh drawn just before (its sprite may follow)
     void learn(uint64_t sig);
     void orb(const float pos[3], Light* l, uint32_t frame);
+  public:
+    bool orbTexture(uint32_t t) const
+    {
+        if (!m_dynMode || m_abOff)
+            return false;
+        for (uint64_t s : m_orbSigs)
+            if ((uint32_t)s == t)
+                return true;
+        return false;
+    }
+  private:
     float m_view[3][4], m_inv[3][3];
     std::vector<Light> m_found, m_world;
     float m_dynCam[2 * kMax][4];
     int m_dynCount = 0;
     float m_dynStrength = 1.0f, m_dynRadius = 8.0f;
+    // wsweep2: the share of the orbs' light by day; their colour (the faithful sprite's mint green, f19000: it was
+    // 0.45, 1, 0.3, a yellow-green that read lime on the sand and on the city's greenish streets)
+    float m_orbDay = 0.3f, m_orbColour[3] = {0.4f, 1.0f, 0.5f};
     uint32_t m_sprite = kSinkNone;          // the texture of an orb's sprite drawn just before (glow)
     double m_lightsMade = 0, m_framesSeen = 0;
     Programs m_progs;
@@ -600,7 +620,7 @@ void LightingPass::orb(const float pos[3], Light* l, uint32_t frame)
     static int logged;
     if (logOn() && logged < 40 && (frame % 50) == 0)
         logged++, fprintf(stderr, "hulk-app: lighting: orb f%u at %.2f %.2f %.2f\n", frame, pos[0], pos[1], pos[2]);
-    l->colour[0] = 0.45f, l->colour[1] = 1.0f, l->colour[2] = 0.3f, l->colour[3] = 1.0f;
+    l->colour[0] = m_orbColour[0], l->colour[1] = m_orbColour[1], l->colour[2] = m_orbColour[2], l->colour[3] = 1.0f;
 }
 
 // whulk1: the characters' look (fs_px_stage.sh PX_CHAR, docs/lighting.md "Characters"). Every draw of the skin vertex
@@ -790,6 +810,11 @@ class LightDump final : public rm::Pass {
 HULK_RM_REGISTER_PASS(LightDump);
 
 } // namespace
+
+bool rm::orbTexture(uint32_t sinkTexture)
+{
+    return sinkTexture != kSinkNone && s_rmPass_LightingPass.orbTexture(sinkTexture);
+}
 
 // (rm_pass.h) wlinux2: a draw of ours submitted again by another pass: its samplers bound again. wvk1: on every
 // renderer (Metal read zeros for them: the far field's rooms took no shadows or city lights on macOS only)

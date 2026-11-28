@@ -37,12 +37,18 @@ const Look kNaturalNight = {1.08f, 1.06f, 0.12f, 0.40f, {0.96f, 1.00f, 1.06f}, {
                             0.00f, 1.03f, 1.0f, 0.40f, 0.00f};
 // Cinematic: the grounded modern city: firm contrast with a toe, teal-blue shadows and warm highlights (sodium light
 // at night), richer colour where it is weak, a soft vignette
-const Look kCinematicDay = {1.18f, 1.07f, 0.30f, 0.45f, {0.92f, 1.00f, 1.10f}, {1.07f, 1.01f, 0.90f},
-                            0.16f, 1.02f, 1.0f, 0.42f, -0.012f};
+// (wsweep2: no vignette of its own, day or night (it was 0.16 / 0.22): the Vignette row (lens.cpp, wlens1) is the
+// player's, and with it Off the grade still darkened the frame's edges, where the desert's canyon walls stand: play3
+// f9000-f12000 walls 12-20% darker than without the grade)
+// The contrast's pivot by day 0.45 -> 0.30 and its toe -0.012 -> -0.006: around 0.45 the S pulled the walls' shaded
+// mid-darks (0.15-0.35) down by up to a sixth; around 0.30 they keep their level, the lit sand and sky gain, the
+// blacks still deepen
+const Look kCinematicDay = {1.18f, 1.07f, 0.30f, 0.30f, {0.92f, 1.00f, 1.10f}, {1.07f, 1.01f, 0.90f},
+                            0.00f, 1.02f, 1.0f, 0.42f, -0.006f};
 // (wsweep1: vibrance 0.28 -> 0.15 and the highlights' sodium amber 1.09/1.00/0.86 -> 1.03/1.00/0.95: with the night
 // lights on the greenish streets the amber and the vibrance made a yellow-green wash, play3 f41000 / f42000)
 const Look kCinematicNight = {1.18f, 1.10f, 0.15f, 0.38f, {0.88f, 0.99f, 1.14f}, {1.03f, 1.00f, 0.95f},
-                              0.22f, 1.08f, 1.0f, 0.38f, -0.010f};
+                              0.00f, 1.08f, 1.0f, 0.38f, -0.010f};
 
 float lum(const float* c) { return 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]; }
 

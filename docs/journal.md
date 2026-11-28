@@ -4073,3 +4073,28 @@ queue shots, the player's settings, TAA, 1280x960):
   rollbacks identical, across the boot load, PRESSSTART -> GAME, play3's late room/mission loads, the menu re-parse at
   26,655, a three-Hulk co-op load and a Metal free run (pddi hash included); play3 records identical to HEAD's with and without it. Replay records and trace
   lines are written only on the first pass (`ff_ring_resim`). Details: docs/multiplayer.md section 21.
+
+## 2026-11-28 wsweep2: second artefact sweep of the remastered picture (docs/look.md "Second sweep")
+
+- **An unbound texture stage samples white, and white looks like light.** fs_rm_window.sc read stages 1 and 2 of every
+  layeredReflect building as the game's reflection and painted window light; towers drawn with two stages (c1060b6b)
+  have no stage 2, so the sink's white stood in for "every window lit by the game": a bright uniform grid where the
+  faithful glass is dark (f38000, f50000). A pass reading a faithful draw's stages must read only the stages its
+  combiner uses (windows.cpp passes them in u_rmWin[3].w).
+- **One source, two lights.** A health orb was lit by the dynamic lights and again by the Night Lights (its sprite is
+  an additive glow; its texture's mean is lime): a 10-18 unit lime pool that the atmosphere scattered into the fire's
+  smoke at f41000. The Night Lights now skip the orbs' textures (rm::orbTexture). The orbs' light itself was lime
+  (0.45 / 1 / 0.3) and full strength by day (a lime pool on the tutorial's sand, f10000): mint 0.4 / 1 / 0.5, 0.3 by
+  day.
+- **The grade had its own vignette.** Cinematic darkened the corners (0.16 day, 0.22 night) with the Vignette row Off;
+  with the day pivot 0.45 the S also pulled the canyon walls' shaded mid-darks down by up to a sixth. No preset
+  vignette; day pivot 0.30, toe -0.006: walls f9000-f12000 now at or above the faithful level (12000L 90 -> 109,
+  faithful 107).
+- **Letterbox bars took reflections** (the bars are drawn into the scene before the effects, over ground the G-buffer
+  still holds); fs_rm_ssrapply.sc skips rows black across the scene copy. The light strip at f52000 is the game's own
+  (one frame, faithful too).
+- Open: the wet street beside the f41000 fire stays greener than faithful (green minus red +26 against +3); shares from
+  the orb's own light, reflections, HDR bloom and the grade; a fire-coloured light for explosion glows is next.
+- Shader binaries compiled from a lane's workspace into build/third_party/out/rm-shaders reach every lane's builds:
+  compile into a private build tree (the workspace's own build/ with out/rm-shaders a real directory, everything else
+  linked) and submit with that workspace's tools/wasm_build_job.py.
