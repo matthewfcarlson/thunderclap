@@ -567,7 +567,10 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   divides); bgfx Metal has only 16x anisotropy; generated mips and pack replacements live in texpack.cpp, the original
   kept for query draws. Far field (farfield.cpp, docs/far-field.md): the game's room buffers match rooms.rcf by vertex
   position on a quarter-unit grid (prim groups split into buffers, low bits perturbed; downtown day/dusk/night share
-  geometry, so the location is voted). `wasm_app.py bundle` refuses paths outside its own checkout's build/. Never wait
+  geometry, so the location is voted). The far field's template is
+  the frame's first opaque, depth-writing room draw of the world's game pass (`rm::currentGamePass()`): the game's decals
+  share the rooms' positions, and a split moves the rest of the world pass to a new view; a decal as template sent far rooms
+  through Lasting Decals' fit with `s_rmDecalDepth` unbound (play3 43,349; wvk2). `HULK_FARFIELD_AB=N` times it. `wasm_app.py bundle` refuses paths outside its own checkout's build/. Never wait
   with `until ! pgrep -f PAT` in a command containing PAT (it matches itself) (wr2).
   Lighting / Dynamic Lights (wlight1, docs/lighting.md): one runner pass (run/app/lighting.cpp) swaps lit draws to
   per-pixel programs from run/app/shaders (the fragment shader includes the faithful `fs_vp_stage.sh`, one `fs_pxcmb_<hash>`
