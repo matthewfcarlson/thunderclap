@@ -780,6 +780,17 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   hook: passes give HUD/menu draws what they need in `rm::tailBind` (Bazzite VUID-08114 on `s_rmShadowTexture`; SPIR-V
   binding = stage + 2). App jobs embed runner shaders compiled from
   their own sources (wtool1), whatever the shared directory holds.
+  Far field draws (wperf3, docs/far-field.md "Draws"): a location is one vertex buffer, one 32-bit index buffer and texture
+  arrays (one per format/size/levels class, <= 256 layers; per-vertex layers, -1 = white), drawn per bucket's run of far
+  rooms through vs_rm_far/fs_rm_far with the template's constants and frag[6..13] (~40 draws downtown, was ~430; before it
+  the handle pools held only ~1,150 of downtown's 6,706 groups). `DrawPacket::firstIndex` is honoured only under
+  HULK_SINK_OVERLAY. fs_vp_stage.sh's `FS_STAGE_SAMPLERS`/`STAGE_TEX` guards let a runner shader replace the stage
+  samplers (faithful outputs byte-identical).
+  Quality Preset (wperf3, D255, docs/performance.md 3.1): `quality_preset` sets port_settings.c `k_presets`' rows
+  (Desktop = the remastered defaults); a hand change shows Custom. Only a first run (no file) takes the platform default
+  (import `plat_kind`: Linux Handheld Performance, Android Handheld Battery, macOS Desktop; `HULK_PLAT_KIND` in tests with
+  `HULK_SETTINGS_FILE=1`). A new performance-relevant row decides its preset values in `k_presets`; pinning
+  `quality_preset=N` in HULK_SETTINGS pins its rows. Estimates: build/wperf3/model.py.
   Grain without TAA (wlook3): under MSAA or no AA nothing resolves per-pixel noise, so a runner pass never relies on TAA
   to clean it (the reflections' blend gathers >= 1.25 trace texels on Low; AO's rotation is a 4x4 Bayer matrix its 4x4
   blur cancels). With AO on, grass blades draw after it (`rm::grassAfterAo`: an empty world-pass view after the apply);
