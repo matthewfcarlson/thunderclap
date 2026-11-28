@@ -918,6 +918,12 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   the night wash); measure with build/wsweep1/scripts/cast.py. Additive soft sprites take gain 0.6 under HDR
   (particles.cpp): a white-out from stacked flashes is their sum, not the tone curve. A metal test's name goes into the
   shot path: a long `metal:FRAMES:SHOTS` list (30+ frames) writes no shots; name the test (`--test rem=metal:...`).
+  Second sweep (wsweep2, docs/look.md "Second sweep"): a runner pass that reads a faithful draw's texture stages reads only
+  the stages its combiner uses (an unbound stage samples white, and white reads as light: layeredReflect towers c1060b6b
+  have no stage 2, which lit every window alike). An additive glow the dynamic lights own (health orbs: `rm::orbTexture`)
+  is not also a Night Lights source. A pass over the scene leaves letterbox rows alone (rows black across the scene copy,
+  as fs_rm_lens.sc and fs_rm_ssrapply.sc test). The grade has no vignette of its own (the Vignette row owns it). play3's
+  bottom strip at f52000 is the game's own (faithful shows it for that frame).
   Lasting Decals (wdecal1, `rm::kDecals` = 25, run/app/decals.cpp, docs/destruction.md): CDecalQueue is a 100-slot ring
   of 66-vertex buffers; 0x0027f4a0 draws the 85 newest every frame (<=14 adds a frame, no fade); cleared only at mission
   unload (0x001cd410) and world exit (0x00088b80), never on room unload. The runner copies a decal when it drops out of
