@@ -814,6 +814,13 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   Test peers poll the lobby every 700 ms (`HULK_COOP_POLL_MS`; the app idles at 6 s, ~7,500 unpaced frames). coop.c
   removes leavers above the highest slot still playing. Co-op tests use a fresh app key (HULK_NET_KEY), never the
   compiled-in one: a test folder's netplay-test.json is fetched with the job's outputs.
+  Join package (wjoin3, docs/multiplayer.md 18.2): zstd -3 (`HKS1`; run/zstd_dec.c carries the compressor,
+  `hulk_zstd_pack` / `hulk_zstd_unpack`; the co-op code needs no libz). ~90% of a join's bytes are the arena and the dl
+  heaps' chunks in use; zero pages, dead stack and free chunks already pack to nothing, and long windows or higher levels
+  gain 3-9% for 2-80x the time. A good link's join time is the pacer's ramp (1 MB/s, +25% an epoch), not the bytes.
+  `HULK_SNAPSTAT=DIR` (+ `HULK_SNAPSTAT_AT=F,...`, also in replays) writes join packages, snapshots and region maps for
+  tests/net/snapbench.c; `HULK_COOP_ZSTD=L[:WLOG]` is for measurements. coop_loop_test's fake state packs like the game's
+  (a repeating fake state is shrunk away by zstd).
   Rollback ring (wroll2, D253, host/ring.c, docs/multiplayer.md §21): keyframes every K=5 frames at frame-end switches
   share unchanged 4 KB pages (42 MB for 30 frames on play3; 30 whole copies don't fit the 1.5 GB module memory); a
   rollback restores the newest keyframe at or before the frame and resimulates (<= 34 frames). `HULK_ROLLDEEP=A-B[+A-B]:D[:K]`
