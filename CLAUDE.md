@@ -791,6 +791,17 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   (import `plat_kind`: Linux Handheld Performance, Android Handheld Battery, macOS Desktop; `HULK_PLAT_KIND` in tests with
   `HULK_SETTINGS_FILE=1`). A new performance-relevant row decides its preset values in `k_presets`; pinning
   `quality_preset=N` in HULK_SETTINGS pins its rows. Estimates: build/wperf3/model.py.
+  HDR Output (wedr1, D255, `rm::kHdrOutput` = 33, run/app/edr.cpp, docs/hdr-shadows.md "HDR output"): Off / On (EDR) / Auto
+  on Metal with HDR on. The tone map keeps writing SDR; a gain map beside it (fs_rm_edrgain.sc) is applied at the present
+  under the kept tail (hud.cpp holds the tail whenever EDR is on), so effects, grade and lens passes stay SDR and the HUD
+  stays at paper white. The present and sink overlays draw with fs_rm_edrout.sc (sRGB curve -> extended linear Display
+  P3) via `hulk_gfx_sink_present_program`. bgfx's Metal renderer rebuilds the swap chain only on a size or flags change
+  (never format) and drops `BGFX_SWAP_CHAIN_HDR10` without `BGFX_CAPS_HDR10`: `hulk_gfx_sink_back_buffer_edr` narrows it a
+  pixel for one frame and edr.cpp sets the layer's extended range itself. Queue Macs have no EDR screen:
+  `HULK_EDR_HEADROOM=N` simulates one, and shots of the half-float back buffer write `game-N.exr` beside the .tga
+  (build/wedr1/scripts/exr.py). `HULK_EDR_TEST=1` boosts every scene pixel (HUD check), `HULK_EDR_MAX`,
+  `HULK_EDR_SPACE=srgb`, `HULK_EDR_LOG=1`. Upscaler outputs are half floats while EDR is on (RCAS clamps only at 0).
+  Linux/Android HDR output: not built (docs/hdr-shadows.md).
   Grain without TAA (wlook3): under MSAA or no AA nothing resolves per-pixel noise, so a runner pass never relies on TAA
   to clean it (the reflections' blend gathers >= 1.25 trace texels on Low; AO's rotation is a 4x4 Bayer matrix its 4x4
   blur cancels). With AO on, grass blades draw after it (`rm::grassAfterAo`: an empty world-pass view after the apply);
