@@ -935,6 +935,13 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   is not also a Night Lights source. A pass over the scene leaves letterbox rows alone (rows black across the scene copy,
   as fs_rm_lens.sc and fs_rm_ssrapply.sc test). The grade has no vignette of its own (the Vignette row owns it). play3's
   bottom strip at f52000 is the game's own (faithful shows it for that frame).
+  Fire light (wfire1, docs/lighting.md "Fire"): fires and explosions are warm additive particle draws of the world pass
+  (play3: flames 1156, halos 1205, fireballs 1186). nightlights.cpp sums their emitted light (texture mean x vertex colour
+  x area) into fires tracked a few frames and lights them flame-coloured with a render-time flicker in the Night Lights'
+  list whenever Dynamic Lights ("Orbs and Fire") is on, by day too, Night Lights on or off. A glow texture is not an
+  identity (play3's yellow pickups share 1205 with every fire's halo): exclude an orb's glow by texture and place
+  (`rm::orbAt`: an orb within 2 units), and colour a light from its draw's own tint. `HULK_FIRE=strength,dayShare,radius,
+  maxRadius,power,flicker`, `HULK_FIRE_LOG=1|2:A:B`.
   Lasting Decals (wdecal1, `rm::kDecals` = 25, run/app/decals.cpp, docs/destruction.md): CDecalQueue is a 100-slot ring
   of 66-vertex buffers; 0x0027f4a0 draws the 85 newest every frame (<=14 adds a frame, no fade); cleared only at mission
   unload (0x001cd410) and world exit (0x00088b80), never on room unload. The runner copies a decal when it drops out of
