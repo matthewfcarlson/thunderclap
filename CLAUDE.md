@@ -574,8 +574,12 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   per combiner key; pddi shaders and the Wine image untouched); play3 draws the Hulk with the skin program (vp1: 4 meshes,
   texture ordinal 1209; `HULK_LIGHT_HIDE=1209` removes him); vertex program 6 draws are foliage (whulk1). A health orb is a pair of additive draws (6-vertex sprite, then a 14-vertex mesh, same
   texture) drawn twice a frame; its light lives in world space (`HULK_LIGHT_DUMP` / `HULK_LIGHT_HIDE` identify draws).
-  tools/rm_shaders.py compiles the runner's shaders into build/third_party/out/rm-shaders/<profile>; queue hosts have no
-  shaderc, so after editing run/app/shaders run it locally and submit with `--shaders-ok`. Editing tools/wasm_port.py
+  tools/rm_shaders.py compiles the runner's shaders into `--out DIR` /
+  `$HULK_RM_SHADERS`, else the checkout's build/third_party/out/rm-shaders/<profile> (a private workspace with a linked
+  build/ gets `<ws>/.rm-shaders`); each `<profile>/.rm-key.json` records the sources' hash. A wasm_build_job app job ships
+  the shared Metal binaries only when their key is the job's sources' (HEAD plus overlay), else compiles those sources on
+  the laptop (build/jobs/wb-rm-shaders/KEY) and ships them; `--rm-shaders DIR` ships yours. run/app/shaders edits need no
+  `--shaders-ok` (pddi's faithful shaders still do) (wtool1). Editing tools/wasm_port.py
   recompiles every TU of an app build (its digest is in app-inputs.json): put app-only steps in wasm_app.py. Measure a
   pass's cost as A/B turns within one run (`HULK_LIGHT_AB=N`), never as separate runs under load.
   Tutorial Skip (wskip1, tutorial_skip.c): a star behind the Hulk in c00m01/c00m02 ends the mission through the game's
@@ -771,9 +775,8 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   each (site, program, sampler) left unbound on any renderer: run it in Metal queue jobs after a pass change with
   `HULK_HUD_RES=2` (the queue's 640x480 windows never keep whud1's HUD tail). The kept tail reaches the sink with no draw
   hook: passes give HUD/menu draws what they need in `rm::tailBind` (Bazzite VUID-08114 on `s_rmShadowTexture`; SPIR-V
-  binding = stage + 2). The shared `build/third_party/out/rm-shaders/<profile>` holds whatever was compiled last,
-  uncommitted shaders included, and every app job embeds it: lanes compile into private outputs; product builds
-  recompile it from clean main right before submitting.
+  binding = stage + 2). App jobs embed runner shaders compiled from
+  their own sources (wtool1), whatever the shared directory holds.
   Grain without TAA (wlook3): under MSAA or no AA nothing resolves per-pixel noise, so a runner pass never relies on TAA
   to clean it (the reflections' blend gathers >= 1.25 trace texels on Low; AO's rotation is a 4x4 Bayer matrix its 4x4
   blur cancels). With AO on, grass blades draw after it (`rm::grassAfterAo`: an empty world-pass view after the apply);
@@ -963,9 +966,10 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   no save, Continue Game is greyed and skipped. The Code Input prompt is one centred line with no clip: join statuses
   drop "Co-op: " and are fitted by their width in the font (text_spacing.c `hulk_wasm_text_units`; 600 px allowed; the
   bracketed reason goes first, then words, ending "..."); `HULK_JOIN_PROMPT_TEST=TEXT` shows a status.
-  `wasm_build_job.py test` ships the shared checkout's `wasm_build_run.py`: to test a harness change from a workspace, run
-  the workspace's own `wasm_build_job.py` with `JOBQ_DIR=<checkout>/build/jobs JOBQ_NO_DAEMON=1` and a `build/jobs`
-  symlink in the workspace (wjoin2).
+  A job runs the overlay's tools/wasm_build_run.py when it carries one:
+  run the checkout's `wasm_build_job.py submit|test --workspace DIR` to test a workspace's harness and tools on the host
+  (`test` takes `--workspace/--dirty/--files`); only changes to wasm_build_job.py's submit side need the workspace's copy
+  run with `JOBQ_DIR=<checkout>/build/jobs JOBQ_NO_DAEMON=1` (wtool1).
   Light Shafts (wrays1, `rm::kLightShafts` = 32, run/app/rays.cpp, docs/light-shafts.md): the key light's in-scattering
   marched at half size through the shadow atlas (screen-space radial shafts would draw nothing in play3: the sun is ~54
   degrees up and never on screen). Plain in-scattering is a uniform haze over a mostly lit scene: draw only the difference
@@ -1001,7 +1005,8 @@ docs/compute.md "Wasm builds and tests"): `submit --name ME --target app|aot [--
 [--test play3:N|rolltest:A:B|input:N[:E]] [--control JOB|PATH]`, `wait`, `fetch ID --dest build/ME/...`; `test --exe JOB
 --control JOB --test ...` runs a candidate and its control on one host. A cold app build is ~100 s there against ~24 min
 on the laptop: local `wasm_port.py compile` / `wasm_app.py build` only for a single quick debug build. Tree edits need
-`--inputs make`; shader edits are compiled locally first (`--shaders-ok`). A standalone play3 test fails past ~5,875 (the
+`--inputs make`; pddi shader edits are compiled locally first (`--shaders-ok`;
+runner shaders are compiled for the job). A standalone play3 test fails past ~5,875 (the
 known camera transient): long runs take `--control`. Free-run game hashes include the run's save/data paths: compare
 runs made in the same directory (the job does) (wbuild1).
 Real-GPU app runs (pictures, renderer options, GPU timing) go to the queue, not the laptop: `wasm_build_job.py
