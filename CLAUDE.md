@@ -803,6 +803,14 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   The game's string table holds about 2,300 entries (loader 0x000f7a80 stops silently at its cap) and the disc's
   str_en.txt uses 2,075: every string fe_options.c adds (row labels, choices, move text) counts, and strings past the
   cap show as raw ids (`TBS_PORT_...`). Share choice ids across rows (`TBS_PORT_DIGIT_*`, wnet1). The table comes from heap 0 (core::MemoryAllocatorMalloc, the arena), not a dl heap; the loader 0x000f7a80 also fills the subtitle tables (900/250). `hulk: strings: N of CAP ...` lines log each load (FULL = strings lost); `HULK_STR_CAP=N` forces a size (wstr1).
+  Rollback ring (wroll2, D253, host/ring.c, docs/multiplayer.md §21): keyframes every K=5 frames at frame-end switches
+  share unchanged 4 KB pages (42 MB for 30 frames on play3; 30 whole copies don't fit the 1.5 GB module memory); a
+  rollback restores the newest keyframe at or before the frame and resimulates (<= 34 frames). `HULK_ROLLDEEP=A-B[+A-B]:D[:K]`
+  rolls back D frames at every frame end and checks game, module and pddi hashes; `HULK_RINGSTAT=1` prints changed pages
+  per region. Replay records are written only on the first pass (`ff_ring_resim`); resimulated frames must not present or
+  pace. Free-run game hashes differ between builds whose host code differs (image data holds words pointing into module
+  data): compare builds by play3 records; deep tests compare a build with itself. A `--workspace` cloned from an older
+  HEAD ships reverts of everything landed since: pull it forward before every submit.
   Online co-op handshake (wnet2, docs/multiplayer.md 18.1): every Worker request but `GET /` is HMAC-signed with the app
   key (`X-Hulk-Time/Nonce/Sig`); room create/join answer a disc challenge; ICE comes only from `POST /rooms/<code>/ice`
   with a member token; hello/welcome carry MACs under the guest's peer key (protocol 2). The lobby URL and app key live
