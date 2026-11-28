@@ -488,6 +488,14 @@ multiple of the frame; 0: the largest rectangle of the frame's aspect in the win
   3x (1920x1440 window): byte-identical checkpoint records (`HULK_CKREF=1`). The game hash cannot show it with Metal
   (two runs at the same setting differ: the front end's pointers into the module's malloc heap, waud1). Screenshots
   at 1920x1440 show the frame, HUD and text at full resolution.
+- **Known: a scene-coloured line at the top and left edges under full-screen 2D** (wplay5, open). The pddi front
+  end's half-pixel offset (bgfx_context.cpp sky2, D3D's pixel centres) is half a *frame* pixel; at a render size of
+  s x the frame it moves the game's 2D quads by s/2 target pixels, so a quad from 0 to 640 leaves the first
+  floor(s/2) rows and columns uncovered: cutscene letterbox bars and fades to black show the scene through a 1-pixel
+  line at 2x (play4 66,900, 75,900, 76,500, 76,920, 77,700 at 1280x960; `HULK_GFX_HALFPIXEL=0` removes it, 112768;
+  Original 640x480 never shows it). The fix belongs in the runner (half a *target* pixel for a scaled pass: the
+  clip rows' x += (1 - s) / Vw x w, y -= (1 - s) / Vh x w, as taa.cpp jitters them; and again in hud.cpp's tail at the
+  present size), not in the front end (D194).
 - **Aspect.** At an aspect other than 4:3 (the next section) the render size keeps the game's 480 lines per multiple
   and takes the aspect's width (Original at 16:9: 853x480; 720p: 1280x720), and Window fills the window's rectangle of
   that aspect: the module's present rectangle (bgfx_display.cpp presentRect) and the runner's use the same formula.

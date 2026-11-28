@@ -297,7 +297,16 @@ fs_rm_blur.sc); Depth of Field or Lens Flare on keeps the scene's depth readable
   overviews stay sharp, close-ups (12800, 12900, 22700, 49700) blur foreground and background around the subject
   (49700: the Hulk in focus by his position). The sun flare draws only where the sky is clear at the key light's
   direction by day: play3's desert keeps it behind the canyon walls, so it shows on few frames (44 .. 119 of 300 in
-  4,200 .. 6,000, at the screen's edge). `HULK_LENS_FORCE=2` (112371) shows the aberration at full strength: fringes of
+  4,200 .. 6,000, at the screen's edge). wplay5 (play4, `HULK_LENS_LOG=3` logs each update with the sun on screen):
+  the sun is on screen at full strength over the outskirts by day (79,133..79,154, 81,663..81,669) and in the
+  Abomination arena (73,978..74,127), yet shots with the flare on and off differ there by at most 0.02% of pixels
+  (112794 / 112795): the sun term never draws. At the sun's pixel the depth reads ~50-150 units (the world's far plane
+  is 2,996), not past 600: before the first room draw the game draws its sky layers with depth writes (the dome,
+  which atmosphere.cpp turns off, then a blended cloud layer r 2,048 and blended / transient layers, d1..d3 in
+  `HULK_ATMOS_DUMP`), and something among them at the sun's direction writes a near depth (112846, 112863). Adding the
+  far-plane / cleared-depth sky test of the other passes changes nothing (112821). Open: the sky test needs those
+  pre-room layers' depth gone (depth writes off for blended sky layers, as for the dome) or an occlusion test that
+  ignores them. `HULK_LENS_FORCE=2` (112371) shows the aberration at full strength: fringes of
   ~7 px at the corners of 1280x960, none in the middle and none on the HUD.
 - **Cost** (metal-ab, studio, play3 to 25,000, 1280x960, all remastered defaults with TAA, `HULK_LENS_AB=30`, 11,340
   frames a side): the defaults (flare every frame, aberration on impacts, depth of field in cutscenes) 1.942 -> 2.100

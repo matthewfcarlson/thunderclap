@@ -4276,6 +4276,7 @@ queue shots, the player's settings, TAA, 1280x960):
   (FRAMES=4000) ends with every peer's state different (base too); end it in a lockstep stretch (3000, 4400).
   coop_loop.sh now kills its peers on exit (orphans had run for an hour).
 
+<<<<<<< Updated upstream
 ## 2026-11-28 wedr1: HDR output on EDR Macs (D255 item 4)
 
 - **HDR Output** (Video Options, run/app/edr.cpp, docs/hdr-shadows.md "HDR output"): Off (SDR) / On (EDR) / Auto. The
@@ -4291,3 +4292,24 @@ queue shots, the player's settings, TAA, 1280x960):
 - The queue's EDR-less Macs check it with `HULK_EDR_HEADROOM=N`; screenshots of the half-float back buffer write the
   float frame as .exr. play3 at headroom 4: highlights reach 1.0-3.3x SDR white on 0.01-0.3% of the pixels (lamp heads,
   sparks, orbs, glints); the game's scene rarely goes far past 1, so the expansion is subtle except on effects.
+=======
+## 2026-11-28 wplay5: Metal tests of playthroughs; what play4 shows with every remastered pass (D255 item 1)
+
+- `wasm_build_job --test metal:REC:FRAMES[:SHOTS]` / `metal-ab:REC:FRAMES` replay a playthrough with Metal and judge
+  its records against REC.self.ckref (14cb21193). play4 to 91,500 with the user's settings pinned
+  (build/wfire1/settings.txt, 1280x960) gives play4's own records exactly (112712, 112738, 112776, 112821, 112846),
+  and so does the faithful app (112740): the pinned simulation rows (aspect 43, hud_frame, draw_distance,
+  text_spacing) move no checkpoint tag.
+- 62 shots, remastered beside faithful at the same frames (56,700 .. 90,900): no missing HUD (the weaponization
+  hints are hidden by Brief Move Prompts, as designed), no remastered-only artefact except a 1-pixel scene line at the
+  top and left of cutscene letterbox bars and fades at a 2x render size (the half-pixel offset in frame pixels:
+  wasm-port.md "Render resolution"). Frame pairs 1 and 3 apart, aligned (wwin3's flick.py), change 1.7 / 6.9% and
+  2.1 / 5.9% of pixels against faithful's 0.9 / 4.6% and 2.1 / 4.9%: motion, grass and the Hulk, no flicker.
+- The sun's flare never draws in play4 although the sun is on screen by day: the depth at the sun reads ~50-150
+  units from the game's pre-room sky layers (hdr-shadows.md "Lens flare"). Open.
+- Decal revival never arises in play3/play4 (destruction.md); HULK_RM_BIND_CHECK=1 with HULK_HUD_RES=2 over play4 to
+  91,500: 0 unbound samplers (112737).
+- The missions' locations, decoded from init.lua's Lua 5.0-layout bytecode, are in playthrough.md: no mission uses
+  downtown_day, the dam is c07m03 (the_dam_night), the river is in the day outskirts (chapter 2 and the c10 side
+  missions) but play4 never walks to it.
+>>>>>>> Stashed changes
