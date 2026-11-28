@@ -1,5 +1,7 @@
 /isos
 /build
+# a private workspace's runner shaders (tools/rm_shaders.py, wtool1)
+/.rm-shaders
 __pycache__/
 .DS_Store
 .ulk-permute/

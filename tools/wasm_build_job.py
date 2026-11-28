@@ -5,9 +5,11 @@ builds"; docs/wasm-port.md "Build the app on the queue").
 
   build/venv/bin/python tools/wasm_build_job.py submit --name ME --target app|aot [--bundle]
         [--inputs auto|make|JOB|FILE.tgz|DIR] [--workspace DIR | --dirty | --files PATH ...] [--env HULK_WASM_X=V ...]
-        [--host mac2|studio] [--lineage L] [--slots 8] [--limit S] [--prio N] [--keep-wasm]      # prints the job id
+        [--host mac2|studio] [--lineage L] [--slots 8] [--limit S] [--prio N] [--keep-wasm] [--rm-shaders DIR]
+        # prints the job id
   build/venv/bin/python tools/wasm_build_job.py test --name ME --exe JOB|PATH [--control JOB|PATH] --test KIND:... \
-        [--test-env HULK_X=V ...] [--host H]      # tests only (play3, rolltest, input, metal, metal-input, metal-ab)
+        [--test-env HULK_X=V ...] [--workspace DIR | --files P ...] [--host H]   # tests only (play3, rolltest, input,
+        metal, metal-input, metal-ab); the overlay ships a harness change
   build/venv/bin/python tools/wasm_build_job.py wait ID              # then: the summary (steps, wall times, host)
   build/venv/bin/python tools/wasm_build_job.py fetch ID [--dest build/ME/wasm-app]   # moves the artefacts there
   build/venv/bin/python tools/wasm_build_job.py setup [--host H ...]   # put the toolchain and inputs on the hosts
@@ -25,7 +27,17 @@ Sources: the job's base is `git archive HEAD` (jobq's base tree). By default not
 `--workspace DIR` ships the files of that private workspace that differ from HEAD (and deletes the ones it lacks),
 `--dirty` every modified or untracked file of this checkout under tools include tests config src (other lanes'
 edits too), `--files` the named paths. Host code (src/platform/wasm, src/platform/sdl) and the build tools come from
-the job's sources; the game's TUs come from the wasm inputs.
+the job's sources; the game's TUs come from the wasm inputs. The host runner is the job's own too (wtool1): an overlay
+holding tools/wasm_build_run.py (a workspace's harness change) runs that one; else this checkout's. `test` takes
+`--workspace` / `--files` as well (the harness and the tools the tests call: native_replay.py, ...).
+
+The runner's shaders (wtool1; run/app/shaders, tools/rm_shaders.py): the hosts have no shaderc, so the app embeds
+binaries compiled here. By default the job's own sources decide: when the shared
+build/third_party/out/rm-shaders/metal was compiled from exactly the job's shader sources (HEAD plus the overlay; its
+.rm-key.json), it ships with the inputs as before; else (a workspace's or overlay's shader edits, or a shared directory
+compiled from someone's uncommitted edits) the job's sources are compiled here into build/jobs/wb-rm-shaders/KEY/ (~6 s,
+cached by key) and shipped with the job. The shared directory is never written. `--rm-shaders DIR` ships DIR/metal
+(an rm_shaders.py output root, `--out DIR`) instead; its key must be the job's sources'.
 
 Wasm inputs (`--inputs`, default auto): the snapshot and binding map tools/wasm_inputs.py makes at one commit.
   auto     a fetched wasm_inputs tarball (build/jobs/out/*/wasm-in.tgz) or unpacked directory (build/wasm-inputs/<c12>)
@@ -77,6 +89,8 @@ SHADER_PREFIX = ("src/platform/sdl/pddi/shaders/", "src/platform/wasm/run/app/sh
 SRC_DIRS = ["include", "src", "tools", "config"]
 KEEP_INPUTS = 4
 HASHCACHE = os.path.join(jobq.JOBS, "wb-hashcache.json")
+RM_CACHE = os.path.join(jobq.JOBS, "wb-rm-shaders")     # (wtool1) the job trees' runner shaders, by source key
+KEEP_RM = 8
 # knobs a job may set (wasm_port / wasm_app / wasm_gfx read them); anything else is refused
 ENV_OK = re.compile(r"^(HULK_WASM_[A-Z0-9_]+|HULK_PDDI_[A-Z0-9_]+)$")
 ENV_NO = {"HULK_WASM_DIR", "HULK_WASM_SNAP", "HULK_WASM_BINDINGS"}
@@ -481,6 +495,73 @@ def overlay(a, commit):
     return files, dele
 
 
+def job_shader_blobs(commit, files, dele):
+    """{rel: bytes} of the runner's shader sources in the job's tree: COMMIT's, then the overlay's files and
+    deletions."""
+    import rm_shaders
+    r = subprocess.run(["git", "ls-tree", "-r", commit, "--", rm_shaders.SRC_REL, rm_shaders.VP_REL], cwd=ROOT,
+                       capture_output=True, text=True, check=True)
+    shas = {}
+    for line in r.stdout.splitlines():
+        meta, rel = line.split("\t", 1)
+        if rm_shaders.is_source(rel):
+            shas[rel] = meta.split()[2]
+    blobs = {}
+    if shas:
+        rels = sorted(shas)
+        out = subprocess.run(["git", "cat-file", "--batch"], cwd=ROOT, input="\n".join(shas[x] for x in rels).encode() +
+                             b"\n", capture_output=True, check=True).stdout
+        pos = 0
+        for rel in rels:
+            nl = out.index(b"\n", pos)
+            size = int(out[pos:nl].split()[2])
+            blobs[rel] = out[nl + 1:nl + 1 + size]
+            pos = nl + 1 + size + 1
+    for rel in dele:
+        blobs.pop(rel, None)
+    for rel, p in files.items():
+        if rm_shaders.is_source(rel):
+            blobs[rel] = open(p, "rb").read()
+    return blobs
+
+
+def job_rm_shaders(a, commit, files, dele):
+    """(wtool1) (directory whose metal/ ships with the job, or None for the inputs' shared one; note)."""
+    import rm_shaders
+    blobs = job_shader_blobs(commit, files, dele)
+    want = rm_shaders.source_key(blobs)
+    if a.rm_shaders:
+        d = os.path.abspath(a.rm_shaders)
+        k = rm_shaders.read_key(os.path.join(d, "metal"))
+        if k is None:
+            sys.exit("--rm-shaders %s: no metal/%s (tools/rm_shaders.py - --out %s)" % (d, rm_shaders.KEY, d))
+        if k.get("sources") != want:
+            sys.exit("--rm-shaders %s: compiled from other shader sources (key %s) than the job's (%s)"
+                     % (d, k.get("sources"), want))
+        return d, "--rm-shaders %s" % os.path.relpath(d, ROOT)
+    shared = os.path.join(tp("out/rm-shaders"), "metal")
+    if (rm_shaders.read_key(shared) or {}).get("sources") == want:
+        return None, "shared (key %s)" % want
+    d = os.path.join(RM_CACHE, want)
+    k = rm_shaders.read_key(os.path.join(d, "metal"))
+    if not (k and k.get("sources") == want):
+        tmp = tempfile.mkdtemp(prefix="rmsrc-", dir=jobq.JOBS)
+        try:
+            for rel, b in blobs.items():
+                os.makedirs(os.path.dirname(os.path.join(tmp, rel)), exist_ok=True)
+                with open(os.path.join(tmp, rel), "wb") as f:
+                    f.write(b)
+            rm_shaders.build(None, ("metal",), src_root=tmp, out=d)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    os.utime(d)
+    olds = sorted((os.path.getmtime(os.path.join(RM_CACHE, n)), n) for n in os.listdir(RM_CACHE))
+    for _, n in olds[:-KEEP_RM]:
+        shutil.rmtree(os.path.join(RM_CACHE, n), ignore_errors=True)
+    return d, "the job's own (key %s; the shared directory's is %s)" % (
+        want, (rm_shaders.read_key(shared) or {}).get("sources"))
+
+
 def is_input_path(rel):
     return rel not in INPUT_EXCEPT and any(rel == x or rel.startswith(x + "/") for x in INPUT_PATHS)
 
@@ -640,9 +721,20 @@ def submit_job(a, spec, ov, slots, limit, label):
             spec.setdefault("exes", {})[role] = dest
     if spec.get("exes", {}).get("ctl") and not spec["tests"]:
         sys.exit("--control needs --test")
+    # (wtool1) the job's own runner: the overlay's tools/wasm_build_run.py (a workspace's harness change), else this
+    # checkout's
+    runner = ov.get("tools/wasm_build_run.py") or os.path.join(ROOT, "tools/wasm_build_run.py")
+    if spec["target"] == "app":
+        old = [rel for rel, p in (("tools/wasm_build_run.py", runner), ("tools/rm_shaders.py", ov.get("tools/rm_shaders.py")))
+               if p and b"HULK_RM_SHADERS" not in open(p, "rb").read()]
+        if old:
+            if "wbrun/netplay.json" in ov:
+                os.unlink(ov["wbrun/netplay.json"])
+            sys.exit("refused: the job's %s predate(s) the job's own runner shaders (wtool1: HULK_RM_SHADERS); rebase "
+                     "the workspace onto HEAD" % " and ".join(old))
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
         json.dump(spec, tf, indent=1)
-    ov.update({"wbrun/spec.json": tf.name, "wbrun/wasm_build_run.py": os.path.join(ROOT, "tools/wasm_build_run.py")})
+    ov.update({"wbrun/spec.json": tf.name, "wbrun/wasm_build_run.py": runner})
     store = {dest: [jobq.store_file(p), os.stat(p).st_mode & 0o777] for dest, p in ov.items()}
     os.unlink(tf.name)
     if "wbrun/netplay.json" in ov:
@@ -682,11 +774,12 @@ def cmd_submit(a):
         sys.exit("refused: the overlay changes %d file(s) the wasm inputs are made from (%s ...) but the inputs are %s, "
                  "which the build uses as they are: pass --inputs make (the job makes them from its sources) or "
                  "--tree-ok (the inputs already hold the change)" % (len(tree), tree[0], note))
-    shaders = sorted(f for f in list(files) + dele if f.startswith(SHADER_PREFIX))
+    # (the runner's shaders are compiled for the job: job_rm_shaders; the faithful ones are this machine's)
+    shaders = sorted(f for f in list(files) + dele if f.startswith(SHADER_PREFIX[0]))
     if shaders and a.target == "app" and not a.shaders_ok:
         sys.exit("refused: the overlay changes pddi shader sources (%s ...), but the app embeds this machine's compiled "
-                 "Metal shaders (build/third_party/out/shaders/metal, out/rm-shaders/metal): compile them here first "
-                 "(tools/wine_gfx.py shaders; tools/rm_shaders.py for run/app/shaders) and pass --shaders-ok" % shaders[0])
+                 "Metal shaders (build/third_party/out/shaders/metal): compile them here first "
+                 "(tools/wine_gfx.py shaders) and pass --shaders-ok" % shaders[0])
     env = {}
     for e in a.env or []:
         k, _, v = e.partition("=")
@@ -704,6 +797,16 @@ def cmd_submit(a):
             "env": env, "deletions": dele, "keep_wasm": bool(a.keep_wasm), "macos_min": a.macos_min,
             "ffmpeg_libdir": os.path.join(ffmpeg_prefix() or "/opt/homebrew/opt/ffmpeg", "lib"), "overlay": len(files)}
     ov = dict(files)
+    if a.target == "app":
+        rmd, rm_note = job_rm_shaders(a, commit, files, dele)
+        spec["rm_shaders_note"] = rm_note
+        if rmd:
+            spec["rm_shaders"] = "wbrun/rm-shaders"
+            md = os.path.join(rmd, "metal")
+            for f in sorted(os.listdir(md)):
+                if f.endswith(".bin") or f == ".rm-key.json":
+                    ov["wbrun/rm-shaders/metal/" + f] = os.path.join(md, f)
+        note += "; runner shaders " + rm_note
     if tgz:
         ov["wbrun/wasm-in.tgz"] = tgz
     np = netplay_ship(a)
@@ -739,14 +842,17 @@ def netplay_ship(a):
 
 
 def cmd_test(a):
-    """Tests of built executables (no build): --exe, and --control for a pair on one host."""
+    """Tests of built executables (no build): --exe, and --control for a pair on one host. --workspace / --files ship
+    a harness change (tools/wasm_build_run.py, native_replay.py, ...) as submit's do."""
     if not a.test:
         sys.exit("test: name at least one --test")
     commit = jobq.head_commit()
-    spec = {"commit": commit, "target": "none", "env": {}, "deletions": []}
+    files, dele = overlay(a, commit)
+    spec = {"commit": commit, "target": "none", "env": {}, "deletions": dele, "overlay": len(files)}
     limit = a.limit or 600 + len(a.test) * (2 if a.control else 1) * a.test_timeout
-    return submit_job(a, spec, {}, 1, limit, "wasm tests of %s%s" % (a.exe, " against control %s" % a.control
-                                                                       if a.control else ""))
+    return submit_job(a, spec, dict(files), 1, limit, "wasm tests of %s%s%s" % (
+        a.exe, " against control %s" % a.control if a.control else "",
+        ", %d overlay files, %d deletions" % (len(files), len(dele)) if files or dele else ""))
 
 
 def out_dir(jid):
@@ -839,6 +945,9 @@ def main():
     p.add_argument("--control", help="tests: also run this executable (path or wasm job id) and compare")
     p.add_argument("--netplay", help="the lobby's address and app key to compile in: a netplay.local.json (default the "
                                      "checkout's, when it exists) or `none` (wnet2)")
+    p.add_argument("--rm-shaders", help="the runner's shaders: ship DIR/metal (tools/rm_shaders.py --out DIR) instead "
+                                        "of the job's own (default: compiled here from the job's sources unless the "
+                                        "shared directory holds exactly those)")
 
     def test_opts(q):
         q.add_argument("--test", action="append", help="[NAME=]play3:FRAMES | rolltest:A:B | input:FRAMES[:EVERY] | "
@@ -850,6 +959,10 @@ def main():
     p.add_argument("--name", required=True)
     p.add_argument("--exe", required=True, help="the candidate: a path or a wasm build job id")
     p.add_argument("--control", help="the control: a path or a wasm build job id (same host, compared)")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--workspace", help="a private workspace: its files that differ from HEAD travel (its harness runs)")
+    g.add_argument("--dirty", action="store_true", help="every modified/untracked file of this checkout")
+    p.add_argument("--files", nargs="*", default=[], help="PATH or SRC=DEST to overlay (on top of --workspace / --dirty)")
     p.add_argument("--host")
     p.add_argument("--limit", type=int)
     p.add_argument("--attempts", type=int, default=2)

@@ -7,11 +7,20 @@ shaderc into <gen>/rm_shaders.h, a table the runner's passes load from ({name, p
 The faithful shaders (src/platform/sdl/pddi/shaders, tools/wine_gfx.py) are not touched: the runner's per-pixel
 fragment shaders include shaders/vp/fs_vp_stage.sh, and each texture-stage combiner key of shaders/vp/combiners.txt
 gets a per-pixel program fs_pxcmb_<hash> beside the faithful fs_cmb_<hash>. Outputs newer than their inputs are kept.
-The binaries go to build/third_party/out/rm-shaders/<profile>/ (beside wine_gfx's out/shaders). Where there is no
-shaderc (the queue's wasm hosts) the binaries there are embedded as they are: tools/wasm_build_job.py ships this
-machine's out/rm-shaders/metal with the build's inputs, so compile them here first after a shader edit (`--shaders-ok`).
-wasm_app.py's `build` runs this for the app (Metal); wasm_android.py asks for its profiles (spirv, essl)."""
+The binaries go to the output root's <profile>/ (wtool1; `out_root()`): `--out DIR`, else $HULK_RM_SHADERS, else
+build/third_party/out/rm-shaders (beside wine_gfx's out/shaders; $HULK_TP_OUT moves both) in the checkout that owns its
+build/, else, in a private workspace whose build/ (or third_party) links to another checkout's, <workspace>/.rm-shaders:
+a lane's shader edits never land in the shared directory. Each <profile>/ holds .rm-key.json, the hash of the sources it
+was compiled from (`source_key`: run/app/shaders and pddi's shaders/vp includes and combiners.txt); a binary is reused
+only while that key is unchanged and it is newer than its inputs. `--src-root DIR` compiles another tree's sources
+(tools/wasm_build_job.py: a workspace's or a job's) with this machine's shaderc. Where there is no shaderc (the
+queue's wasm hosts) the binaries of the output root are embedded as they are, and refused when their key is another
+tree's: tools/wasm_build_job.py ships them (the shared out/rm-shaders/metal when its key is the job's, else a private
+compile). wasm_app.py's `build` runs this for the app (Metal); wasm_android.py and wasm_linux.py ask for their profiles
+(spirv, essl)."""
 import argparse
+import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -21,15 +30,67 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import wine_gfx  # noqa: E402
 
-SRC = os.path.join(ROOT, "src/platform/wasm/run/app/shaders")
-VP = os.path.join(wine_gfx.PDDI, "shaders", "vp")
+SRC_REL = "src/platform/wasm/run/app/shaders"
+VP_REL = "src/platform/sdl/pddi/shaders/vp"
+SRC = os.path.join(ROOT, SRC_REL)
+VP = os.path.join(ROOT, VP_REL)
+KEY = ".rm-key.json"
 
 
-def generate(gen_dir):
+def is_source(rel):
+    """A file the runner's shaders are made from: run/app/shaders' .sc/.sh, the faithful vp includes (.sh) and
+    combiners.txt (paths relative to the tree)."""
+    d, _, f = rel.rpartition("/")
+    return (d == SRC_REL and f.endswith((".sc", ".sh"))) or (d == VP_REL and (f.endswith(".sh") or f == "combiners.txt"))
+
+
+def source_rels(root):
+    out = []
+    for rel in (SRC_REL, VP_REL):
+        d = os.path.join(root, rel)
+        out += [rel + "/" + f for f in sorted(os.listdir(d)) if is_source(rel + "/" + f)] if os.path.isdir(d) else []
+    return out
+
+
+def source_key(blobs):
+    """{rel: bytes} -> the sources' key (what .rm-key.json records)."""
+    h = hashlib.sha1()
+    for rel in sorted(blobs):
+        h.update(("%s\0%s\n" % (rel, hashlib.sha1(blobs[rel]).hexdigest())).encode())
+    return h.hexdigest()[:16]
+
+
+def tree_key(root):
+    return source_key({rel: open(os.path.join(root, rel), "rb").read() for rel in source_rels(root)})
+
+
+def shared_out():
+    return os.path.join(wine_gfx.OUT, "rm-shaders")
+
+
+def out_root(out=None):
+    """Where the binaries go (see the module's doc)."""
+    if out or os.environ.get("HULK_RM_SHADERS"):
+        return os.path.abspath(out or os.environ["HULK_RM_SHADERS"])
+    if not os.environ.get("HULK_TP_OUT"):
+        real, mine = os.path.realpath(wine_gfx.TP), os.path.realpath(ROOT)
+        if os.path.exists(wine_gfx.TP) and not real.startswith(mine + os.sep):
+            return os.path.join(ROOT, ".rm-shaders")      # a private workspace's build/ is another checkout's
+    return shared_out()
+
+
+def read_key(od):
+    try:
+        return json.load(open(os.path.join(od, KEY)))
+    except (OSError, ValueError):
+        return None
+
+
+def generate(gen_dir, vp=VP):
     """fs_pxcmb_<hash>.sc for every combiner key (the stages as constants, as wine_gfx's fs_cmb_<hash>)."""
     os.makedirs(gen_dir, exist_ok=True)
     names = []
-    for key, h, example in wine_gfx.read_combiners():
+    for key, h, example in wine_gfx.read_combiners(os.path.join(vp, "combiners.txt")):
         st = wine_gfx.parse_combiner(key)
         lines = ["$input v_pxbase, v_pxspec, v_fog, v_texcoord0, v_texcoord1, v_texcoord2, v_texcoord3, v_pxnormal, "
                  "v_pxpos", "",
@@ -51,34 +112,42 @@ def generate(gen_dir):
     return names
 
 
-OUT = os.path.join(wine_gfx.OUT, "rm-shaders")
-
-
-def build(gen, profiles=("metal",)):
+def build(gen, profiles=("metal",), src_root=ROOT, out=None):
+    """Compile (where shaderc is) the runner's shaders of SRC_ROOT into the output root and embed them in GEN; None
+    for GEN only compiles."""
+    src, vp = os.path.join(src_root, SRC_REL), os.path.join(src_root, VP_REL)
+    work = out_root(out)
     sc = os.path.join(wine_gfx.TP, "tools/shaderc")
     if not os.path.exists(sc):
-        return embed_prebuilt(gen, profiles)
-    work = OUT
+        return embed_prebuilt(gen, profiles, src_root, work)
+    key = {"sources": tree_key(src_root), "shaderc": [os.path.getsize(sc), int(os.path.getmtime(sc))]}
     srcgen = os.path.join(work, "src")
-    units = [(SRC, fn) for fn in sorted(os.listdir(SRC)) if fn.endswith(".sc") and fn[:3] in ("vs_", "fs_")]
-    units += [(srcgen, fn) for fn in generate(srcgen)]
-    deps = [sc, os.path.join(SRC, "varying.def.sc")] + [os.path.join(d, f) for d in (SRC, VP) for f in os.listdir(d)
+    units = [(src, fn) for fn in sorted(os.listdir(src)) if fn.endswith(".sc") and fn[:3] in ("vs_", "fs_")]
+    units += [(srcgen, fn) for fn in generate(srcgen, vp)]
+    deps = [sc, os.path.join(src, "varying.def.sc")] + [os.path.join(d, f) for d in (src, vp) for f in os.listdir(d)
                                                         if f.endswith(".sh")]
     newest_dep = max(os.path.getmtime(f) for f in deps)
-    jobs, outs = [], []
+    jobs, outs, stale = [], [], []
     for prof in profiles:
         plat, p = wine_gfx.SHADER_PROFILES[prof]
         od = os.path.join(work, prof)
         os.makedirs(od, exist_ok=True)
+        old = read_key(od)
+        same = old == key      # (another tree's binaries are never reused, however new they are)
+        if not same and os.path.exists(os.path.join(od, KEY)):
+            os.unlink(os.path.join(od, KEY))
+            if old and old.get("sources") != key["sources"]:
+                stale.append(od)
         for sd, fn in units:
             out = os.path.join(od, fn[:-3] + ".bin")
             outs.append((prof, fn[:-3], out))
-            if os.path.exists(out) and os.path.getmtime(out) >= max(newest_dep, os.path.getmtime(os.path.join(sd, fn))):
+            if same and os.path.exists(out) and \
+                    os.path.getmtime(out) >= max(newest_dep, os.path.getmtime(os.path.join(sd, fn))):
                 continue
             kind = {"vs": "vertex", "fs": "fragment"}[fn[:2]]
             jobs.append([sc, "-f", os.path.join(sd, fn), "-o", out, "--type", kind, "--platform", plat, "-p", p,
-                         "-i", wine_gfx._bgfx("src"), "-i", SRC, "-i", VP, "--varyingdef",
-                         os.path.join(SRC, "varying.def.sc")])
+                         "-i", wine_gfx._bgfx("src"), "-i", src, "-i", vp, "--varyingdef",
+                         os.path.join(src, "varying.def.sc")])
 
     def one(cmd):
         return cmd, subprocess.run(cmd, capture_output=True, text=True)
@@ -92,24 +161,42 @@ def build(gen, profiles=("metal",)):
                 failed.append("%s: %s" % (os.path.basename(cmd[2]), (r.stdout + r.stderr)[-1500:]))
     if failed:
         raise SystemExit("rm_shaders: %d failed\n%s" % (len(failed), "\n".join(failed[:3])))
-    embed(gen, profiles, outs)
-    print("rm_shaders: %d shaders x %s (%d compiled)" % (len(units), ",".join(profiles), len(jobs)))
-
-
-def embed_prebuilt(gen, profiles):
-    """No shaderc here: the binaries already in out/rm-shaders/<profile> (one per source and combiner key)."""
-    names = [fn[:-3] for fn in sorted(os.listdir(SRC)) if fn.endswith(".sc") and fn[:3] in ("vs_", "fs_")]
-    names += ["fs_pxcmb_%08x" % h for _k, h, _e in wine_gfx.read_combiners()]
-    outs = []
     for prof in profiles:
+        with open(os.path.join(work, prof, KEY), "w") as f:
+            json.dump(key, f)
+    if gen:
+        embed(gen, profiles, outs)
+    print("rm_shaders: %d shaders x %s (%d compiled%s) in %s" % (
+        len(units), ",".join(profiles), len(jobs), ", another tree's binaries replaced" if stale else "", work))
+
+
+def embed_prebuilt(gen, profiles, src_root=ROOT, work=None):
+    """No shaderc here: the binaries already in <output root>/<profile> (one per source and combiner key), refused
+    when they were compiled from other sources than SRC_ROOT's."""
+    work = work or out_root()
+    src = os.path.join(src_root, SRC_REL)
+    names = [fn[:-3] for fn in sorted(os.listdir(src)) if fn.endswith(".sc") and fn[:3] in ("vs_", "fs_")]
+    names += ["fs_pxcmb_%08x" % h for _k, h, _e in wine_gfx.read_combiners(os.path.join(src_root, VP_REL,
+                                                                                         "combiners.txt"))]
+    want, outs = tree_key(src_root), []
+    for prof in profiles:
+        k = read_key(os.path.join(work, prof))
+        if k is None:
+            print("rm_shaders: note: %s/%s has no %s (compiled before wtool1): its sources are not checked"
+                  % (work, prof, KEY))
+        elif k.get("sources") != want:
+            raise SystemExit("rm_shaders: the binaries in %s/%s were compiled from other shader sources (key %s) than "
+                             "this tree's (%s): compile this tree's where shaderc is (tools/rm_shaders.py GEN --out DIR; "
+                             "tools/wasm_build_job.py ships them)" % (work, prof, k.get("sources"), want))
         for n in names:
-            path = os.path.join(OUT, prof, n + ".bin")
+            path = os.path.join(work, prof, n + ".bin")
             if not os.path.exists(path):
                 raise SystemExit("rm_shaders: no shaderc and no %s (compile the runner's shaders where shaderc is: "
                                  "tools/rm_shaders.py GEN --profiles %s)" % (path, ",".join(profiles)))
             outs.append((prof, n, path))
-    embed(gen, profiles, outs)
-    print("rm_shaders: %d shaders x %s (prebuilt: no shaderc here)" % (len(names), ",".join(profiles)))
+    if gen:
+        embed(gen, profiles, outs)
+    print("rm_shaders: %d shaders x %s (prebuilt: no shaderc here) from %s" % (len(names), ",".join(profiles), work))
 
 
 def embed(gen, profiles, outs):
@@ -135,10 +222,17 @@ def embed(gen, profiles, outs):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("gen")
+    ap.add_argument("gen", help="where rm_shaders.h goes; - only compiles")
     ap.add_argument("--profiles", default="metal")
+    ap.add_argument("--out", help="the output root (default: $HULK_RM_SHADERS, else the checkout's "
+                                  "build/third_party/out/rm-shaders, or a private workspace's .rm-shaders)")
+    ap.add_argument("--src-root", default=ROOT, help="the tree whose run/app/shaders are compiled (default this one)")
+    ap.add_argument("--print-out", action="store_true", help="print the output root and exit")
     a = ap.parse_args(argv)
-    build(a.gen, tuple(a.profiles.split(",")))
+    if a.print_out:
+        print(out_root(a.out))
+        return
+    build(None if a.gen == "-" else a.gen, tuple(a.profiles.split(",")), os.path.abspath(a.src_root), a.out)
 
 
 if __name__ == "__main__":

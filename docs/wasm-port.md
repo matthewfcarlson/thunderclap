@@ -801,9 +801,9 @@ store spends the real `xp` stat, which the save keeps, so a boost cannot be made
 docs/lighting.md. Two Video Options rows (port_settings.c; faithful off, remastered on), one runner pass
 (run/app/lighting.cpp) with its own bgfx shaders (run/app/shaders, compiled by tools/rm_shaders.py into the app's
 include dir by `wasm_app.py build`, and for Android by `wasm_android.py`, spirv + essl; the binaries live in
-build/third_party/out/rm-shaders/<profile>; the queue's wasm hosts have no shaderc, so wasm_build_job.py ships this
-machine's out/rm-shaders/metal and an overlay that edits run/app/shaders needs `--shaders-ok` after a local
-`tools/rm_shaders.py`):
+build/third_party/out/rm-shaders/<profile>, or a private workspace's .rm-shaders; the queue's wasm hosts have no
+shaderc, so wasm_build_job.py compiles the job's own run/app/shaders here and ships them: docs/compute.md "Runner
+shaders and harness from a workspace", wtool1):
 - **Lighting: Per-Vertex (Original) / Per-Pixel** (`lighting`). Lit fixed-function draws (vertex program 0 with
   LIGHTING, 6 two-sided: Hulk and the characters in play3) and the skin programs get a per-pixel program: the faithful
   transform, then the same light model in the fragment shader, then the faithful combiner (`fs_vp_stage.sh` included,

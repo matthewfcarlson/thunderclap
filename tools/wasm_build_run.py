@@ -791,6 +791,11 @@ def build(spec, summ, inputs):
     for k in ("HULK_WASM_SNAP", "HULK_WASM_BINDINGS", "HULK_WASM_DIR", "HULK_APP_SDL", "HULK_WASM_GFX"):
         env.pop(k, None)
     env.update(spec["env"])
+    # (wtool1) the runner's shaders the app embeds (no shaderc here; tools/rm_shaders.py): the job's own when the
+    # submitter compiled them (wbrun/rm-shaders), else the inputs' shared out/rm-shaders
+    env["HULK_RM_SHADERS"] = os.path.join(RUN, spec["rm_shaders"]) if spec.get("rm_shaders") else \
+        os.path.join(RUN, "build/third_party/out/rm-shaders")
+    summ["rm_shaders"] = spec.get("rm_shaders_note") or ("job" if spec.get("rm_shaders") else "inputs")
     # the build's id (wver1; tools/wasm_app.py build_id): the job's commit, "+N" for N overlay files and deletions
     n = int(spec.get("overlay") or 0) + len(spec.get("deletions") or [])
     env.setdefault("HULK_BUILD_ID", spec["commit"][:7] + ("+%d" % n if n else ""))

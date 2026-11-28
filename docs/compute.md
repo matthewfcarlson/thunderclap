@@ -391,6 +391,28 @@ $J $W hosts                       # what each wasm host holds
   files the wasm inputs are made from (below) unless `--inputs make` / `--tree-ok`, and pddi shader sources
   (src/platform/sdl/pddi/shaders: the app embeds this machine's compiled Metal shaders, build/third_party/out/
   shaders/metal) unless they were compiled here first (`tools/wine_gfx.py shaders`) and `--shaders-ok` says so.
+- **Runner shaders and harness from a workspace** (wtool1). The hosts have no shaderc, so the app embeds runner shaders
+  (src/platform/wasm/run/app/shaders) compiled on the laptop. Each output root of `tools/rm_shaders.py` holds
+  `<profile>/.rm-key.json`, the hash of the sources it was compiled from (run/app/shaders' .sc/.sh, pddi's
+  shaders/vp .sh and combiners.txt). For an app job, submit takes the job's own sources (HEAD plus the overlay): if
+  the shared build/third_party/out/rm-shaders/metal carries their key, it ships with the inputs as before; otherwise
+  (a workspace's or overlay's shader edits, or a shared directory compiled from someone's uncommitted edits) submit
+  compiles exactly those sources with the laptop's shaderc into build/jobs/wb-rm-shaders/KEY/ (~6 s, the 8 newest
+  kept) and ships that. `--rm-shaders DIR` ships DIR/metal (`rm_shaders.py - --out DIR`) and is refused when its key
+  isn't the job's. Submit never writes the shared directory, so run/app/shaders edits need no `--shaders-ok` (the
+  faithful pddi binaries still do). On the host, wasm_build_run.py points `HULK_RM_SHADERS` at what was shipped, and
+  rm_shaders.py refuses prebuilt binaries whose key is another tree's. `rm_shaders.py` itself writes to `--out`, else
+  `$HULK_RM_SHADERS`, else the checkout's shared directory; run from a private workspace whose build/ (or third_party)
+  links to the checkout's, it writes to `<workspace>/.rm-shaders` instead (wasm_app.py, wasm_linux.py prep and
+  wasm_android.py go through it too). A binary is reused only while its directory's key matches, so a stale shared
+  directory recompiles in full the next time the checkout runs it.
+  The host runner is the job's own: an overlay holding tools/wasm_build_run.py (`--workspace` with a harness change,
+  or `--files`) runs that copy; else this checkout's working copy, as before. `test` takes `--workspace` / `--dirty`
+  / `--files` too, so a workspace's harness and the tools its tests call (native_replay.py, ...) run on the host. Run
+  the *checkout's* wasm_build_job.py with `--workspace`: the job's base is the checkout's HEAD and the workspace's
+  differences travel as files (a workspace's own commit is unknown to the daemon: `git ls-tree` exit 128). An app job
+  whose shipped runner or tools/rm_shaders.py predates HULK_RM_SHADERS is refused: rebase the workspace. Only a change
+  to wasm_build_job.py's own submit side still needs the workspace's copy run with `JOBQ_DIR=<checkout>/build/jobs`.
 - **Wasm inputs.** `auto` (default) takes a fetched `tools/wasm_inputs.py` tarball (build/jobs/out/*/wasm-in.tgz) or
   directory (build/wasm-inputs/C12) whose commit has HEAD's tree (include, src/game, src/engine, src/platform/xbox,
   link order, config but config/wasm-data-stubs.json, and tools/wasm_inputs, tree_tu, wine_link, clang_probe
