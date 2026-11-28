@@ -87,6 +87,7 @@ GI(plat_pad) int32_t gi_pad(uint32_t port, uint8_t* out18);
 GI(plat_pace) void gi_pace(uint32_t fields);
 GI(plat_display_rate) void gi_display_rate(uint32_t rate);
 GI(gfx_discontinuity) void gi_discontinuity(void);
+GI(plat_kind) uint32_t gi_plat_kind(void);
 
 /* the layout of the packets the runner reads (draw_sink.h as this module lays it out: gfx_abi.cpp) */
 uint32_t hulk_wasm_gfx_abi(uint32_t* table, uint32_t cap);
@@ -520,6 +521,8 @@ void hulk_wasm_quality_apply(int what, int value) { gi_quality((uint32_t)what, v
 /* The texture-pack setting (port_settings.c texture_pack, wpack1): the runner lists the installed packs and replaces
  * textures at upload (run/app/texpack.cpp); nothing in the module changes. */
 uint32_t hulk_wasm_texture_pack_list(char* buf, uint32_t cap) { return gi_texpack_list(buf, cap); }
+/* (wperf3) the runner's platform: 0 macOS, 1 Linux, 2 Android (port_settings.c: the first run's Quality Preset) */
+uint32_t hulk_wasm_plat_kind(void) { return gi_plat_kind(); }
 void hulk_wasm_texture_pack_apply(int value) { gi_texpack((uint32_t)value); }
 uint32_t hulk_wasm_texture_pack_status(char* buf, uint32_t cap) { return gi_texpack_status(buf, cap); }
 

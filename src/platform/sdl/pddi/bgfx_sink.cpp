@@ -1059,10 +1059,15 @@ void BgfxSink::submitDraw(const DrawPacket& p)
         else
             bgfx::setVertexBuffer(0, bgfx::VertexBufferHandle{(uint16_t)p.vertexBuffer}, 0, p.vertexCount);
         if (p.indexBuffer != kNone) {
+#if HULK_SINK_OVERLAY
+            uint32_t first = p.firstIndex;    // (wperf3: the far field draws ranges of its merged index buffer)
+#else
+            uint32_t first = 0;
+#endif
             if (p.indexBuffer & kDynamic)
-                bgfx::setIndexBuffer(bgfx::DynamicIndexBufferHandle{(uint16_t)p.indexBuffer}, 0, p.count);
+                bgfx::setIndexBuffer(bgfx::DynamicIndexBufferHandle{(uint16_t)p.indexBuffer}, first, p.count);
             else
-                bgfx::setIndexBuffer(bgfx::IndexBufferHandle{(uint16_t)p.indexBuffer}, 0, p.count);
+                bgfx::setIndexBuffer(bgfx::IndexBufferHandle{(uint16_t)p.indexBuffer}, first, p.count);
         }
     }
     if (p.query != kNone)                     // inside a visibility test: the draw is the query

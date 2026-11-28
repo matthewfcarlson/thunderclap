@@ -298,7 +298,8 @@ static void on_change(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     if (log_on()) fprintf(stderr, "hulk: frame %u: place %s %d (%s) -> %u\n", SIM->frame, k_screens[p / PLACES].key, p % PLACES + 1, s->key, k);
     int locked = hulk_setting_locked(i);
     if (!locked && k < (uint32_t)s->n) hulk_setting_choose(i, s->values[k]);
-    if (i == 0) {                       /* the edition switch: every item shows what it now stands for */
+    if (i == 0 || hulk_setting_linked(i)) {   /* the edition switch, the Quality Preset (wperf3): every item shows
+                                                 what it now stands for */
         for (int q = 0; q < NPLACE; q++) show_place(q, q != p);
     } else {
         show_place(p, locked);          /* a locked item turns back to its faithful choice */

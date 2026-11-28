@@ -158,7 +158,8 @@ struct DrawPacket {
     uint32_t frame;               // the display's present count
     uint32_t drawIndex;           // the draw's index in its frame (the draw log's seq)
     uint32_t phase;               // SinkPhase (set by a tag point, else unknown)
-    uint32_t pad0;
+    uint32_t firstIndex;          // an indexed draw's first index (wperf3: the app's runner only, HULK_SINK_OVERLAY;
+                                  // the front end leaves it 0)
     uint64_t instance;            // the drawable a tag point named (0: none)
     uint32_t shaderKind;          // ShaderKind
     uint32_t shaderSerial;        // pddiBaseShader's change serial (+0xc)

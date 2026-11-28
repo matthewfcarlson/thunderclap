@@ -75,6 +75,9 @@ void main()
 #ifdef PX_DCPULL
     v_pxpos = dcPos;
 #endif
+#ifdef PX_FAR
+    v_rmLayer = a_weight.xy;                   // (wperf3, vs_rm_far.sc: the far field's texture array layers)
+#endif
 #ifdef PX_DECAL
     gl_Position.z -= 4.0e-6 * gl_Position.w;   // (wlook0: a decal over the draw it repeats: wins the depth test)
 #endif

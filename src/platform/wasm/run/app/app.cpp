@@ -581,7 +581,7 @@ static void packet(const WDrawPacket* w, DrawPacket* p)
     p->frame = w->frame;
     p->drawIndex = w->drawIndex;
     p->phase = w->phase;
-    p->pad0 = w->pad0;
+    p->firstIndex = 0;                 // (the game's draws start at their buffer's first index)
     p->instance = w->instance;
     p->shaderKind = w->shaderKind;
     p->shaderSerial = w->shaderSerial;
@@ -810,6 +810,17 @@ u32 w2c_hulk_plat_create_window(struct w2c_hulk*, u32 title, u32 w, u32 h, u32 h
 void w2c_hulk_plat_pump(struct w2c_hulk*) { hulk_platform_pump(); }
 u32 w2c_hulk_plat_quit_requested(struct w2c_hulk*) { return (u32)hulk_platform_quit_requested(); }
 u32 w2c_hulk_plat_has_focus(struct w2c_hulk*) { return (u32)hulk_platform_has_focus(); }
+// (wperf3: port_settings.c's first-run Quality Preset) 0 macOS, 1 Linux, 2 Android
+u32 w2c_hulk_plat_kind(struct w2c_hulk*)
+{
+#if defined(__ANDROID__)
+    return 2;
+#elif defined(__APPLE__)
+    return 0;
+#else
+    return 1;
+#endif
+}
 u32 w2c_hulk_plat_is_fullscreen(struct w2c_hulk*) { return (u32)hulk_platform_is_fullscreen(); }
 u32 w2c_hulk_plat_toggle_fullscreen(struct w2c_hulk*) { return (u32)hulk_platform_toggle_fullscreen(); }
 u32 w2c_hulk_plat_resized(struct w2c_hulk*, u32 w, u32 h)

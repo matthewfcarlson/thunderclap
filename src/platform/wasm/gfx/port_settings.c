@@ -33,6 +33,7 @@ uint32_t hulk_wasm_texture_pack_list(char* buf, uint32_t cap);          /* gfx.c
 void hulk_wasm_quality_apply(int what, int value);                      /* gfx.c: the runner's passes (wr2) */
 void hulk_wasm_text_spacing_apply(int value);                           /* text_spacing.c: glyph advances (wtext2) */
 void hulk_wasm_move_prompts_apply(int value);                           /* hud_prompt.c: the HUD's move prompt (wprompt1) */
+uint32_t hulk_wasm_plat_kind(void);                                     /* gfx.c: 0 macOS, 1 Linux, 2 Android (wperf3) */
 
 static void apply_remastered(int value);
 static void apply_frame_rate(int value) { hulk_wasm_frame_rate_apply(value); }
@@ -208,10 +209,18 @@ static void apply_developer(int value);
  * counts as unlocked and bought). Nothing is written to the game: traversal.c answers through hooks, and the save
  * keeps only real purchases. They are kept in the file like any setting (still set at the next launch while
  * developer mode stays on). They change the simulation, so they are per session: replays and tests pin them off,
- * netplay peers must share them. Developer mode is read at launch (the menus' places are parsed once). */
+ * netplay peers must share them. Developer mode is read at launch (the menus' places are parsed once).
+ * Quality Preset (wperf3, D255; docs/performance.md "Quality presets"): sets the picture rows of k_presets (below) to a
+ * preset's values: Handheld Battery (30 FPS, the cheap options), Handheld Performance (60 FPS, the scene at 77% with
+ * FSR 1, the costly passes low or off), Handheld Quality (every remastered default at 30 FPS) and Desktop (the
+ * remastered defaults). Custom: the rows as they are; changing one of them afterwards shows Custom. Output only. The
+ * first run on Linux and Android (no settings file yet) starts from Handheld Performance / Handheld Battery; a player's
+ * file is never overridden. HULK_SETTINGS=quality_preset=N pins the preset's rows (other pinned keys win). */
 static port_setting k_settings[] = {
     {"remastered", "Remastered Edition", PS_SCREEN_GAMEPLAY, PS_ONOFF, 2, {0, 1}, {"Off", "On"},
      0, 1, 0, apply_remastered},
+    {"quality_preset", "Quality Preset", PS_SCREEN_VIDEO, PS_CHOICE, 5, {0, 1, 2, 3, 4},
+     {"Custom", "Handheld Battery", "Handheld Performance", "Handheld Quality", "Desktop"}, 0, 4, 1, 0},
     {"frame_rate", "Frame Rate", PS_SCREEN_VIDEO, PS_CHOICE, 4, {30, 60, 120, 0},
      {"30 FPS", "60 FPS", "120 FPS", "Display"}, 30, 60, 1, apply_frame_rate},
     {"render_res", "Render Resolution", PS_SCREEN_VIDEO, PS_CHOICE, 9, {1, 2, 3, 4, 0, 720, 1080, 1440, 2160},
@@ -318,8 +327,48 @@ static port_setting k_settings[] = {
 };
 enum { N_SETTINGS = sizeof k_settings / sizeof k_settings[0] };
 
+/* The Quality Preset's rows and values (wperf3). Desktop (4) is every row's remastered default; the handheld presets
+ * are tuned from docs/performance.md's measured costs (M3 Air) by pixels and GPU throughput (Steam Deck ~0.45x, Z2
+ * Extreme ~0.9x, Adreno 740 ~0.55x, Mali-G710 ~0.3x): docs/performance.md "Quality presets" has the table. Rows that
+ * change the game (aspect, draw distance, text spacing...) and the look-only rows (fog, grade, vignette, grain,
+ * aberration, texture pack, the overlay) are never a preset's. */
+enum { PRESET_CUSTOM, PRESET_BATTERY, PRESET_PERFORMANCE, PRESET_QUALITY, PRESET_DESKTOP, PRESETS };
+static const struct { const char* key; int v[3]; } k_presets[] = {
+    /*                 Battery Performance Quality */
+    {"frame_rate",     {30,    60,         30}},
+    {"render_res",     {0,     0,          0}},
+    {"upscaler",       {2,     2,          1}},       /* FSR 1, FSR 1, Auto */
+    {"render_scale",   {67,    77,         0}},       /* Quality, Ultra Quality, Auto */
+    {"msaa",           {0,     1,          1}},       /* off, TAA, TAA */
+    {"aniso",          {0,     16,         16}},
+    {"mipmaps",        {1,     1,          1}},
+    {"far_field",      {0,     0,          0}},
+    {"lighting",       {1,     1,          1}},
+    {"dyn_lights",     {1,     1,          1}},
+    {"char_light",     {1,     1,          1}},
+    {"contact",        {0,     0,          1}},
+    {"bounce",         {0,     0,          1}},
+    {"decals",         {1,     1,          1}},
+    {"hdr",            {0,     1,          1}},
+    {"ao",             {0,     1,          1}},
+    {"shadows",        {0,     1,          2}},
+    {"windows",        {1,     1,          1}},
+    {"reflections",    {0,     0,          1}},
+    {"night_lights",   {0,     1,          1}},
+    {"atmosphere",     {0,     1,          1}},
+    {"light_shafts",   {0,     0,          1}},
+    {"particles",      {0,     1,          1}},
+    {"water",          {1,     1,          1}},
+    {"grass",          {0,     1,          2}},
+    {"lens_flare",     {0,     0,          1}},
+    {"dof",            {0,     1,          1}},
+    {"hud_res",        {1,     1,          1}},
+};
+enum { N_PRESET_ROWS = sizeof k_presets / sizeof k_presets[0] };
+
 static int g_loaded, g_pinned, g_user[N_SETTINGS];
 static int g_dev_env;               /* HULK_DEV=1 (never saved) */
+static int preset_index(void);
 
 int hulk_remastered_build(void) { return 1; }
 int hulk_settings_count(void) { return N_SETTINGS; }
@@ -365,7 +414,7 @@ static void parse(const char* p) {
 
 static void save(void) {
     if (g_pinned) return;
-    char path[600], buf[1024];
+    char path[600], buf[4096];
     hio_mkdir(settings_dir());
     snprintf(path, sizeof path, "%s/port_settings.txt", settings_dir());
     int32_t f = hio_open(path, HIO_CREATE);
@@ -453,6 +502,51 @@ static void fill_texture_packs(void) {
     s->remastered = s->n > 1 ? s->values[1] : 0;
 }
 
+/* ------------------------------------------------------------------------------------------- the Quality Preset */
+static int preset_index(void) {
+    static int i = -2;
+    if (i == -2) i = hulk_settings_find("quality_preset");
+    return i;
+}
+/* preset p's value for its row k (Desktop: the row's remastered default) */
+static int preset_value(int p, int k) {
+    if (p == PRESET_DESKTOP) {
+        int j = hulk_settings_find(k_presets[k].key);
+        return j >= 0 ? k_settings[j].remastered : 0;
+    }
+    return k_presets[k].v[p - 1];
+}
+static int preset_row(int i) {
+    for (int k = 0; k < N_PRESET_ROWS; k++)
+        if (!strcmp(k_settings[i].key, k_presets[k].key)) return 1;
+    return 0;
+}
+static int preset_matches(int p) {
+    if (p <= PRESET_CUSTOM || p >= PRESETS) return 0;
+    for (int k = 0; k < N_PRESET_ROWS; k++) {
+        int j = hulk_settings_find(k_presets[k].key);
+        if (j >= 0 && g_user[j] != preset_value(p, k)) return 0;
+    }
+    return 1;
+}
+/* the rows take preset p's values (not applied); returns how many changed */
+static int preset_set(int p) {
+    int changed = 0;
+    for (int k = 0; k < N_PRESET_ROWS && p > PRESET_CUSTOM && p < PRESETS; k++) {
+        int j = hulk_settings_find(k_presets[k].key), v = preset_value(p, k);
+        if (j >= 0 && valid(&k_settings[j], v) && g_user[j] != v) g_user[j] = v, changed++;
+    }
+    return changed;
+}
+/* the preset row shows Custom once its rows are no longer the preset's */
+static void preset_check(void) {
+    int pi = preset_index();
+    if (pi >= 0 && g_user[pi] != PRESET_CUSTOM && !preset_matches(g_user[pi])) g_user[pi] = PRESET_CUSTOM;
+}
+int hulk_setting_linked(int i) {
+    return i >= 0 && i < N_SETTINGS && (i == preset_index() || preset_row(i));
+}
+
 /* Runs that test or replay start from the faithful values and leave the file alone: a recording (its clock decides),
  * HULK_INPUT (scripted determinism runs) and HULK_ROLLTEST. HULK_SETTINGS pins values in any run. */
 void hulk_settings_load(void) {
@@ -466,9 +560,22 @@ void hulk_settings_load(void) {
     for (int i = 0; i < N_SETTINGS; i++)
         g_user[i] = g_pinned ? k_settings[i].faithful : k_settings[i].remastered;
     if (!g_pinned) {
-        char path[600], buf[1024];
+        char path[600], buf[4096];
         snprintf(path, sizeof path, "%s/port_settings.txt", settings_dir());
         int32_t f = hio_open(path, HIO_READ);
+        if (f < 0) {
+            /* (wperf3) the first run (no file yet): a handheld platform starts from its preset; macOS from Desktop,
+             * the remastered defaults. A file, however old, is the player's and is never overridden. */
+            const char* pk = getenv("HULK_PLAT_KIND");     /* (tests: 0 macOS, 1 Linux, 2 Android) */
+            uint32_t kind = pk && *pk ? (uint32_t)atoi(pk) : hulk_wasm_plat_kind();
+            int pi = preset_index(), d = kind == 1 ? PRESET_PERFORMANCE : kind == 2 ? PRESET_BATTERY : PRESET_DESKTOP;
+            if (pi >= 0) {
+                g_user[pi] = d;
+                preset_set(d);
+                fprintf(stderr, "hulk: settings: first run on %s: Quality Preset %s\n",
+                        kind == 1 ? "Linux" : kind == 2 ? "Android" : "macOS", k_settings[pi].names[d]);
+            }
+        }
         if (f >= 0) {
             int32_t n = hio_read(f, buf, sizeof buf - 1, 0);
             hio_close(f);
@@ -486,8 +593,12 @@ void hulk_settings_load(void) {
     if (e && *e) {
         g_pinned = 1;                   /* pinned values are never saved */
         parse(e);
+        int pi = preset_index();        /* (wperf3) a pinned preset pins its rows; the line's other keys win */
+        if (pi >= 0 && g_user[pi] != PRESET_CUSTOM && strstr(e, "quality_preset=") && preset_set(g_user[pi]))
+            parse(e);
     }
-    char line[1024];
+    preset_check();
+    char line[2048];
     int n = 0;
     for (int i = 0; i < N_SETTINGS && n < (int)sizeof line - 40; i++)
         n += snprintf(line + n, sizeof line - (size_t)n, " %s=%d", k_settings[i].key, effective(i));
@@ -514,6 +625,16 @@ void hulk_setting_choose(int i, int value) {
     }
     g_user[i] = value;
     fprintf(stderr, "hulk: setting %s=%d (the options menu)\n", s->key, value);
+    if (i == preset_index()) {          /* (wperf3) a preset: its rows take its values, each applied once */
+        int old[N_SETTINGS];
+        memcpy(old, g_user, sizeof old);
+        preset_set(value);
+        save();
+        for (int j = 0; j < N_SETTINGS; j++)
+            if (g_user[j] != old[j] && k_settings[j].apply) k_settings[j].apply(effective(j));
+        return;
+    }
+    if (preset_row(i)) preset_check();  /* (a preset's row changed by hand: Custom) */
     save();
     if (s->apply) s->apply(effective(i));
 }

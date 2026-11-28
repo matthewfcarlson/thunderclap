@@ -45,23 +45,48 @@ All of it is an rm pass (rm_pass.h); the module's memory is never read or writte
    frame; the rest are props, cars, characters and effects. This answers remaster.md's open measurement (which rooms
    are resident and drawn) without reading game memory: the game draws 2 to 8 rooms a frame in downtown.
 3. **Load** (a worker, per location): every room's prim groups (positions, vertex colours = the baked lighting, uv
-   sets 0 and 1, strips turned into lists, 16-bit indices) and the textures their shaders name (TEX, TTEX). Most
-   shaders are defined in the location's district files, not the rooms: those are read too. DDS payloads are
-   uploaded as the game would upload them (rows as stored). Made in the sink between frames (downtown_night: 128
-   rooms, 187k triangles, 910 textures, 40 ms to parse, 8 ms to make).
+   sets 0 and 1, strips turned into lists) and the textures their shaders name (TEX, TTEX). Most shaders are defined
+   in the location's district files, not the rooms: those are read too. DDS payloads are uploaded as the game would
+   upload them (rows as stored). Then merged (wperf3, "Draws" below): one vertex buffer, one 32-bit index buffer and
+   texture arrays for the whole location, made between frames (downtown_night: 128 rooms, 187k triangles, 910
+   textures, ~20 ms to parse and merge).
 4. **Draw**: at the frame's first room draw in the world pass (the scene pass with the most room draws last frame:
    another scene pass draws rooms for the map), the far rooms are submitted just before it (`Pass::draw`, so it works
-   for interpolated presents too), each prim group as a copy of that draw's packet: the same pipeline (combiner and
-   vertex program) and the same constants, which for a room draw are the camera's transforms (rooms are in world
-   space) and the fog. Only the buffers, the counts and the stage textures change. A far room is one none of whose
-   buffers the game drew in the last two frames, with its bounds beyond (draw distance + 25) x 1.3 horizontally from
-   the camera (1.3: downtown's height scaling of the distance).
+   for interpolated presents too) as copies of that draw's packet: the same constants, which for a room draw are the
+   camera's transforms (rooms are in world space) and the fog, and the same combiner stages (frag[6..13]), drawn by
+   the far field's program (vs_rm_far / fs_rm_far: the fixed-function vertex path and the faithful generic combiner,
+   sampling texture arrays at stages 0 and 1). A far room is one none of whose buffers the game drew in the last two
+   frames, with its bounds beyond (draw distance + 25) x 1.3 horizontally from the camera (1.3: downtown's height
+   scaling of the distance).
 - **bgfx's handle pools** (wlinux2): vertex buffers, index buffers and textures are 4,096 each and shared with the
-  game (~1,000 of each at its peak). Downtown has ~6,750 prim groups (a buffer pair each): before, the far field took
+  game (~1,000 of each at its peak). Downtown has ~6,750 prim groups: when each was a buffer pair, the far field took
   the rest of the pools and the game's later buffers were never made (the held car, the HUD's models, the minimap's
-  disc, props and cars missing, on every renderer). `makePending` now keeps 1,536 of each pool for the game and makes
-  the biggest groups first (downtown: ~2,500 of 6,750) and only the textures those name; the log line says how many.
+  disc, props and cars missing, on every renderer); wlinux2 then kept 1,536 of each pool for the game and made only the
+  biggest groups (downtown ~1,500 of them), so most of the far city was missing. Merged (wperf3), a location takes one
+  vertex buffer, one index buffer and its arrays (downtown ~31 textures): all of it is drawn, and the reserve stays.
+- **Draws** (wperf3, D255; plan item 1). Each prim group was a draw (downtown night: ~370 a frame of the ~1,500 made).
+  Now every texture a room group names is a layer of its (format, size, levels) class's texture array (at most 256
+  layers, the minimum every renderer has; downtown_night: 910 textures in 31 arrays, all one level), each vertex
+  carries its stage 0 and stage 1 layers (-1: no texture, white, as the sink's empty stage), and the whole location is
+  one vertex buffer (40-byte vertices: position, colour, two uv sets, the layers; downtown_night 313k vertices, 12 MB)
+  and one 32-bit index buffer. Indices are ordered by bucket (the stage 0 and stage 1 arrays; a group with one stage
+  empty joins its other array's biggest bucket), then by room along a Hilbert curve over the location: a room's part
+  of a bucket is one index range, and a frame's far rooms (everything outside one compact area around the camera)
+  make a few runs in each bucket, one draw each (`DrawPacket::firstIndex`, the sink's app-only index offset). Downtown
+  night: 6,706 room groups in 40 buckets, ~85 draws a frame (max ~155) by the loader's own statistics over every room
+  as the camera; the outskirts 19 buckets, ~50. The template's other stages (2, 3) keep its 2D textures.
+  Measured (metal-ab, mac2, play3 to 17,400, every remastered default pinned with TAA, `HULK_FARFIELD_AB=30`, quiet
+  pair 112783, both builds on one host; 640x480): before 428 far draws a frame on average, GPU +0.078 ms, render
+  thread +0.418 ms, main thread 0.109 ms; after 38 (95-140 in the night city's frames), GPU +0.021 ms, render thread
+  +0.015 ms, main thread 0.008 ms, with the whole location drawn instead of ~1,150 of its 6,706 groups. Pictures
+  (112758, Metal, the night city at 15,200-17,300): identical but for the skyline, where groups the pools left out
+  before now stand (the bridge and the lit blocks across the water at 17,300); `HULK_RM_BIND_CHECK=1 HULK_HUD_RES=2`:
+  0 unbound in every report.
 - `HULK_FARFIELD_DEBUG=1` draws the far field magenta and untextured, to see it in a screenshot.
+- The far field's program evaluates the faithful combiner on the rooms' vertex colours (unlit), where the template's
+  per-pixel program (Lighting, Shadows) also added the night lights and the sun's shadow: beyond the game's draw
+  distance both are nil (the shadows fade out long before, the lamps' radii are a few units), so the picture is the
+  same.
 - **The template is an opaque room draw of the world's game pass** (wvk2): the game's decals (CDecalQueue's 66-vertex
   copies of the collision triangles around a hit) share the rooms' positions, so their buffers match rooms too. Only
   opaque, depth-writing room draws count towards the world pass and can be the template, and passes are counted by
@@ -76,10 +101,7 @@ The game state is unchanged with it on (checkpoint records byte-identical in the
 
 ## What the prototype does not do yet (the plan to finish it)
 
-1. **Draw count.** Each prim group is a draw: outskirts_dusk is about 2,900 draws a frame (the game itself makes
-   ~200), 1.8 ms of render-thread time and 3.6 ms of GPU at 640x480. Merge each room's groups by (texture, lightmap)
-   into one buffer at load (32-bit indices or split at 64k vertices), then whole districts by texture: expected
-   about 100 draws.
+1. **Draw count.** Done (wperf3): texture arrays, one buffer pair per location, runs of far rooms ("Draws" above).
 2. **One template.** The copied draw's combiner decides the look: a `simple` far group drawn through a `layered`
    template gets white for the lightmap stage, and the reverse loses the lightmap. Keep one template per shader kind
    (simple / layered / layeredReflect) from the frame's room draws, and use the matching one.

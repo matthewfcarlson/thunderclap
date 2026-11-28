@@ -125,6 +125,58 @@ Apple's, ~0.55x): 720p's 960x720 picture ~8-9 ms at the defaults; Mali-G710 clas
 Shadows Low, Reflections Low and Render Scale Quality bring it to ~9 ms, and MSAA there is out of the question (4x
 half-float samples). TAA's history (2 x RGBA16F) and the velocity target cost ~15 MB at 1280x960.
 
+### 3.1 Quality presets (wperf3, D255)
+
+Video Options > Quality Preset (`quality_preset`, the screen's first row, remastered-only; port_settings.c
+`k_presets`): Custom (0) / Handheld Battery (1) / Handheld Performance (2) / Handheld Quality (3) / Desktop (4).
+Choosing a preset sets its rows (each applied once; fe_options.c shows every place again); changing one of those rows
+by hand afterwards shows Custom, and choosing Custom changes nothing. At load a stored preset whose rows no longer
+match shows Custom. The rows that change the game (aspect, HUD frame, draw distance, text spacing, ...) and the
+look-only ones (fog, colour grade, vignette, grain, aberration, texture pack, the overlay) are never a preset's.
+
+| row | Battery | Performance | Quality | Desktop (= remastered defaults) |
+|---|---|---|---|---|
+| Frame Rate | 30 | 60 | 30 | 60 |
+| Render Resolution | Window | Window | Window | Window |
+| Upscaler / Render Scale | FSR 1, Quality (67) | FSR 1, Ultra Quality (77) | Auto, Auto | Auto, Auto |
+| Anti-Aliasing, Anisotropic | off, off | TAA, 16x | TAA, 16x | TAA, 16x |
+| Mipmaps, HUD Resolution | Full, Display | Full, Display | Full, Display | Full, Display |
+| Lighting, Dynamic Lights, Character Lighting | on | on | on | on |
+| HDR, Ambient Occlusion | off | on | on | on |
+| Shadows, Reflections | Original, off | Low, off | High, Low | High, Low |
+| Contact Shadows, Bounce Light, Light Shafts, Lens Flare | off | off | on | on |
+| Night Lights, Atmosphere, Particles | off | on | on | on |
+| Windows, Water, Lasting Decals | on | on | on | on |
+| Grass | Original | Blades Low | Blades High | Blades High |
+| Cutscene Depth of Field | off | on | on | on |
+| Far Field | Off | Off | Off | Off (experimental) |
+
+**Estimates** (not measured on the devices: build/wperf3/model.py): section 2's per-pass costs (M3 Air, 1280x960, the
+night city) scaled by the scene's pixels and the GPU's throughput (Steam Deck ~0.45x the M3 Air, Z2 Extreme ~0.9x,
+Adreno 740 ~0.55x, Mali-G710 ~0.3x; the runner's full-screen passes x1.3 on the immediate-mode AMD GPUs), the 4:3
+picture in the screen (Deck 1067x800, Z2 Extreme 1600x1200, a 1080p Android 1440x1080), plus the upscaler at the present
+size. GPU ms a frame:
+
+| preset (target) | Steam Deck | Z2 Extreme | Adreno 740 | Mali-G710 |
+|---|---|---|---|---|
+| Handheld Battery (30) | ~2.0 | ~2.2 | ~2.8 | ~5.2 |
+| Handheld Performance (60) | ~7.2 | ~8.1 | ~9.0 | ~16.5 (over) |
+| Handheld Quality (30) | ~16 | ~13 | ~16 | ~29 |
+| Desktop (60) | ~16 (over) | ~13 | ~16 (over) | ~29 (over) |
+
+The CPU is the open risk at 60 FPS on the Deck: on the M3 Air a 30 Hz update is ~2.3 ms of module time and each present
+~2 ms of bgfx encoding plus ~0.6 ms of the passes' hooks (section 2); at ~2.5x slower cores and two presents an update
+that is ~15-18 ms per 33 ms, i.e. near the 60 FPS limit. Performance therefore keeps the passes with the most runner
+draws low or off (one shadow cascade, no reflections G-buffer). Runs on the devices replace these estimates (Linux's
+bgfx has no GPU timers: whole-run frame times with `HULK_GFX_STATS`'s CPU split).
+
+**First run.** With no settings file yet, Linux (the SteamOS / Bazzite handhelds) starts from Handheld Performance and
+Android from Handheld Battery (Mali-class GPUs); macOS from Desktop, which is the remastered defaults. The platform is
+the runner's (`plat_kind` import: app.cpp); `HULK_PLAT_KIND=0|1|2` stands in for it in tests (with
+`HULK_SETTINGS_FILE=1`, a scripted run reads and writes its file). A settings file, however old, is never overridden:
+a file without the key shows Custom unless its rows are Desktop's. Replays and pinned runs start from faithful values
+as before; `HULK_SETTINGS=remastered=1,quality_preset=N` pins the preset's rows (other keys in the line win).
+
 ## 4. Upscaling (Upscaler, Render Scale)
 
 Two Video Options rows (port_settings.c; output only, remastered-only):
@@ -366,6 +418,14 @@ encoding. With bgfx's render thread, encoding of frame N would overlap the modul
   (HUD, minimap, enemies) right. bgfx's GPU timers are off in the Linux build and presents are paced at 60 Hz there,
   so the device gave no cost numbers. Android: the runner's files compile with the NDK; the shaders build for spirv
   and essl.
+
+- wperf3 (presets, far field merge): play3:60000 null with `remastered=1,quality_preset=2,far_field=1` pinned,
+  candidate 112764 against control 112742 (1c4af9d8b): records identical (test 112767). Scripted Metal menu run
+  (112766, `HULK_SETTINGS_FILE=1 HULK_PLAT_KIND=1`): the first run starts at Handheld Performance with its rows,
+  right presses step Handheld Quality -> Desktop (the rows follow), changing Frame Rate shows Custom, right from Custom
+  gives Handheld Battery with its rows. The Wine image is unchanged: the pddi units compile byte-identical with the
+  Wine build's i686 flags (build/gfx9/scripts/pddicmp.py, 15 of 15), and the faithful shaders through the
+  fs_vp_stage.sh guard byte-identical (metal, spirv).
 
 ## 10. Open items
 

@@ -24,15 +24,21 @@
 // Ops and arguments are the Xbox D3D values (bgfx_pddi.h, bgfxContext::Stage): op 1 disable .. 24 lerp; argument
 // 0 diffuse, 1 current, 2 texture, 3 factor, 4 specular, 5 temp, + 16 complement, + 32 alpha replicate.
 
+// (wperf3: the app runner's far field, run/app/shaders/fs_rm_far.sc, declares the stages' samplers and STAGE_TEX
+// itself: texture arrays at stages 0 and 1; every other includer takes these)
+#ifndef FS_STAGE_SAMPLERS
 SAMPLER2D(s_pddiTex0, 0);
 SAMPLER2D(s_pddiTex1, 1);
 SAMPLER2D(s_pddiTex2, 2);
 SAMPLER2D(s_pddiTex3, 3);
+#endif
 uniform vec4 u_pddiFrag[16];
 
 // gfx1: a stage samples with its mip bias (u_pddiFrag[7 + 2i].w): -16 pins a MIPFILTER NONE stage to the base level,
 // as Direct3D does, where bgfx's samplers always mipmap (point or linear between levels)
+#ifndef STAGE_TEX
 #define STAGE_TEX(_s, _uv, _i) texture2DBias(_s, _uv, u_pddiFrag[7 + 2 * _i].w)
+#endif
 
 #ifndef FS_UV_SETS
 #define FS_UV_SETS 4

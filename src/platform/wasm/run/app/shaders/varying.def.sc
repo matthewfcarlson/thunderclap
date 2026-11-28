@@ -11,6 +11,7 @@ vec4  v_texcoord2 : TEXCOORD2 = vec4(0.0, 0.0, 0.0, 1.0);
 vec4  v_texcoord3 : TEXCOORD3 = vec4(0.0, 0.0, 0.0, 1.0);
 vec4  v_pxnormal  : TEXCOORD4 = vec4(0.0, 0.0, 0.0, 0.0);
 vec3  v_pxpos     : TEXCOORD5 = vec3(0.0, 0.0, 0.0);
+vec2  v_rmLayer   : TEXCOORD6 = vec2(0.0, 0.0);   // (wperf3: the far field's texture array layers, stages 0 / 1)
 
 vec3 a_position  : POSITION;
 vec3 a_normal    : NORMAL;

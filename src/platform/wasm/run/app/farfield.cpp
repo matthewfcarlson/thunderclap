@@ -10,11 +10,17 @@
 //    and marks that sink buffer as a room's.
 // 3. Load (a worker, per location): every room's prim groups (positions, vertex colours, two uv sets, indices) and
 //    their textures (the room's own and the location's districts, by shader name -> TEX / TTEX -> Texture -> the
-//    ImageData's DDS), made in the sink between frames.
-// 4. Draw: at the frame's first room draw of the game, the far rooms are drawn just before it, each group as a copy
-//    of that draw's packet (its pipeline, its constants: the room draws carry the camera's transforms and fog) with
-//    the group's buffers and textures. A far room is one the game did not draw in the last two frames whose bounds are
-//    beyond the draw distance (+ the fade band, x1.3 for downtown's height scaling) horizontally.
+//    ImageData's DDS). wperf3: merged for few draws: every texture of a (format, size) class is a layer of one texture
+//    array, the whole location is one vertex buffer (each vertex carrying its two layers) and one 32-bit index buffer,
+//    ordered by bucket (the stage 0 / stage 1 arrays a group samples), then by room along a Hilbert curve, so each
+//    room's part of a bucket is one index range. Made between frames.
+// 4. Draw: at the frame's first room draw of the game, the far rooms are drawn just before it, each bucket's run of
+//    consecutive far rooms as one draw: a copy of that draw's packet (its constants: the room draws carry the camera's
+//    transforms and fog; its combiner: frag[6..13]) with the far field's program (vs_rm_far / fs_rm_far: the generic
+//    combiner sampling the arrays), buffers, range and arrays. A far room is one the game did not draw in the last two
+//    frames whose bounds are beyond the draw distance (+ the fade band, x1.3 for downtown's height scaling)
+//    horizontally. Downtown night: ~6,700 room groups (before, a buffer pair each: only the biggest ~1,500 fitted
+//    bgfx's pools) in 40 buckets; ~85 draws a frame.
 // Limits (the prototype): one template per frame (its combiner: a `simple` far group drawn by a `layered` template
 // gets white for the detail stage), no fade at the handover, the game's fog hides most of it unless Fog is Reduced or
 // Off, destroyed buildings stand intact at distance.
@@ -28,9 +34,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -40,6 +48,7 @@
 #include "pddi/bgfx_bridge.h"
 #include "interp.h"
 #include "rm_pass.h"
+#include "rm_post.h"
 #include "texpack.h"
 #include "../disc.h"
 
@@ -259,26 +268,53 @@ struct TexData {
     std::vector<uint32_t> off, size, pitch, lw, lh;
     std::vector<uint8_t> data;
 };
-struct FarGroup {
+struct FarGroup {                 // (the loader's: a room's geometry of one texture pair)
     std::vector<SinkVertex> verts;
     std::vector<uint16_t> idx;
     std::string tex, ttex;
     uint32_t nverts = 0;
-    uint32_t vb = kSinkNone, ib = kSinkNone, t0 = kSinkNone, t1 = kSinkNone;
 };
 struct FarRoom {
     float centre[3], radius;
     float lo[3], hi[3];           // the room's bounds
-    std::vector<FarGroup> groups;
+    std::vector<FarGroup> groups; // (until merged)
+    bool geometry = false;        // the room has far geometry
     uint8_t drawnRecently;        // frames since the game drew one of its groups (0: this frame)
+};
+// wperf3: the merged location (docs/far-field.md "Draws")
+struct FarVertex {
+    float pos[3];
+    uint32_t colour;              // D3DCOLOR as in memory (the sink's)
+    float uv0[2], uv1[2];
+    float layer[2];               // stage 0's / stage 1's layer in its array (-1: no texture, white)
+};
+struct FarArray {                 // one texture array: the textures of one (format, size, levels) class
+    uint32_t format = kSinkBGRA8, w = 4, h = 4, mips = 1;
+    std::vector<std::string> names;   // layer -> texture (arrays[0]: a white one, no names: a bucket with no texture)
+    uint16_t handle = 0xffff;
+};
+struct FarRange {
+    uint32_t first, count;        // indices
+    uint16_t room;
+};
+struct FarBucket {
+    uint16_t arr[2];              // stage 0's and stage 1's array
+    std::vector<FarRange> ranges; // in index order (rooms along the Morton curve)
 };
 struct Location {
     int loc = -1;
     std::vector<FarRoom> rooms;
     std::unordered_map<std::string, TexData> textures;
-    std::unordered_map<std::string, uint32_t> sinkTex;
+    std::vector<FarArray> arrays;
+    std::vector<FarBucket> buckets;
+    std::vector<FarVertex> verts;     // (until made)
+    std::vector<uint32_t> idx;
+    uint32_t nverts = 0, nidx = 0;
+    uint16_t vb = 0xffff, ib = 0xffff;
     bool made = false;
 };
+const uint16_t kNoBgfx = 0xffff;
+const uint32_t kMaxLayers = 256;     // (every renderer's minimum: Vulkan's maxImageArrayLayers, GLES 3)
 
 std::mutex s_mu;
 std::atomic<int> s_indexState{0};      // 0 none, 1 building, 2 ready
@@ -528,7 +564,7 @@ void loadLocation(int li)
             if (!g.tex.empty() && !L->textures.count(g.tex))
                 want.insert(g.tex);
         }
-    // one draw per (texture, detail texture) of a room: its groups merged (split at 64k vertices)
+    // one group per (texture, detail texture) of a room: its groups merged (split at 64k vertices)
     size_t before = 0, after = 0;
     for (auto& r : L->rooms) {
         std::vector<FarGroup> merged;
@@ -552,13 +588,139 @@ void loadLocation(int li)
         after += merged.size();
         r.groups.swap(merged);
     }
-    fprintf(stderr, "hulk-app: far field: %zu prim groups -> %zu draws\n", before, after);
     size_t texBytes = 0, groups = 0, untextured = 0;
     for (auto& t : L->textures)
         texBytes += t.second.data.size();
     for (auto& r : L->rooms)
         for (auto& g : r.groups)
             groups++, untextured += !L->textures.count(g.tex);
+    // wperf3: the texture arrays. Every texture a group names joins its (format, size, levels) class's array, split
+    // at kMaxLayers; arrays[0] is a white 4x4 for a bucket's stage without any texture
+    L->arrays.emplace_back();
+    std::unordered_map<std::string, std::pair<uint16_t, uint16_t>> where;   // texture -> array, layer
+    {
+        std::vector<std::string> used;
+        for (auto& r : L->rooms)
+            for (auto& g : r.groups)
+                for (const std::string* n : {&g.tex, &g.ttex})
+                    if (!n->empty() && L->textures.count(*n))
+                        used.push_back(*n);
+        std::sort(used.begin(), used.end());
+        used.erase(std::unique(used.begin(), used.end()), used.end());
+        std::map<std::tuple<uint32_t, uint32_t, uint32_t, uint32_t>, uint16_t> open;   // class -> its open array
+        for (const std::string& n : used) {
+            const TexData& t = L->textures[n];
+            auto key = std::make_tuple(t.format, t.w, t.h, t.mips);
+            auto it = open.find(key);
+            if (it == open.end() || L->arrays[it->second].names.size() >= kMaxLayers) {
+                FarArray a;
+                a.format = t.format, a.w = t.w, a.h = t.h, a.mips = t.mips;
+                open[key] = (uint16_t)L->arrays.size();
+                L->arrays.push_back(a);
+                it = open.find(key);
+            }
+            FarArray& a = L->arrays[it->second];
+            where[n] = {it->second, (uint16_t)a.names.size()};
+            a.names.push_back(n);
+        }
+    }
+    // the rooms along a space-filling curve over the location (the near rooms a frame leaves out are one compact
+    // area, so the far ones make few runs in each bucket)
+    std::vector<uint16_t> order;
+    float lo2[2] = {1e30f, 1e30f}, hi2[2] = {-1e30f, -1e30f};
+    for (size_t i = 0; i < L->rooms.size(); i++) {
+        if (L->rooms[i].groups.empty())
+            continue;
+        order.push_back((uint16_t)i);
+        lo2[0] = fminf(lo2[0], L->rooms[i].centre[0]), hi2[0] = fmaxf(hi2[0], L->rooms[i].centre[0]);
+        lo2[1] = fminf(lo2[1], L->rooms[i].centre[2]), hi2[1] = fmaxf(hi2[1], L->rooms[i].centre[2]);
+    }
+    auto curve = [&](uint16_t i) {
+        uint32_t q[2];
+        for (int k = 0; k < 2; k++) {
+            float span = hi2[k] - lo2[k] > 1.0f ? hi2[k] - lo2[k] : 1.0f;
+            q[k] = (uint32_t)fminf(fmaxf((L->rooms[i].centre[2 * k] - lo2[k]) / span * 65535.0f, 0.0f), 65535.0f);
+        }
+        uint64_t m = 0;                                   // (a Hilbert curve: fewer runs than Morton's)
+        uint32_t x = q[0], y = q[1];
+        for (uint32_t sb = 1u << 15; sb; sb >>= 1) {
+            uint32_t rx = (x & sb) ? 1 : 0, ry = (y & sb) ? 1 : 0;
+            m += (uint64_t)sb * sb * ((3 * rx) ^ ry);
+            if (!ry) {
+                if (rx)
+                    x = 65535 - x, y = 65535 - y;
+                std::swap(x, y);
+            }
+        }
+        return m;
+    };
+    std::stable_sort(order.begin(), order.end(), [&](uint16_t a, uint16_t b) { return curve(a) < curve(b); });
+    // buckets by (stage 0 array, stage 1 array); within each, the rooms in curve order: one index range per room.
+    // A stage without a texture samples white whatever its array (layer -1: fs_rm_far.sc), so a group with one stage
+    // empty joins the bucket that has the most of its other stage's array
+    auto arrayOf = [&](const std::string& n, int* layer) -> uint16_t {
+        auto it = n.empty() ? where.end() : where.find(n);
+        *layer = it != where.end() ? (int)it->second.second : -1;
+        return it != where.end() ? it->second.first : 0;
+    };
+    std::map<uint32_t, size_t> pairSize;                  // (arr0 << 16 | arr1), both textured -> indices
+    for (uint16_t ri : order)
+        for (auto& g : L->rooms[ri].groups) {
+            int l;
+            uint16_t a0 = arrayOf(g.tex, &l), a1 = arrayOf(g.ttex, &l);
+            if (a0 && a1)
+                pairSize[(uint32_t)a0 << 16 | a1] += g.idx.size();
+        }
+    std::map<uint16_t, std::pair<size_t, uint16_t>> partner[2];   // an array at stage k -> the other stage's biggest
+    for (auto& ps : pairSize) {
+        uint16_t a[2] = {(uint16_t)(ps.first >> 16), (uint16_t)ps.first};
+        for (int k = 0; k < 2; k++)
+            if (ps.second > partner[k][a[k]].first)
+                partner[k][a[k]] = {ps.second, a[1 - k]};
+    }
+    std::map<uint32_t, std::vector<std::pair<uint16_t, FarGroup*>>> byBucket;   // (arr0 << 16 | arr1) -> (room, group)
+    for (uint16_t ri : order)
+        for (auto& g : L->rooms[ri].groups) {
+            int l;
+            uint16_t a0 = arrayOf(g.tex, &l), a1 = arrayOf(g.ttex, &l);
+            if (a0 && !a1 && partner[0].count(a0))
+                a1 = partner[0][a0].second;
+            else if (!a0 && a1 && partner[1].count(a1))
+                a0 = partner[1][a1].second;
+            byBucket[(uint32_t)a0 << 16 | a1].push_back({ri, &g});
+        }
+    for (auto& b : byBucket) {
+        FarBucket fb;
+        fb.arr[0] = (uint16_t)(b.first >> 16), fb.arr[1] = (uint16_t)b.first;
+        for (auto& rg : b.second) {
+            FarGroup& g = *rg.second;
+            int l0, l1;
+            arrayOf(g.tex, &l0), arrayOf(g.ttex, &l1);
+            uint32_t base = (uint32_t)L->verts.size(), first = (uint32_t)L->idx.size();
+            for (const SinkVertex& v : g.verts) {
+                FarVertex f;
+                memcpy(f.pos, v.pos, sizeof f.pos);
+                f.colour = v.colour0;
+                f.uv0[0] = v.uv[0][0], f.uv0[1] = v.uv[0][1], f.uv1[0] = v.uv[1][0], f.uv1[1] = v.uv[1][1];
+                f.layer[0] = (float)l0, f.layer[1] = (float)l1;
+                L->verts.push_back(f);
+            }
+            for (uint16_t i : g.idx)
+                L->idx.push_back(base + i);
+            if (!fb.ranges.empty() && fb.ranges.back().room == rg.first)
+                fb.ranges.back().count += (uint32_t)g.idx.size();
+            else
+                fb.ranges.push_back(FarRange{first, (uint32_t)g.idx.size(), rg.first});
+        }
+        L->buckets.push_back(std::move(fb));
+    }
+    for (auto& r : L->rooms) {
+        r.geometry = !r.groups.empty();
+        std::vector<FarGroup>().swap(r.groups);
+    }
+    L->nverts = (uint32_t)L->verts.size(), L->nidx = (uint32_t)L->idx.size();
+    fprintf(stderr, "hulk-app: far field: %zu prim groups -> %zu room groups -> %zu buckets over %zu texture arrays "
+            "(%u vertices, %u indices)\n", before, after, L->buckets.size(), L->arrays.size(), L->nverts, L->nidx);
     fprintf(stderr, "hulk-app: far field: %zu groups, %zu without a base texture (%zu texture names not found)\n",
             groups, untextured, want.size());
     fprintf(stderr, "hulk-app: far field: %s: %zu rooms, %zu triangles, %zu textures (%.1f MB) in %.0f ms\n",
@@ -574,21 +736,23 @@ void freeLocation(Location* L)
 {
     if (!L)
         return;
-    for (auto& r : L->rooms)
-        for (auto& g : r.groups)
-            if (g.vb != kSinkNone || g.ib != kSinkNone)
-                interp_destroy(2, g.vb, g.ib);
-    for (auto& t : L->sinkTex)
-        if (t.second != kSinkNone)
-            interp_destroy(1, t.second, 0);
+    // (bgfx's own handles, never the sink's or recorded by interp: the far draws are made at each present; bgfx
+    // destroys after the frame being built)
+    if (L->vb != kNoBgfx)
+        bgfx::destroy(bgfx::VertexBufferHandle{L->vb});
+    if (L->ib != kNoBgfx)
+        bgfx::destroy(bgfx::IndexBufferHandle{L->ib});
+    for (auto& a : L->arrays)
+        if (a.handle != kNoBgfx)
+            bgfx::destroy(bgfx::TextureHandle{a.handle});
     delete L;
 }
 
 // wlinux2: bgfx's handle pools (4,096 vertex buffers, index buffers and textures each) are the game's too. A big
 // location's groups (downtown: thousands, one buffer pair each) took the rest of the pools, the game's later buffers
 // (a car picked up, the HUD's models, props streamed in) failed to be made and were never drawn, on every renderer.
-// The far field takes what is left after a reserve for the game (its peak is ~1,000 of each): its biggest groups
-// first, and the textures those name.
+// The far field keeps a reserve for the game (its peak is ~1,000 of each). wperf3: merged, a location takes one vertex
+// buffer, one index buffer and its texture arrays (downtown: ~45), so all of it fits.
 const uint32_t kGameReserve = 1536;
 size_t poolRoom(uint32_t limit, uint32_t used, size_t mine)
 {
@@ -596,7 +760,7 @@ size_t poolRoom(uint32_t limit, uint32_t used, size_t mine)
     return room > 0 ? (size_t)room : 0;
 }
 
-// make the pending location in the sink (between frames)
+// make the pending location (between frames)
 void makePending()
 {
     Location* L;
@@ -608,74 +772,83 @@ void makePending()
     if (!L)
         return;
     double t0 = nowMs();
-    // the pools' room: what the location being replaced holds is given back before the new one is drawn
-    size_t oldGroups = 0, oldTex = 0;
-    if (s_cur) {
-        for (auto& r : s_cur->rooms)
-            for (auto& g : r.groups)
-                oldGroups += g.vb != kSinkNone;
-        for (auto& t : s_cur->sinkTex)
-            oldTex += t.second != kSinkNone;
-    }
-    size_t groupRoom = (size_t)-1, texRoom = (size_t)-1;
     const bgfx::Caps* caps = bgfx::getCaps();
     const bgfx::Stats* st = bgfx::getStats();
-    if (caps && st) {
-        groupRoom = poolRoom(std::min(caps->limits.maxVertexBuffers, caps->limits.maxIndexBuffers),
-                             std::max(st->numVertexBuffers, st->numIndexBuffers), oldGroups);
-        texRoom = poolRoom(caps->limits.maxTextures, st->numTextures, oldTex);
+    size_t oldTex = 0, oldBuf = 0;
+    if (s_cur) {
+        oldBuf = s_cur->vb != kNoBgfx;
+        for (auto& a : s_cur->arrays)
+            oldTex += a.handle != kNoBgfx;
     }
-    std::vector<FarGroup*> order;
-    for (auto& r : L->rooms)
-        for (auto& g : r.groups)
-            order.push_back(&g);
-    std::stable_sort(order.begin(), order.end(),
-                     [](const FarGroup* a, const FarGroup* b) { return a->idx.size() > b->idx.size(); });
-    size_t keep = std::min(order.size(), groupRoom);
-    std::unordered_set<std::string> wanted;
-    for (size_t i = 0; i < keep && wanted.size() < texRoom; i++) {
-        if (!order[i]->tex.empty())
-            wanted.insert(order[i]->tex);
-        if (!order[i]->ttex.empty() && wanted.size() < texRoom)
-            wanted.insert(order[i]->ttex);
-    }
-    for (auto& t : L->textures) {
-        TexData& d = t.second;
-        uint32_t id = kSinkNone;
-        if (wanted.count(t.first)) {
-            SinkTextureDesc desc = {d.w, d.h, d.mips - 1, d.format, 0, 0};
-            id = hulk_gfx_sink_create_texture(&desc);
-            if (id != kSinkNone)
-                for (uint32_t l = 0; l < d.mips; l++)
-                    hulk_gfx_sink_update_texture(id, l, d.lw[l], d.lh[l], d.data.data() + d.off[l], d.pitch[l],
-                                                 d.size[l]);
+    const char* why = nullptr;
+    if (!caps || !(caps->supported & BGFX_CAPS_INDEX32))     // (texture arrays: every renderer bgfx still has)
+        why = "this renderer has no 32-bit indices";
+    else if (st && (poolRoom(caps->limits.maxTextures, st->numTextures, oldTex) < L->arrays.size() ||
+                    poolRoom(std::min(caps->limits.maxVertexBuffers, caps->limits.maxIndexBuffers),
+                             std::max(st->numVertexBuffers, st->numIndexBuffers), oldBuf) < 1))
+        why = "bgfx's pools are full";
+    else if (L->arrays.size() > 1 && caps->limits.maxTextureLayers < kMaxLayers)
+        why = "this renderer's texture arrays are too short";
+    if (!why) {
+        static const bgfx::TextureFormat::Enum kFormat[4] = {bgfx::TextureFormat::BGRA8, bgfx::TextureFormat::BC1,
+                                                             bgfx::TextureFormat::BC2, bgfx::TextureFormat::BC3};
+        for (size_t ai = 0; ai < L->arrays.size(); ai++) {
+            FarArray& a = L->arrays[ai];
+            uint16_t layers = (uint16_t)(ai == 0 ? 1 : a.names.size());
+            bgfx::TextureHandle h = bgfx::createTexture2D((uint16_t)a.w, (uint16_t)a.h, a.mips > 1, layers,
+                                                          kFormat[a.format & 3],
+                                                          a.mips > 1 ? BGFX_TEXTURE_MIP_COUNT(a.mips) : BGFX_TEXTURE_NONE);
+            if (!bgfx::isValid(h)) {
+                why = "a texture array could not be made";
+                break;
+            }
+            a.handle = h.idx;
+            if (ai == 0) {                                  // (white: what the sink samples for a stage with none)
+                static const uint32_t kWhite[16] = {0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
+                                                    0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
+                                                    0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
+                                                    0xffffffffu};
+                bgfx::updateTexture2D(h, 0, 0, 0, 0, 4, 4, bgfx::copy(kWhite, sizeof kWhite), 16);
+                continue;
+            }
+            for (uint16_t layer = 0; layer < layers; layer++) {
+                TexData& d = L->textures[a.names[layer]];
+                for (uint32_t m = 0; m < d.mips && m < a.mips; m++)
+                    bgfx::updateTexture2D(h, layer, (uint8_t)m, 0, 0, (uint16_t)d.lw[m], (uint16_t)d.lh[m],
+                                          bgfx::copy(d.data.data() + d.off[m], d.size[m]), (uint16_t)d.pitch[m]);
+            }
         }
-        L->sinkTex[t.first] = id;
-        std::vector<uint8_t>().swap(d.data);
     }
-    size_t madeTex = 0;
-    for (auto& t : L->sinkTex)
-        madeTex += t.second != kSinkNone;
-    uint32_t owner = 0xF0000000u;
-    for (size_t i = 0; i < order.size(); i++) {
-        FarGroup& g = *order[i];
-        if (i < keep) {
-            SinkVertexData vd = {g.verts.data(), (uint32_t)g.verts.size(), owner++, nullptr, 0, 0, 0};
-            g.vb = hulk_gfx_sink_update_vertex_buffer(kSinkNone, &vd);
-            g.ib = hulk_gfx_sink_update_index_buffer(kSinkNone, g.idx.data(), (uint32_t)g.idx.size(), vd.owner);
-            auto a = L->sinkTex.find(g.tex), b = L->sinkTex.find(g.ttex);
-            g.t0 = a != L->sinkTex.end() ? a->second : kSinkNone;
-            g.t1 = b != L->sinkTex.end() ? b->second : kSinkNone;
-        }
-        std::vector<SinkVertex>().swap(g.verts);
+    if (!why) {
+        bgfx::VertexLayout layout;
+        layout.begin()
+            .add(bgfx::Attrib::Position, 3, bgfx::AttribType::Float)
+            .add(bgfx::Attrib::Color0, 4, bgfx::AttribType::Uint8, true)
+            .add(bgfx::Attrib::TexCoord0, 2, bgfx::AttribType::Float)
+            .add(bgfx::Attrib::TexCoord1, 2, bgfx::AttribType::Float)
+            .add(bgfx::Attrib::Weight, 2, bgfx::AttribType::Float)
+            .end();
+        bgfx::VertexBufferHandle vb =
+            bgfx::createVertexBuffer(bgfx::copy(L->verts.data(), (uint32_t)(L->verts.size() * sizeof(FarVertex))), layout);
+        bgfx::IndexBufferHandle ib = bgfx::createIndexBuffer(
+            bgfx::copy(L->idx.data(), (uint32_t)(L->idx.size() * sizeof(uint32_t))), BGFX_BUFFER_INDEX32);
+        L->vb = vb.idx, L->ib = ib.idx;
+        if (!bgfx::isValid(vb) || !bgfx::isValid(ib))
+            why = "its buffers could not be made";
+    }
+    std::vector<FarVertex>().swap(L->verts);
+    std::vector<uint32_t>().swap(L->idx);
+    L->textures.clear();
+    if (why) {
+        fprintf(stderr, "hulk-app: far field: not drawn: %s\n", why);
+        L->buckets.clear();
     }
     freeLocation(s_cur);
     s_cur = L;
     L->made = true;
     s_loadState = 3;
-    fprintf(stderr, "hulk-app: far field: made in the sink in %.0f ms (%zu of %zu groups, %zu of %zu textures: bgfx's "
-            "pools keep %u for the game)\n", nowMs() - t0, keep, order.size(), madeTex, L->textures.size(),
-            kGameReserve);
+    fprintf(stderr, "hulk-app: far field: made in %.0f ms (%zu texture arrays, %u vertices, one vertex and one index "
+            "buffer; bgfx's pools keep %u for the game)\n", nowMs() - t0, L->arrays.size(), L->nverts, kGameReserve);
 }
 
 // ------------------------------------------------------------------------------------------- the pass
@@ -790,8 +963,8 @@ class FarFieldPass final : public rm::Pass {
         // the template: the frame's first opaque room draw in the scene pass that drew the most of them last frame
         // (the world: other scene passes draw rooms too, the map's for one)
         if (m_drewThisFrame || !opaque || !p.modelview || p.viewMode != 0 || !rm::passIsScene(p.pass) ||
-            game != m_worldPass)
-            return;
+            game != m_worldPass || (p.vertexProgram != 0 && p.vertexProgram != 6))   // (vs_rm_far: fixed function's
+            return;                                                                     // constants)
         m_drewThisFrame = true;
         // the camera: rooms are in world space, so the room draw's modelview is the view (row vectors)
         const float* m = p.modelview;
@@ -804,8 +977,10 @@ class FarFieldPass final : public rm::Pass {
             return;
         double t0 = abOn() ? nowMs() : 0.0;
         m_rooms = m_resident = m_near = 0;
-        for (auto& room : s_cur->rooms) {
-            if (room.groups.empty())
+        m_far.assign(s_cur->rooms.size(), 0);
+        for (size_t i = 0; i < s_cur->rooms.size(); i++) {
+            const FarRoom& room = s_cur->rooms[i];
+            if (!room.geometry)
                 continue;
             m_rooms++;
             if (room.drawnRecently < 2) {
@@ -819,26 +994,51 @@ class FarFieldPass final : public rm::Pass {
                 m_near++;
                 continue;
             }
-            for (auto& g : room.groups) {
-                if (g.vb == kSinkNone || g.ib == kSinkNone)
-                    continue;
-                DrawPacket q = p;
-                q.vertexBuffer = g.vb;
-                q.indexBuffer = g.ib;
-                q.count = (uint32_t)g.idx.size();
-                q.vertexCount = g.nverts;
-                q.query = kSinkNone;
-                q.state.prim = 0;
-                q.state.blend = 0;
-                q.state.depthTest = 1, q.state.depthWrite = 1;
-                q.stage[0].texture = g.t0;
-                q.stage[1].texture = g.t1;            // (none: the stage samples white)
-                if (m_debug)                          // (HULK_FARFIELD_DEBUG=1: far draws untextured, to see them)
-                    q.stage[0].texture = q.stage[1].texture = kSinkNone;
-                rm::lightingRebind(q);
-                rm::sinkDraw(q, "far field rooms");
-                n++;
+            m_far[i] = 1;
+        }
+        if (m_prog == kNoBgfx && !m_progTried) {
+            m_progTried = true;
+            m_prog = rm::program("vs_rm_far", "fs_rm_far");
+            if (m_prog == kNoBgfx)
+                fprintf(stderr, "hulk-app: far field: no vs_rm_far / fs_rm_far for this renderer: not drawn\n");
+        }
+        if (m_prog == kNoBgfx || s_cur->vb == kNoBgfx)
+            return;
+        // the template: the room draw's packet, the far field's program, buffers and arrays
+        DrawPacket q = p;
+        q.pipeline = m_prog;
+        q.vertexBuffer = s_cur->vb;
+        q.indexBuffer = s_cur->ib;
+        q.vertexCount = s_cur->nverts;
+        q.query = kSinkNone;
+        q.state.prim = 0;
+        q.state.blend = 0;
+        q.state.depthTest = 1, q.state.depthWrite = 1;
+        // each bucket's runs of consecutive far rooms (their ranges follow each other in the index buffer)
+        auto submit = [&](const FarBucket& b, uint32_t first, uint32_t count) {
+            q.firstIndex = first;
+            q.count = count;
+            const FarArray& a0 = s_cur->arrays[m_debug ? 0 : b.arr[0]];
+            const FarArray& a1 = s_cur->arrays[m_debug ? 0 : b.arr[1]];   // (debug: white, the colours magenta)
+            q.stage[0].texture = a0.handle;
+            q.stage[1].texture = a1.handle;
+            rm::sinkDraw(q, "far field rooms");
+            n++;
+        };
+        for (const FarBucket& b : s_cur->buckets) {
+            uint32_t first = 0, count = 0;
+            for (const FarRange& g : b.ranges) {
+                if (m_far[g.room]) {
+                    if (!count)
+                        first = g.first;
+                    count += g.count;
+                } else if (count) {
+                    submit(b, first, count);
+                    count = 0;
+                }
             }
+            if (count)
+                submit(b, first, count);
         }
         m_lastDraws = n;
         if (abOn())
@@ -914,7 +1114,9 @@ class FarFieldPass final : public rm::Pass {
     unsigned m_abFrame = 0, m_abTurns = 0, m_abN[2] = {0, 0};
     double m_abGpu[2] = {0, 0}, m_abCpu[2] = {0, 0}, m_abMain = 0, m_abDraws = 0;
 
-    bool m_on = false, m_drewThisFrame = false;
+    bool m_on = false, m_drewThisFrame = false, m_progTried = false;
+    uint16_t m_prog = kNoBgfx;               // vs_rm_far | fs_rm_far
+    std::vector<uint8_t> m_far;              // this frame's far rooms
     bool m_debug = getenv("HULK_FARFIELD_DEBUG") && *getenv("HULK_FARFIELD_DEBUG") == '1';
     float m_drawDistance = 270.0f;
     unsigned m_unmatchedWrites = 0, m_roomDraws = 0, m_bufDraws = 0, m_calls = 0, m_transient = 0;
