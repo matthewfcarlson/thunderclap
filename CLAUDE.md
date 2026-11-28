@@ -835,6 +835,15 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   `HULK_SNAPSTAT=DIR` (+ `HULK_SNAPSTAT_AT=F,...`, also in replays) writes join packages, snapshots and region maps for
   tests/net/snapbench.c; `HULK_COOP_ZSTD=L[:WLOG]` is for measurements. coop_loop_test's fake state packs like the game's
   (a repeating fake state is shrunk away by zstd).
+  Join slow start and partial sets (wnet3, protocol 5, docs/multiplayer.md §23): the join starts at 16 chunks a round
+  trip (1-8 MB/s) and doubles what was sent each epoch until delivery stays under 70% of sent for two epochs or loss is
+  congestion, then follows wcoop3b's rule under 2x the recent delivery rate (never under the first rate); burst allowance
+  25 ms (a loaded host's pump oversleeps); a resend far below the newest chunk is acknowledged from its own window base.
+  `HULK_COOP_SHIM=...,rate=KBPS[,queue=MS]` is a drop-tail bottleneck. The host relays each pad of an incomplete set
+  (`T_PART`, a known bit a slot); guests predict only unknown pads and only complete sets settle. `HULK_COOP_PARTIAL=0`
+  for A/B; `HULK_COOP_MISPREDICT_APART=1` spoils each slot at its own frames. Compare join times and rollback stats one
+  co-op test at a time on a host (build/wnet3/scripts/serial.sh): concurrent co-op tests starve the pacer and the peers.
+  coop_loop_test's toy predicts in frames (F/400)%4 != 3: end runs in a lockstep stretch (3000, 4400).
   Rollback ring (wroll2, D253, host/ring.c, docs/multiplayer.md §21): keyframes every K=5 frames at frame-end switches
   share unchanged 4 KB pages (42 MB for 30 frames on play3; 30 whole copies don't fit the 1.5 GB module memory); a
   rollback restores the newest keyframe at or before the frame and resimulates (<= 34 frames). `HULK_ROLLDEEP=A-B[+A-B]:D[:K]`
