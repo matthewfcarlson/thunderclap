@@ -750,6 +750,11 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   update, never of clock reads (the game's d3d layer reads the clock at every present, so null and Metal counted
   differently and play4 segment 1, rule 1, replays only with Metal past 64,475). `record` prints `frame X of Y` while it
   catches up. play4 reaches outskirts_day (c02m01); no mission uses downtown_day (day = outskirts, dusk downtown = ch. 3).
+  Metal tests of a playthrough (wplay5): `wasm_build_job --test metal:REC:FRAMES[:SHOTS]` / `metal-ab:REC:FRAMES` (REC a
+  tools/playthrough.py name) ship the .hrp, .self.ckref and seed save and are judged by REC.self.ckref too (`records_ok`);
+  play4 to 91,500 takes ~6.5 min. Missions -> locations (init.lua, docs/playthrough.md): the dam is c07m03 only; the river
+  is the day outskirts' rooms r301..r489, which play4 never visits; no mission uses downtown_day. `wasm_build_job fetch`
+  puts the app at DIR/hulk-app, which `--exe JOB` follow-ups need.
   Build id (wver1): apps and APKs carry the short commit (`+dirty` for local builds with uncommitted host files or tools,
   `+N` for N queue overlay files): stdout `hulk-app: build <id>`, the window title, Info.plist, the APK's versionName and
   SetupActivity. `wasm_app.py build` writes it from HULK_BUILD_ID (wasm_build_run.py sets it) or git into
