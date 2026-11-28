@@ -963,6 +963,10 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   identity (play3's yellow pickups share 1205 with every fire's halo): exclude an orb's glow by texture and place
   (`rm::orbAt`: an orb within 2 units), and colour a light from its draw's own tint. `HULK_FIRE=strength,dayShare,radius,
   maxRadius,power,flicker`, `HULK_FIRE_LOG=1|2:A:B`.
+  Orb sizes (wfire2, D254, docs/lighting.md "Sizes"): the collectables are powerMinor / powerMedium / powerMajor, each its
+  own orb mesh per location; sprite half-spans 0.98 / 2.05 / ~2.8 (the yellow pickups ~2.8 too). Every adjacent sprite +
+  mesh pair votes on its mesh's size and the majority decides; small orbs light at 0.65 strength over 6.4 units. The
+  mesh's own bounds give no size (0.009 for all). `HULK_LIGHT_ORB_SMALL=strength,radiusShare,largestSprite`, `HULK_ORB_LOG=N`.
   Lasting Decals (wdecal1, `rm::kDecals` = 25, run/app/decals.cpp, docs/destruction.md): CDecalQueue is a 100-slot ring
   of 66-vertex buffers; 0x0027f4a0 draws the 85 newest every frame (<=14 adds a frame, no fade); cleared only at mission
   unload (0x001cd410) and world exit (0x00088b80), never on room unload. The runner copies a decal when it drops out of
