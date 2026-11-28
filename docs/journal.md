@@ -4239,3 +4239,13 @@ queue shots, the player's settings, TAA, 1280x960):
   realistic one: depth 1-2 at loopback with every 7th prediction spoilt, 2.3-2.6 ms a frame played again, the longest
   tick 23 ms, and exactly one present and one pace withheld per frame played again (3,513 and 3,404).
 - Checks: see the commit message.
+
+## 2026-11-28 wfire2: orb sizes and dimmer small orbs (D254)
+
+- The game's collectables are three smart-prop templates, powerMinor / powerMedium / powerMajor (Lua spawns them by worth
+  and by the Hulk's health). In play3's draw stream each kind is its own 14-vertex orb mesh per location, with sprite
+  half-spans 0.98 (minor: the small green orbs), 2.05 (medium) and 2.81-2.84 (major and the yellow 1205 pickups). The
+  mesh's own bounding radius x modelview scale reads 0.009 for all of them (useless); the sprite is the size.
+- Small orbs now light at 0.65 strength over 6.4 units (others 1 / 8). f41000's wet street G-R +7 -> +4 (faithful -5,
+  orbs off +2); the desert tutorial's small orb by day (f9900) -15 -> -21 in its pool. play3 records unchanged (job
+  112653 p3 vs HEAD control 112650); HULK_RM_BIND_CHECK=1 HULK_HUD_RES=2: 0 unbound (112666).

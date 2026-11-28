@@ -69,6 +69,18 @@ cast a fire-coloured light ("Fire" below; wfire1):
   (vertex colours, saturation over 0.35: the yellow pickups' 0.67 / 0.55 / 0.09) lights in that hue; untinted sprites
   (the health orbs: a green texture, white vertices) keep the orbs' mint (they lit the yellow pickups mint before).
   `HULK_LIGHT_ORB=strength,radius,day,r,g,b` tunes them.
+- **Sizes** (wfire2, D254: "dim the orb light slightly if they're the small orbs"): the game's collectables are three
+  templates (smart_props/collectibles: powerMinor, powerMedium, powerMajor; Lua `collectables_on_enemy_death` spews
+  small / medium / large by worth, and `collectable_spawn_power_minor/medium/major/full` by the Hulk's health). Each is
+  its own mesh (prim buffer) per location, drawn with the same 14-vertex pair. Their sprites' half-spans in play3
+  (camera space, world units): powerMinor 0.98 (the small green orbs: the desert tutorial, the five beside the fire at
+  f41000), powerMedium 2.05 (green), and 2.81-2.84 for powerMajor (green, untinted) and the yellow pickups (tinted
+  1 / 0.82 / 0.14, glow texture 1205). Every adjacent pair votes on its mesh's size (small below 1.5 units); the
+  majority decides, since a mesh is sometimes adjacent to another orb's sprite of the same texture (a medium mesh
+  beside a small sprite). A small orb lights at 0.65 of the strength over 0.8 of the radius (6.4 units); the others
+  keep 1 and 8. `HULK_LIGHT_ORB_SMALL=strength,radiusShare,largestSprite` tunes it; `HULK_ORB_LOG=N` prints each orb
+  light every N frames with its size votes. At f41000 the wet street's G-R (box 640,620-1000,760) went +7 -> +4
+  (faithful -5, orbs off +2).
 - **Order within a frame:** the world is drawn before the effects, so a frame's orbs are known only after the ground
   is drawn. The lights are kept in world space and applied the next presented frame: each frame's camera (the view
   matrix) is taken from the first static world draw, whose modelview is the view. One presented frame of latency in
@@ -81,7 +93,8 @@ cast a fire-coloured light ("Fire" below; wfire1):
   rollback and HULK_ROLLTEST are unaffected), at most 8 per frame (the nearest to the camera). Only opaque draws of
   the world's pass receive them (not the glows themselves, nor the HUD's models, which have a camera of their own).
 - `HULK_LIGHT_LOG=1`: per-pixel draws and lights a frame, and some orb positions;
-  `HULK_LIGHT_ORB=strength,radius,day,r,g,b` tunes the lights (development). `HULK_LIGHT_TRACE=a:b`: one line for each presented frame a..b (counted from the
+  `HULK_LIGHT_ORB=strength,radius,day,r,g,b` and `HULK_LIGHT_ORB_SMALL=strength,radiusShare,largestSprite` tune the
+  lights (development); `HULK_ORB_LOG=N` each orb light every N frames, with its kind. `HULK_LIGHT_TRACE=a:b`: one line for each presented frame a..b (counted from the
   start): the camera, the draws that took the lights, the orbs found (camera space) and the lights applied
   (build/wpol1/scripts/lt.py, lt2.py count the frames where a light goes off and on again).
 

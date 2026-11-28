@@ -153,6 +153,8 @@ class LightingPass final : public rm::Pass {
         if (const char* e = getenv("HULK_LIGHT_ORB"))            // (tuning: strength, radius, day share, colour)
             sscanf(e, "%f,%f,%f,%f,%f,%f", &m_dynStrength, &m_dynRadius, &m_orbDay, &m_orbColour[0], &m_orbColour[1],
                    &m_orbColour[2]);
+        if (const char* e = getenv("HULK_LIGHT_ORB_SMALL"))      // (tuning: strength, radius share, largest sprite)
+            sscanf(e, "%f,%f,%f", &m_smallStrength, &m_smallRadius, &m_smallSize);
         if (s[rm::kLighting] != m_perPixel || s[rm::kDynLights] != m_dynMode)
             fprintf(stderr, "hulk-app: lighting %s, dynamic lights %s\n", s[rm::kLighting] ? "per-pixel" : "original",
                     s[rm::kDynLights] ? "orbs and fire" : "off");
@@ -515,11 +517,21 @@ class LightingPass final : public rm::Pass {
         float pos[3];
     } m_mesh = {};                          // an unknown orb-like mesh drawn just before (its sprite may follow)
     void learn(uint64_t sig, const float col[3]);
+    void sized(uint64_t sig, float sprite);
     void orb(const float pos[3], Light* l, uint32_t frame, uint64_t sig);
+    static float spriteSize(const DrawPacket& p);
     void tintOfSprite(const DrawPacket& p, float col[3]);
     struct Tint { float c[3]; };
     std::unordered_map<uint64_t, Tint> m_orbTint;      // (an orb mesh whose sprite is tinted: its light's colour)
     float m_spriteCol[3] = {-1.0f, -1.0f, -1.0f};
+    // wfire2 (D254): an orb's kind by its sprite's size (half its corner span, world units): play3's pickups come in
+    // three, each its own mesh (prim buffer) per location: powerMinor ~0.98 (the small green orbs), powerMedium ~2.05,
+    // powerMajor and the yellow pickups ~2.8. The pairs are counted per mesh, small or not (a pair can be one orb's mesh
+    // beside another's sprite of the same texture), and the majority names it; a small orb lights less, and nearer
+    struct SizeVotes { uint32_t small, other; };
+    std::unordered_map<uint64_t, SizeVotes> m_orbSize;
+    float m_spriteSize = 0;
+    float m_smallStrength = 0.65f, m_smallRadius = 0.8f, m_smallSize = 1.5f;
   public:
     // wfire1: an orb's texture drawn where an orb is (this frame's, or the last frame's in this frame's camera): the
     // glow texture of play3's yellow pickups (1205) is also the fires' halos', which are not orbs
@@ -608,8 +620,10 @@ bool LightingPass::glow(const DrawPacket& p, Light* l)
             return false;
         m_sprite = p.stage[0].texture;
         tintOfSprite(p, m_spriteCol);
+        m_spriteSize = spriteSize(p);
         if (mesh.on && mesh.texture == p.stage[0].texture) {      // (the pair the other way round: mesh, sprite)
             learn(mesh.sig, m_spriteCol);
+            sized(mesh.sig, m_spriteSize);
             orb(mesh.pos, l, p.frame, mesh.sig);
             return true;
         }
@@ -629,6 +643,8 @@ bool LightingPass::glow(const DrawPacket& p, Light* l)
         }
         learn(sig, spriteCol);
     }
+    if (sprite != kSinkNone && sprite == p.stage[0].texture)    // (an adjacent pair: a vote on the mesh's size)
+        sized(sig, m_spriteSize);
     orb(pos, l, p.frame, sig);
     return true;
 }
@@ -654,6 +670,31 @@ void LightingPass::tintOfSprite(const DrawPacket& p, float col[3])
         col[k] = (float)c[k] / mx;
 }
 
+// an orb sprite's size: half the largest distance between its corners (camera space, so world units)
+float LightingPass::spriteSize(const DrawPacket& p)
+{
+    uint32_t n = 0;
+    const SinkVertex* v = rm::transientVertices(p, &n);
+    if (!v || n < p.vertexCount)
+        return 0;
+    float d2 = 0;
+    for (uint32_t i = 0; i < p.vertexCount; i++)
+        for (uint32_t j = i + 1; j < p.vertexCount; j++) {
+            float dx = v[i].pos[0] - v[j].pos[0], dy = v[i].pos[1] - v[j].pos[1], dz = v[i].pos[2] - v[j].pos[2];
+            d2 = fmaxf(d2, dx * dx + dy * dy + dz * dz);
+        }
+    return 0.5f * sqrtf(d2);
+}
+
+void LightingPass::sized(uint64_t sig, float sprite)
+{
+    if (sprite <= 0)
+        return;
+    SizeVotes& v = m_orbSize[sig];
+    if (v.small + v.other < 1000)
+        (sprite < m_smallSize ? v.small : v.other)++;
+}
+
 void LightingPass::learn(uint64_t sig, const float col[3])
 {
     if (m_orbSigs.size() < 64 && std::find(m_orbSigs.begin(), m_orbSigs.end(), sig) == m_orbSigs.end())
@@ -674,6 +715,21 @@ void LightingPass::orb(const float pos[3], Light* l, uint32_t frame, uint64_t si
     auto it = m_orbTint.find(sig);
     if (it != m_orbTint.end())
         memcpy(l->colour, it->second.c, sizeof(float) * 3);
+    auto sz = m_orbSize.find(sig);                     // (D254: a small orb's light is dimmer, and shorter)
+    bool small = sz != m_orbSize.end() && sz->second.small > sz->second.other;
+    if (small) {
+        for (int k = 0; k < 3; k++)
+            l->colour[k] *= m_smallStrength;
+        l->radius = m_dynRadius * m_smallRadius;
+    }
+    static int every = -1;                              // HULK_ORB_LOG=N: each orb light every N frames, with its kind
+    if (every < 0)
+        every = getenv("HULK_ORB_LOG") ? atoi(getenv("HULK_ORB_LOG")) : 0;
+    if (every > 0 && frame % (unsigned)every == 0)
+        fprintf(stderr, "hulk-app: orb f%u mesh%u sprite %.2f votes %u/%u %s at %.1f %.1f %.1f night %.2f\n", frame,
+                (unsigned)(sig >> 32), m_spriteSize, sz != m_orbSize.end() ? sz->second.small : 0,
+                sz != m_orbSize.end() ? sz->second.other : 0, small ? "small" : "full", pos[0], pos[1], pos[2],
+                rm::nightAmount());
 }
 
 // whulk1: the characters' look (fs_px_stage.sh PX_CHAR, docs/lighting.md "Characters"). Every draw of the skin vertex
