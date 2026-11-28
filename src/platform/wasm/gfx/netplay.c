@@ -268,7 +268,7 @@ void ff_coop_frame_label(void) {
 
 /* ------------------------------------------------------------------------------------------- the menu
  * Gameplay Options' "Online Co-op" row (port_settings.c: Off, Host a Game, Join a Game) and the front end's code
- * keyboard (wjoin1: Extras' "Join Online Game", or Join a Game on the row, opens the Code Input screen in join mode;
+ * keyboard (wjoin1: Story Mode's "Join Online Game", or Join a Game on the row, opens the Code Input screen in join mode;
  * fe_options.c). Choosing Host makes a room; Join opens the keyboard (in the pause menu, which has none, the row says
  * where to join); a code typed there joins that room (hulk_wasm_net_join); Off leaves or ends it. In a session every
  * peer's menus follow the host's pad, so every peer's runner hears the host's choice: a guest ignores Host / Join while
@@ -309,7 +309,7 @@ uint32_t hulk_wasm_net_status(char* buf, uint32_t cap) {
     else if (st == ST_HOSTING || st == ST_IN) snprintf(buf, cap, "Co-op: room %s, waiting for players", code);
     else if (st == ST_JOINING) snprintf(buf, cap, "Co-op: joining %s...", code);
     else if (st == ST_FAILED) snprintf(buf, cap, "Co-op: %s", t);
-    else if (g_join_hint) snprintf(buf, cap, "Co-op: join from the main menu (Extras)");
+    else if (g_join_hint) snprintf(buf, cap, "Co-op: join from the main menu (Story Mode)");
     else buf[0] = 0;
     return (uint32_t)strlen(buf);
 }

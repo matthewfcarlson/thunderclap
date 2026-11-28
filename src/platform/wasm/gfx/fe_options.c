@@ -26,9 +26,9 @@
  *
  * A fourth hook, 0x000df970 (the lookup of a front-end function by name, FEDoFunction's constructor 0x000e19d0), gives
  * the app's Quit item its action: "Port_Quit" is a host handler object like the callbacks' (wquit1). The main menu's
- * Story Mode column gets "Quit Game" (FEmain_center_item4, after Load Game), which asks the app to quit (gfx.c
- * hulk_app_request_quit: the same clean exit as the window's close button and Cmd+Q). No confirm screen and no
- * pause-menu item: see gen_quit_entry.
+ * Story Mode column gets "Quit Game" (FEmain_center_item5, last, after Join Online Game), which asks the app to quit
+ * (gfx.c hulk_app_request_quit: the same clean exit as the window's close button and Cmd+Q). No confirm screen and no
+ * pause-menu item: see gen_story_entries.
  *
  * The screen with the Texture Pack item (Gameplay Options) ends with two read-only lines, the texture and model packs'
  * status (labels "port_pack_status" and "port_pack_status2": the runner's texpack_status through gfx.c): their text is
@@ -523,8 +523,8 @@ GAME_STATE static uint32_t g_quit_handler[2], g_quit_vft[4], g_status_handler[2]
  * between boxes, up / down to step a box through A-Z then 0-9 (the XBE's alphabet DAT_004a0d38), A again to enter
  * (FETextInput::vfunc_12 0x000dd040: the text is built into +0x158 by 0x000dca40, then the widget's OnSelect runs,
  * the front-end function "DoFECodeInput", CFEManager's 0x000c2b90, which checks the text as a cheat through
- * 0x000bfa10). Extras gets "Join Online Game" (FEmain_right_item6: the column's sixth place, which the disc's debug
- * build used for its cheats screen), whose OnSelect runs "Port_JoinMode" and goes to that screen; the Code Input item
+ * 0x000bfa10). Story Mode gets "Join Online Game" (FEmain_center_item4, after Load Game; wjoin2, at first Extras'
+ * sixth place), whose OnSelect runs "Port_JoinMode" and goes to that screen; Extras' Code Input item
  * itself gets "Port_CheatMode" before its own goto, and the Online Co-op row's Join a Game sets join mode and goes
  * there through FEThings' goto by name (0x000fc280). In join mode the screen's prompt label ("enter_code_text") shows
  * the co-op status, and the entered text goes to netplay.c's join instead of the cheat check: the function lookup hook
@@ -532,7 +532,7 @@ GAME_STATE static uint32_t g_quit_handler[2], g_quit_vft[4], g_status_handler[2]
  * holder's one slot, CallbackHolder::vfunc_0 0x000be1c0: (argument count, arguments)). No screen is added; the mode is
  * game state (a guest takes the host's, off, with its state). HULK_COOP_TYPE=CODE (tests; or @FILE, the host's
  * HULK_COOP_CODE_FILE, waited for) types a code into the widget's boxes and enters it as a player would, at the first
- * frame end the front end's widget exists (and the file holds a code). */
+ * frame end the screen is in join mode (and the file holds a code). */
 #define TEXT_INPUT_TD 0x0049faf4u       /* FETextInput's type descriptor */
 #define TEXT_LABEL_TD 0x0049f48cu       /* TextLabel's */
 #define TI_COUNT 0x150                  /* FETextInput: boxes */
@@ -553,17 +553,66 @@ static uint32_t fe_find(const char* name, uint32_t td) {
     uint32_t c = ff_call(0x000fc260u, 1, (uint32_t)(uintptr_t)name);
     return c ? ff_call(0x00344e74u, 5, c, 0, 0x0049dba4u, td, 0) : 0;
 }
-/* the prompt label: TEXT as written (a status), or the game's own string id (cheat mode) */
+/* (wjoin2) a status fits the prompt's line: the label is one centred line over the screen's full width with no
+ * clip, so a long reason ran off both edges. The width is measured in the font (text_spacing.c, the advances as they
+ * are now) against the screen's own prompt, whose width at 640x480 is known: PROMPT_REF_PX for k_join_prompt (Metal
+ * shots: 185 font units, 1.13 px a unit), PROMPT_MAX_PX allowed (20 px inside each edge). The statuses seen so far fit
+ * as they are ("No lobby server: ..." 448 px, the faithful refusal 464 px); a host's refusal can be long. Too wide: a
+ * reason's details in brackets go first, then whole words from the end, with "..." after the last kept one. No font
+ * loaded yet: PROMPT_MAX_CHARS characters. */
+float hulk_wasm_text_units(const char* s);          /* text_spacing.c: -1 with no font */
+#define PROMPT_REF_PX 209.0f
+#define PROMPT_MAX_PX 600.0f
+#define PROMPT_MAX_CHARS 64
+static int prompt_fits(const char* t, float budget) {
+    return budget > 0 ? hulk_wasm_text_units(t) <= budget : strlen(t) <= PROMPT_MAX_CHARS;
+}
+static void prompt_fit(const char* text, char* out, size_t cap) {
+    snprintf(out, cap, "%s", text);
+    float ref = hulk_wasm_text_units(k_join_prompt);
+    float budget = ref > 0 ? ref * (PROMPT_MAX_PX / PROMPT_REF_PX) : 0;
+    if (prompt_fits(out, budget)) return;
+    char* br = strstr(out, " (");
+    if (br && strchr(br, ')')) {
+        *br = 0;
+        if (prompt_fits(out, budget)) return;
+    }
+    size_t n = strlen(out);
+    char keep[200] = {0};
+    if (n + 4 > sizeof keep) n = sizeof keep - 4;
+    while (n > 1) {
+        size_t k = n - 1;
+        while (k > 0 && out[k] != ' ') k--;     /* (the last word goes; one word too long: its characters) */
+        n = k > 0 ? k : n - 1;
+        while (n > 0 && (out[n - 1] == ' ' || out[n - 1] == ':' || out[n - 1] == ',')) n--;
+        memcpy(keep, out, n);
+        memcpy(keep + n, "...", 4);
+        if (prompt_fits(keep, budget)) break;
+    }
+    snprintf(out, cap, "%s", keep);
+}
+/* the prompt label: TEXT as written (a status, fitted to its line), or the game's own string id (cheat mode) */
 static void join_prompt(const char* text) {
-    if (!strncmp(text, g_join_shown, sizeof g_join_shown - 1)) return;
+    char fit[sizeof g_join_shown];
+    if (strncmp(text, "TBS_", 4)) prompt_fit(text, fit, sizeof fit);
+    else snprintf(fit, sizeof fit, "%s", text);
+    if (!strncmp(fit, g_join_shown, sizeof g_join_shown - 1)) return;
+    if (log_on() && strcmp(fit, text))
+        fprintf(stderr, "hulk: frame %u: join prompt cut from \"%s\" (%.1f units, the prompt's %.1f)\n", SIM->frame,
+                text, (double)hulk_wasm_text_units(text), (double)hulk_wasm_text_units(k_join_prompt));
+    text = fit;
     snprintf(g_join_shown, sizeof g_join_shown, "%s", text);
     uint32_t l = fe_find("enter_code_text", TEXT_LABEL_TD);
     if (l) ff_call_this(0x000f8500u, l + 0x18, 3, (uint32_t)(uintptr_t)g_join_shown, ff_call(0x000fc1b0u, 0), 1);
-    if (log_on()) fprintf(stderr, "hulk: frame %u: join prompt \"%s\"%s\n", SIM->frame, text, l ? "" : " (no label)");
+    if (log_on())
+        fprintf(stderr, "hulk: frame %u: join prompt \"%s\"%s (%.1f font units, \"%s\" %.1f)\n", SIM->frame, text,
+                l ? "" : " (no label)", (double)hulk_wasm_text_units(text), k_join_prompt,
+                (double)hulk_wasm_text_units(k_join_prompt));
 }
 static void join_mode(int on) {
     g_join = on;
-    join_prompt(!on ? "TBS_MENU_ITEM_CI_ENTER_CODE" : join_locked() ? k_join_locked : k_join_prompt);
+    const char* t = getenv("HULK_JOIN_PROMPT_TEST");     /* (tests: a status to fit, shown when join mode starts) */
+    join_prompt(!on ? "TBS_MENU_ITEM_CI_ENTER_CODE" : t && *t ? t : join_locked() ? k_join_locked : k_join_prompt);
 }
 /* the co-op status while the screen is in join mode (netplay.c, at frame ends and updates): shown when it changes, so
  * a refusal of the typed text stays until the status moves */
@@ -571,10 +620,9 @@ GAME_STATE static char g_join_status[96];
 static void join_status(const char* text) {
     if (!strncmp(text, g_join_status, sizeof g_join_status - 1)) return;
     snprintf(g_join_status, sizeof g_join_status, "%s", text);
-    char t[96];                                 /* (the prompt is one line: a reason's details in brackets go) */
-    snprintf(t, sizeof t, "%s", text);
-    char* br = strstr(t, " (");
-    if (br) *br = 0;
+    char t[160];                                /* (the screen says what it is for: "Co-op: " goes; join_prompt fits it) */
+    snprintf(t, sizeof t, "%s", strncmp(text, "Co-op: ", 7) ? text : text + 7);
+    t[0] = (char)toupper((unsigned char)t[0]);
     if (g_join) join_prompt(t[0] ? t : join_locked() ? k_join_locked : k_join_prompt);
 }
 /* the Online Co-op row's Join a Game (netplay.c): 0 when there is no keyboard (the pause menu) */
@@ -604,15 +652,16 @@ static void on_code_input(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     int ok = !locked && hulk_wasm_net_join(text);
     fprintf(stderr, "hulk: frame %u: co-op: join code \"%s\" %s\n", SIM->frame, text,
             ok ? "entered" : locked ? "refused (not remastered)" : "is no room code");
-    join_prompt(ok ? "Co-op: joining..." : locked ? k_join_locked : "That is no room code: check it and try again");
+    join_prompt(ok ? "Joining..." : locked ? k_join_locked : "That is no room code: check it and try again");
     RET(0);
 }
 /* (tests) HULK_COOP_TYPE=CODE: the widget's boxes get the code and the widget takes an A press, as a player's last
- * one, so the entry runs through the widget's own OnSelect; once, at the first frame end the widget exists */
+ * one, so the entry runs through the widget's own OnSelect; once, at the first frame end the screen is in join mode
+ * (the test's pad chose Join Online Game, or the row's Join a Game: wjoin2) */
 static void join_test_type(void) {
     static int done;
     const char* code = getenv("HULK_COOP_TYPE");
-    if (done || !code || !*code) return;
+    if (done || !code || !*code || !g_join) return;
     uint32_t w = fe_find(CODE_WIDGET, TEXT_INPUT_TD);
     if (!w) return;
     static char typed[16];
@@ -632,7 +681,6 @@ static void join_test_type(void) {
         const char* c = strchr(abc, toupper((unsigned char)*p));
         if (c && *p) *(int32_t*)PTR(slots + 4u * (uint32_t)k++) = (int32_t)(c - abc);
     }
-    join_mode(1);
     *(int32_t*)PTR(w + TI_STATE) = 2;
     *(int32_t*)PTR(w + TI_CURSOR) = 0;
     fprintf(stderr, "hulk: frame %u: co-op: typing \"%s\" into the code keyboard\n", SIM->frame, code);
@@ -800,27 +848,29 @@ static void gen_screens(buf_t* b, int pause) {
 }
 
 
-/* the Quit item (the front end's Story Mode column, fe_real.txt only): it quits at once (Port_Quit). A confirm screen
- * cost too much: the front end's text is parsed again in play (play3 at frame 26,654), and one more screen there (or
- * the pause menu's "Quit to Desktop" and its screen) ran a later level load out of game heap (0x00266e00 ends in the
- * out-of-memory spin 0x0008d320); an item alone fits (wquit1). */
-static void gen_quit_entry(buf_t* b) {
-    puts_(b, "    AddTextButton \"FEmain_center_item4\"" CRLF "    {" CRLF "        text \"TBS_PORT_QUIT_GAME\" 1" CRLF
-             "        OnSelect function \"Port_Quit\"" CRLF
+/* the Story Mode column's two port items, after Load Game (fe_real.txt only; the column's locators run to
+ * FEmain_center_item8 in screens.p3d, the disc uses three):
+ * - (wjoin2) Join Online Game, FEmain_center_item4: the Code Input screen in join mode ("the join keyboard" above).
+ *   wjoin1 had it as Extras' sixth item (where the disc's debug build has its cheats item); the user wanted it with
+ *   the story (11-28), and Extras is the disc's again.
+ * - the Quit item, FEmain_center_item5, last: it quits at once (Port_Quit). A confirm screen cost too much: the front
+ *   end's text is parsed again in play (play3 at frame 26,654), and one more screen there (or the pause menu's "Quit to
+ *   Desktop" and its screen) ran a later level load out of game heap (0x00266e00 ends in the out-of-memory spin
+ *   0x0008d320); an item alone fits (wquit1). */
+static void gen_story_entries(buf_t* b) {
+    puts_(b, "    AddTextButton \"FEmain_center_item4\"" CRLF "    {" CRLF "        text \"TBS_PORT_JOIN_ONLINE\" 1" CRLF
+             "        OnSelect function \"Port_JoinMode\"" CRLF "        OnSelect gotoscreen \"cheats\"" CRLF
              "        OnHighlight function \"UpdateControlButtonString\" \"DynamicControlButtonLabel\"  \"1\"" CRLF
              "        $MACRO_INSERT menu_item_4" CRLF "    }" CRLF CRLF);
+    puts_(b, "    AddTextButton \"FEmain_center_item5\"" CRLF "    {" CRLF "        text \"TBS_PORT_QUIT_GAME\" 1" CRLF
+             "        OnSelect function \"Port_Quit\"" CRLF
+             "        OnHighlight function \"UpdateControlButtonString\" \"DynamicControlButtonLabel\"  \"1\"" CRLF
+             "        $MACRO_INSERT menu_item_5" CRLF "    }" CRLF CRLF);
 }
 static const struct { const char* id; const char* text; } k_quit_strings[] = {
     {"TBS_PORT_QUIT_GAME", "Quit Game"},
     {"TBS_PORT_JOIN_ONLINE", "Join Online Game"},
 };
-/* (wjoin1) Extras' sixth item, Join Online Game: the Code Input screen in join mode ("the join keyboard" above) */
-static void gen_join_entry(buf_t* b) {
-    puts_(b, "    AddTextButton \"FEmain_right_item6\"" CRLF "    {" CRLF "        text \"TBS_PORT_JOIN_ONLINE\" 1" CRLF
-             "        OnSelect function \"Port_JoinMode\"" CRLF "        OnSelect gotoscreen \"cheats\"" CRLF
-             "        OnHighlight function \"UpdateControlButtonString\" \"DynamicControlButtonLabel\"  \"1\"" CRLF
-             "        $MACRO_INSERT menu_item_6" CRLF "        halign right" CRLF "    }" CRLF CRLF);
-}
 
 /* the line where screen `name`'s control-button label is set up (its last line before the closing brace): 0 when the
  * screen or the line is missing */
@@ -843,18 +893,17 @@ static int patch_fe(const char* s, uint32_t n, int pause, buf_t* out) {
     const char* next = opt ? find(s, n, opt + 1, "AddScreen \"") : 0;
     const char* c = find(s, n, s, "AddScreen \"camera_options\"");
     if (!a || !b || !c || (next && b > next) || !(a < b && b < c) || find(s, n, s, "\"Port_")) return 0;
-    /* the Quit item: at the end of the Story Mode column (front end only; left out when the screen is missing) */
+    /* Join Online Game and Quit at the end of the Story Mode column (front end only), with cheat mode before Extras'
+     * Code Input goto (the first `gotoscreen "cheats"` in "extras"): all or none (wjoin2) */
     const char* q = pause ? 0 : screen_tail(s, n, "story_mode");
-    /* (wjoin1) Join Online Game at the end of the Extras column, and cheat mode before the Code Input item's goto (the
-     * first `gotoscreen "cheats"` in "extras"); both or neither */
-    const char* ex = pause ? 0 : screen_tail(s, n, "extras");
+    const char* ex = q ? screen_tail(s, n, "extras") : 0;
     const char* exs = ex ? find(s, n, s, "AddScreen \"extras\"") : 0;
     const char* ci = exs ? find(s, n, exs, "OnSelect gotoscreen \"cheats\"") : 0;
-    if (!ci || ci > ex) ex = ci = 0;    /* (the disc's own FEmain_right_item6 is in an `ifbuild DEBUG` block) */
-    struct { const char* at; int what; } ins[6] = {
-        {line_end(s, n, a), 0}, {line_start(s, b), 1}, {line_start(s, c), 2}, {q, 3}, {ex, 5}, {ci ? line_start(s, ci) : 0, 4}};
+    if (!ci || ci > ex) q = ci = 0;
+    struct { const char* at; int what; } ins[5] = {
+        {line_end(s, n, a), 0}, {line_start(s, b), 1}, {line_start(s, c), 2}, {q, 3}, {ci ? line_start(s, ci) : 0, 4}};
     int k = 0;
-    for (int i = 0; i < 6; i++)
+    for (int i = 0; i < 5; i++)
         if (ins[i].at) ins[k++] = ins[i];
     for (int i = 1; i < k; i++)         /* in the file's order (a stable sort) */
         for (int j = i; j > 0 && ins[j].at < ins[j - 1].at; j--) {
@@ -870,9 +919,8 @@ static int patch_fe(const char* s, uint32_t n, int pause, buf_t* out) {
         case 0: gen_values(out); break;
         case 1: gen_entries(out, pause); break;
         case 2: gen_screens(out, pause); break;
-        case 3: gen_quit_entry(out); break;
-        case 4: puts_(out, "        OnSelect function \"Port_CheatMode\"" CRLF); break;
-        default: gen_join_entry(out); break;
+        case 3: gen_story_entries(out); break;
+        default: puts_(out, "        OnSelect function \"Port_CheatMode\"" CRLF); break;
         }
     }
     put(out, at, (uint32_t)(s + n - at));

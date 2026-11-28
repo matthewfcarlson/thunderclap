@@ -663,9 +663,11 @@ def test_coop(t, exes, base, spec):
                     ",4000-7000:0/0/0/30000,8000-8010:0/1,8020-12000:0/0/-20000/25000" if k == 1 else
                     ",5000-5010:0/1,6000-9000:0/0/25000/-10000,11000-11010:0/1"))
                 if k == 1 and t.get("env", {}).get("HULK_COOP_TEST_KEYBOARD") == "1":
-                    # (wjoin1) guest 1 stays in the front end (START only) and enters the host's code on the Code
-                    # Input screen's keyboard in join mode (fe_options.c HULK_COOP_TYPE), not by the launch option
-                    extra = dict(HULK_COOP_TYPE="@" + code, HULK_INPUT="300-305:10" + extra["HULK_INPUT"][len(START_SCRIPT):])
+                    # (wjoin1) guest 1 stays in the front end and enters the host's code on the Code Input screen's
+                    # keyboard in join mode (fe_options.c HULK_COOP_TYPE), not by the launch option: START, then Story
+                    # Mode's Join Online Game (wjoin2: two downs past the greyed Continue Game with no save, A)
+                    extra = dict(HULK_COOP_TYPE="@" + code, HULK_INPUT="300-305:10,450-455:2,520-525:2,590-595:0/1" +
+                                 extra["HULK_INPUT"][len(START_SCRIPT):])
             procs[role] = launch(role, extra, leave_at if k == 2 and leave_at else t["frames"])
             if k == 0 and t["peers"] >= 3:
                 # (the wrong peer key joins a slot, is refused by the host's hello check and gives the slot back at

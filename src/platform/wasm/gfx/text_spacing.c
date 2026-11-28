@@ -194,3 +194,28 @@ void ffh_hulk_app_font_load(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     }
     if (hulk_setting("text_spacing")) set_font(r, 1);
 }
+
+/* (wjoin2) a line of Latin-1 text's width in a loaded font's units, as TextureFont::vfunc_18 0x00295270 sums it (a
+ * code the font lacks takes its default glyph +0x34), with the advances as they are now (trimmed or not): the first
+ * live font with an 'e', so two widths compare (the front end's body fonts scale alike). -1 when no font is loaded. */
+float hulk_wasm_text_units(const char* s) {
+    const font_rec* r = 0;
+    for (int k = 0; k < MAX_FONTS && !r; k++)
+        if (g_fonts[k].font && live(&g_fonts[k])) {
+            for (uint32_t i = 0; i < g_fonts[k].count; i++)
+                if (*(uint16_t*)PTR(g_fonts[k].glyphs + i * GLYPH_SIZE + 0x10) == 'e') r = &g_fonts[k];
+        }
+    if (!r) return -1.0f;
+    uint32_t dflt = rd(r->font + 0x34);
+    float w = 0;
+    for (const unsigned char* p = (const unsigned char*)s; *p && *p != '\n'; p++) {
+        uint32_t g = dflt < r->count ? r->glyphs + dflt * GLYPH_SIZE : 0;
+        for (uint32_t i = 0; i < r->count; i++)
+            if (*(uint16_t*)PTR(r->glyphs + i * GLYPH_SIZE + 0x10) == *p) {
+                g = r->glyphs + i * GLYPH_SIZE;
+                break;
+            }
+        if (g) w += *(const float*)PTR(g + 0xc);
+    }
+    return w;
+}

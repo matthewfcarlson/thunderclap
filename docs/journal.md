@@ -4098,3 +4098,26 @@ queue shots, the player's settings, TAA, 1280x960):
 - Shader binaries compiled from a lane's workspace into build/third_party/out/rm-shaders reach every lane's builds:
   compile into a private build tree (the workspace's own build/ with out/rm-shaders a real directory, everything else
   linked) and submit with that workspace's tools/wasm_build_job.py.
+
+
+## 2026-11-28 wjoin2: Join Online Game under Story Mode; the join prompt fits its line
+
+- User (11-28): Join Online Game belongs under Story Mode, not Extras. The main menu's columns place their items at
+  locators of art/screens.p3d's "FEmain_Locators": FEmain_center_item1..8 exist, the disc uses 1-3 (New Game, Continue
+  Game, Load Game) and wquit1's Quit Game took 4. Story Mode now has Join Online Game (FEmain_center_item4, Port_JoinMode
+  then `gotoscreen "cheats"`) and Quit Game (item5, last); Extras is the disc's again (five items; FEmain_right_item6 is
+  the disc's `ifbuild DEBUG TUNE RELEASE` cheats item, unbuilt). Same number of items as wjoin1, no screen: play3 to
+  30,000 records identical to HEAD's (112567 vs control 112553, past the 26,654 re-parse).
+- With no save Continue Game is greyed and skipped: from New Game two downs reach Join Online Game. The coop test's
+  keyboard guest now navigates there (START 300, downs 450/520, A 590) and HULK_COOP_TYPE waits for join mode instead
+  of forcing it, so the test goes through the menu item (112566: joined at 4,501, 124 hashes equal).
+- The prompt label ("enter_code_text", TextSize 10, halign center) has no width or clip, and the game's text draws a
+  line to its end (TextureFont::vfunc_18 0x00295270 sums advances to a newline). fe_options.c now drops the status's
+  "Co-op: " (the screen says what it is) and fits it by its width in the font (text_spacing.c hulk_wasm_text_units, the
+  advances as they are now): "Enter the host's room code" is 185 font units, 209 px at 640x480 (1.13 px a unit);
+  600 px allowed; a bracketed reason goes first, then words, ending "...". The statuses seen fit as they are ("No lobby
+  server: ..." 448 px, the faithful refusal 464 px; wjoin1's type1.png predates its bracket cut); a 103-character test
+  status (`HULK_JOIN_PROMPT_TEST`) cuts to 594 px. Pause-menu hint now says "(Story Mode)".
+- Harness note: `wasm_build_job.py test` ships the shared checkout's tools/wasm_build_run.py, never a workspace's: to
+  test a harness change from a private workspace run that workspace's wasm_build_job.py with
+  JOBQ_DIR=<checkout>/build/jobs JOBQ_NO_DAEMON=1 and a build/jobs symlink in the workspace (its prep reads locks there).
