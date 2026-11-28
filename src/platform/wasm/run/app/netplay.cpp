@@ -12,7 +12,7 @@
 //   the host gathers its own and each guest's pad for U into the set for U and sends it to every guest; every peer
 //   plays update U with that set. D comes from the round trip measured at the first join (HULK_COOP_DELAY overrides).
 // - Join mid-game: a guest that connects says hello; the host writes its state at its next frame end (the module),
-//   this side packs it with the host's save folder and settings, compresses it (zlib) and streams it; the guest puts
+//   this side packs it with the host's save folder and settings, compresses it (zstd) and streams it; the guest puts
 //   it back at one of its own frame ends, with its saves in a throwaway folder removed when it quits.
 // - Desync check: every HULK_COOP_HASH_EVERY updates (60) each guest sends its state hash; the host compares.
 //
@@ -407,11 +407,23 @@ bool make_package(const std::string& snap_path, u32 start, const std::string& se
     if (!read_file(snap_path, snap)) return false;
     put32(raw, (u32)snap.size());
     raw.insert(raw.end(), snap.begin(), snap.end());
+    if (const char* d = getenv("HULK_SNAPSTAT")) {      // (wjoin3, measurements: the package and the module's map)
+        std::string b = std::string(d) + "/join-" + std::to_string(start);
+        std::vector<uint8_t> m;
+        write_file(b + ".pkg", raw.data(), raw.size());
+        write_file(b + ".snap", snap.data(), snap.size());
+        if (read_file(snap_path + ".map", m)) write_file(b + ".snap.map", m.data(), m.size());
+    }
+    // (wjoin3, docs/multiplayer.md 18.2) zstd -3: 9% fewer bytes than zlib -1 in a sixth of its time on a 35-53 MB
+    // state; a long window, higher levels and skipping zero pages gain little more (HULK_COOP_ZSTD=LEVEL[:WINDOW_LOG]:
+    // measurements)
+    int level = 3, wlog = 0;
+    if (const char* e = getenv("HULK_COOP_ZSTD")) sscanf(e, "%d:%d", &level, &wlog);
     double t0 = now_ms();
     std::vector<uint8_t> z;
     out.clear();
-    if (z_compress(raw.data(), raw.size(), z, 1)) {
-        out.insert(out.end(), {'H', 'K', 'Z', '1'});
+    if (zstd_pack(raw.data(), raw.size(), z, level, wlog)) {
+        out.insert(out.end(), {'H', 'K', 'S', '1'});
         put32(out, (u32)raw.size());
         out.insert(out.end(), z.begin(), z.end());
     } else {
@@ -420,7 +432,7 @@ bool make_package(const std::string& snap_path, u32 start, const std::string& se
         out.insert(out.end(), raw.begin(), raw.end());
     }
     SAY("join state: %.1f MB (snapshot %.1f MB, %zu save files), %.1f MB to send (%s, %.0f ms)", raw.size() / 1048576.0,
-        snap.size() / 1048576.0, keep.size(), out.size() / 1048576.0, out[2] == 'Z' ? "zlib" : "uncompressed",
+        snap.size() / 1048576.0, keep.size(), out.size() / 1048576.0, out[2] == 'S' ? "zstd" : "uncompressed",
         now_ms() - t0);
     return true;
 }
@@ -428,8 +440,10 @@ bool make_package(const std::string& snap_path, u32 start, const std::string& se
 bool open_package(const std::vector<uint8_t>& in) {
     if (in.size() < 8) return false;
     std::vector<uint8_t> raw(get32(in.data() + 4));
-    if (!memcmp(in.data(), "HKZ1", 4)) {
-        if (!z_uncompress(in.data() + 8, in.size() - 8, raw.data(), raw.size())) return false;
+    if (!memcmp(in.data(), "HKS1", 4)) {
+        double t0 = now_ms();
+        if (!zstd_unpack(in.data() + 8, in.size() - 8, raw.data(), raw.size())) return false;
+        SAY("the host's game unpacked: %.1f MB in %.0f ms", raw.size() / 1048576.0, now_ms() - t0);
     } else if (!memcmp(in.data(), "HKR1", 4) && in.size() - 8 == raw.size()) {
         memcpy(raw.data(), in.data() + 8, raw.size());
     } else return false;

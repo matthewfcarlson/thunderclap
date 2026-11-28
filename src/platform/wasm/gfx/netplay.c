@@ -23,6 +23,7 @@
 #include "../host/sim.h"
 #include "port_settings.h"
 #include "../host/room_code.h"
+#include "../host/hulk_io.h"
 
 #define GI(name) __attribute__((import_module("hulk"), import_name(#name)))
 #define GAME_STATE __attribute__((section("hulk_game_state")))
@@ -56,6 +57,7 @@ void ff_gfx_foreign_restore(void);
 void ff_audio_restored(void) __attribute__((weak));
 int ff_replay_active(void);
 int ff_stack_ranges(uint32_t* out, int cap);
+uint32_t ff_sched_dead_ranges(uint32_t* out, int cap);
 void hulk_wasm_coop_set_local_view(int k);         /* coop.c (wcoop1) */
 uint32_t hulk_wasm_net_status(char* buf, uint32_t cap);
 void hulk_wasm_net_label(const char* text);        /* fe_options.c */
@@ -69,8 +71,10 @@ static struct {
     uint32_t digest_frame;
 } G GAME_STATE;
 
+static int snapstat_at(uint32_t f);
 /* this peer's */
-static int g_cmd;               /* the runner's command at the last frame end: 1 snapshot (host), 2 restore (guest) */
+static int g_cmd;               /* the runner's command at the last frame end: 1 snapshot (host), 2 restore (guest),
+                                   3 a HULK_SNAPSTAT_AT snapshot */
 static char g_path[1024], g_save[1024], g_settings[2048];
 
 /* wcoop1's view: slot 0..2's pad in the session's last set (null: no session, or the slot is empty) */
@@ -155,7 +159,10 @@ static void pads_to_game(void) {
     }
 }
 int ff_coop_frame_end(void) {
-    if (ff_replay_active()) return 0;           /* (recordings and playthroughs: never a session) */
+    if (ff_replay_active()) {                   /* (recordings and playthroughs: never a session) */
+        if (snapstat_at(SIM->frame)) return g_cmd = 3, 1;
+        return 0;
+    }
     static uint8_t local[18];
     static coop_set s;
     uint32_t f = SIM->frame;
@@ -193,7 +200,81 @@ int ff_coop_frame_end(void) {
         pads_to_game();
         SIM->pads_in |= G.mask & 7u;            /* (wnet2: a guest's pad port; coop.c gives him a Hulk) */
     }
-    return g_cmd == 1 || g_cmd == 2;
+    if (!g_cmd && snapstat_at(f)) g_cmd = 3;
+    return g_cmd == 1 || g_cmd == 2 || g_cmd == 3;
+}
+
+/* HULK_SNAPSTAT=DIR (wjoin3, measurements only): beside each join snapshot a map of what its bytes are (PATH.map:
+ * records {tag, lo, hi}: 1 a dl heap's arena, 2 a free dl chunk's body (and the top chunk's), 3 a dl arena above its
+ * break, 4 a fiber's live stack ranges (ff_stack_ranges), 5 dead stack (sched.c ff_sched_dead_ranges), 6 an audio
+ * voice), and at HULK_SNAPSTAT_AT=F[,F...] this peer's own snapshot DIR/snap-F.snap (free blocks zeroed as a join's
+ * are) with its map, also in a replay (play3), for the fresh-level-load estimate. The runner writes the join's package
+ * beside them (netplay.cpp make_package). Off unless named; tests/net/snapbench.c reads them. */
+#define HEAP_SLOTS 0x00527c60u
+#define DL_VFTABLE 0x0042b36cu
+static uint32_t rd32(uint32_t a) { return *(uint32_t*)PTR(a); }
+static uint32_t snapstat_n, snapstat_cap;
+static uint32_t* snapstat_r;
+static void snapstat_add(uint32_t tag, uint32_t lo, uint32_t hi) {
+    if (hi <= lo) return;
+    if (snapstat_n + 3 > snapstat_cap) {
+        snapstat_cap = snapstat_cap ? 2 * snapstat_cap : 4096;
+        snapstat_r = realloc(snapstat_r, snapstat_cap * 4);
+    }
+    snapstat_r[snapstat_n++] = tag, snapstat_r[snapstat_n++] = lo, snapstat_r[snapstat_n++] = hi;
+}
+static void snapstat_collect(void) {     /* (before ff_arena_scrub) */
+    snapstat_n = 0;
+    uint32_t top = ff_arena_top();
+    for (uint32_t id = 0; id < 46; id++) {
+        uint32_t a = rd32(HEAP_SLOTS + 16 * id);
+        if (!a || a < ARENA_LO || a >= top || rd32(a) != DL_VFTABLE) continue;
+        uint32_t lo = rd32(a + 0x0c), hi = lo + rd32(a + 0x14), brk = rd32(a + 0x18), st = a + 0x1c;
+        if (lo < ARENA_LO || hi > top || brk < lo || brk > hi) continue;
+        snapstat_add(1, lo, hi);
+        snapstat_add(3, brk, hi);
+        uint32_t t = rd32(st + 0x2c);
+        if (t >= lo && t < brk) snapstat_add(2, t + 8, brk);
+        for (uint32_t b = 1; b < 128; b++) {      /* (the bins: doubly linked free chunks, next at +8) */
+            uint32_t bin = st + 0x34 + 8 * b - 8, c = rd32(bin + 8), k = 0;
+            while (c != bin && c >= lo && c < brk && k++ < 1000000) {
+                uint32_t sz = rd32(c + 4) & ~7u;
+                if (sz < 16 || c + sz > brk) break;
+                snapstat_add(2, c + 16, c + sz);
+                c = rd32(c + 8);
+            }
+        }
+    }
+    static uint32_t s[2 * 512];
+    int n = ff_stack_ranges(s, 512);
+    for (int i = 0; i < n; i++) snapstat_add(4, s[2 * i], s[2 * i + 1]);
+    n = (int)ff_sched_dead_ranges(s, 512);
+    for (int i = 0; i < n; i++) snapstat_add(5, s[2 * i], s[2 * i + 1]);
+    for (uint32_t v = SIM->ds_voices, k = 0; v && k < 4096; v = rd32(v + 8), k++) snapstat_add(6, v, v + 72);
+}
+static void snapstat_write(const char* snap) {
+    char p[1100];
+    snprintf(p, sizeof p, "%s.map", snap);
+    int32_t f = hio_open(p, HIO_CREATE);
+    if (f < 0) return;
+    hio_write(f, snapstat_r, snapstat_n * 4, 0);
+    hio_close(f);
+}
+static const char* snapstat_dir(void) {
+    const char* d = getenv("HULK_SNAPSTAT");
+    return d && *d ? d : 0;
+}
+static int snapstat_at(uint32_t f) {    /* a frame in HULK_SNAPSTAT_AT */
+    const char* e = getenv("HULK_SNAPSTAT_AT");
+    if (!e || !snapstat_dir()) return 0;
+    while (*e) {
+        char* q;
+        unsigned long v = strtoul(e, &q, 10);
+        if (q == e) break;
+        if (v == f) return 1;
+        e = *q ? q + 1 : q;
+    }
+    return 0;
 }
 
 /* the scheduler with every fiber suspended (sched.c, after the frame end asked for it) */
@@ -201,6 +282,16 @@ void ff_coop_switch(void) {
     int cmd = g_cmd;
     g_cmd = 0;
     uint32_t f = SIM->frame;
+    if (cmd == 3) {                             /* (HULK_SNAPSTAT_AT) */
+        char p[1100];
+        snprintf(p, sizeof p, "%s/snap-%u.snap", snapstat_dir(), f);
+        snapstat_collect();
+        ff_arena_scrub();
+        int ok = ff_snap_write(p);
+        snapstat_write(p);
+        fprintf(stderr, "hulk: snapstat: %s at frame %u: %s\n", p, f, ok ? "written" : "FAILED");
+        return;
+    }
     if (cmd == 1) {                             /* host: a guest is joining */
         int slot = gi_net_host_snap(g_path, sizeof g_path);
         if (!G.active && slot > 0) {            /* the first guest: the session starts with frame F+1, whose set
@@ -211,8 +302,10 @@ void ff_coop_switch(void) {
             memset(G.pads[1], 0, sizeof G.pads[1]), memset(G.pads[2], 0, sizeof G.pads[2]);
             memset(SIM->pads[1], 0, 18), memset(SIM->pads[2], 0, 18);
         }
+        if (snapstat_dir()) snapstat_collect();
         uint32_t scrubbed = ff_arena_scrub();
         int ok = slot > 0 && ff_snap_write(g_path);
+        if (ok && snapstat_dir()) snapstat_write(g_path);
         hulk_settings_line(g_settings, sizeof g_settings);
         fprintf(stderr, "hulk: co-op: snapshot for player %d at frame %u (%u free bytes zeroed): %s\n", slot + 1, f,
                 scrubbed, ok ? "written" : "FAILED");

@@ -4173,3 +4173,24 @@ queue shots, the player's settings, TAA, 1280x960):
   HULK_HUD_RES=2 to 56,000 reports 0 unbound (112596); Metal shots 112591 (ctl vs cand), 112593 (faithful), 112594
   (fire only), 112599. Cost (HULK_NIGHT_AB=30, 1280x960, play3 to 56,000, mac2/studio): fires alone (Night Lights
   off) 0.11 ms GPU, render thread +0.00 (112598); the whole pass with the city lights 0.53 ms (112597).
+
+## 2026-11-28 wjoin3: what a co-op join sends; zstd -3 for the join
+
+- **The join is the game's heap data.** A faithful join (35.0 MB) is 15.8 MB of arena (game malloc, Lua, voices'
+  data) and 8.1 MB of dl heap chunks in use, which are ~90% of the compressed bytes; 6.1 MB above the dl heaps' breaks
+  (19.7 MB with remastered's doubled heaps), 3.5 MB of dead stack and the free dl chunks are zeros or nearly
+  (docs/multiplayer.md 18.2). zstd -3 instead of zlib -1: 11.16 -> 10.12 MB (remastered 12.87 -> 11.71) and an
+  encode of 66-91 ms instead of 400-500 ms (mac2); the runner no longer loads libz (run/zstd_dec.c carries zstd's
+  compressor). Zero-page skipping, dead-stack scrubbing, long windows and higher levels gain 0-3% each for their time.
+- **The join's time is the pacer's ramp.** 1 MB/s at the start, +25% an epoch of >= 100 ms: 10-12 MB take ~1.5 s on
+  loopback and ~2.1 s through the 40 ms / 3% shim whatever the byte count (10% fewer bytes: half an epoch). A faster
+  start is the lever for good links (left to the netcode lanes).
+- **A fresh-level delta** (pages that differ from the same level just loaded, XOR + zstd) would send 1.2-1.8 MB in the
+  standing-still co-op test and 3.4-6.4 MB a minute or two after a play3 load, but 11-13 MB (5-20% under the whole
+  state) after 3-9 minutes of play3, before any heap-layout difference between host and guest: a win only for joins
+  right after a load. Not built (the user's decision).
+- coop_loop_test's synthetic state was a repeating pattern: zstd's window took COOP_LOOP_MB=28 to 3.4 MB. It is now
+  sparse random bytes that pack like the game's (10.1 MB zstd -3, 11.2 MB zlib -1).
+- Checks: coop:16000:2 and :3 all hashes equal with and without HULK_COOP_SHIM=seed=7,delay=40,jitter=20,loss=3
+  (112610, 112622; HEAD 112609 in 112623 / 112624); coop_loop.sh 3 peers COOP_LOOP_MB=28, plain and shimmed, PASS;
+  play3 records identical to HEAD's to 60,000 (112625, control 112609).

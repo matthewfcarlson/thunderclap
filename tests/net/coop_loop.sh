@@ -24,8 +24,12 @@ if [ ! -x "$OUT/coop_loop" ] || [ -n "${REBUILD:-}" ]; then
   for f in core mux thread server; do
     $CC -std=c11 -O2 -w -c "$APP/netplay_juice_$f.c" -o "$OUT/juice_$f.o"
   done
+  # (wjoin3) zstd packs the join's state: run/zstd_dec.c with the pinned sources (tools/disc_pack.py fetch-zstd)
+  ZF=$(${PY:-python3} -c "import sys; sys.path.insert(0, sys.argv[1]); import disc_pack; print(' '.join(disc_pack.zstd_flags()))" \
+       "$ROOT/tools" | tail -1)
+  $CC -O2 -w $ZF -c "$ROOT/src/platform/wasm/run/zstd_dec.c" -o "$OUT/zstd.o"
   $CXX -std=c++20 -O1 -g -fno-exceptions -fno-rtti -Wall -Wno-unused-parameter -I"$ROOT/tests/net/stub" \
-    ${SAN:-} "$APP/netplay.cpp" "$APP/netplay_util.cpp" "$ROOT/tests/net/coop_loop_test.cpp" "$OUT"/juice_*.o \
+    ${SAN:-} "$APP/netplay.cpp" "$APP/netplay_util.cpp" "$ROOT/tests/net/coop_loop_test.cpp" "$OUT"/juice_*.o "$OUT/zstd.o" \
     -lpthread -ldl -o "$OUT/coop_loop" 2>&1 | grep -v 'unused' || true
 fi
 # a made-up disc (the toy reads its spots through the same hdisc_* calls) and the handshake's secrets for it

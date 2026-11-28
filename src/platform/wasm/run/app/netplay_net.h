@@ -46,10 +46,10 @@ struct Json::Member {
 bool json_parse(const std::string& text, Json& out);
 std::string json_quote(const std::string& s);
 
-// ---- zlib (compress2 / uncompress), loaded at run time: the system's (macOS, Linux, Android all have one)
-bool z_available();
-bool z_compress(const uint8_t* src, size_t n, std::vector<uint8_t>& out, int level);
-bool z_uncompress(const uint8_t* src, size_t n, uint8_t* dst, size_t dst_n);
+// ---- zstd (run/zstd_dec.c, built into every runner; wjoin3): one frame at LEVEL, long-distance matching with a
+// 2^WINDOW_LOG window when WINDOW_LOG > 0; an unpack must give exactly DST_N bytes
+bool zstd_pack(const uint8_t* src, size_t n, std::vector<uint8_t>& out, int level, int window_log);
+bool zstd_unpack(const uint8_t* src, size_t n, uint8_t* dst, size_t dst_n);
 
 // ---- files
 bool read_file(const std::string& path, std::vector<uint8_t>& out);

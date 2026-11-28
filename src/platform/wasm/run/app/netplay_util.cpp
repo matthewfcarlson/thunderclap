@@ -457,44 +457,20 @@ std::string json_quote(const std::string& s) {
     return o + "\"";
 }
 
-// ------------------------------------------------------------------------------------------------ zlib
-namespace {
-struct Z {
-    int (*compress2)(uint8_t*, unsigned long*, const uint8_t*, unsigned long, int);
-    unsigned long (*bound)(unsigned long);
-    int (*uncompress)(uint8_t*, unsigned long*, const uint8_t*, unsigned long);
-    bool ok = false, tried = false;
-} g_z;
-void z_load() {
-    if (g_z.tried) return;
-    g_z.tried = true;
-    const char* names[] = {"libz.1.dylib", "/usr/lib/libz.1.dylib", "libz.so.1", "libz.so"};
-    void* h = nullptr;
-    for (const char* n : names)
-        if ((h = dlopen(n, RTLD_NOW | RTLD_LOCAL))) break;
-    if (!h) return;
-    g_z.compress2 = (decltype(g_z.compress2))dlsym(h, "compress2");
-    g_z.bound = (decltype(g_z.bound))dlsym(h, "compressBound");
-    g_z.uncompress = (decltype(g_z.uncompress))dlsym(h, "uncompress");
-    g_z.ok = g_z.compress2 && g_z.bound && g_z.uncompress;
+// ------------------------------------------------------------------------------------------------ zstd
+}  // namespace coopnet
+extern "C" size_t hulk_zstd_bound(size_t n);
+extern "C" size_t hulk_zstd_pack(const void* src, size_t n, void* dst, size_t cap, int level, int window_log);
+extern "C" int hulk_zstd_unpack(const void* src, size_t n, void* dst, size_t cap);
+namespace coopnet {
+bool zstd_pack(const uint8_t* src, size_t n, std::vector<uint8_t>& out, int level, int window_log) {
+    out.resize(hulk_zstd_bound(n));
+    size_t r = hulk_zstd_pack(src, n, out.data(), out.size(), level, window_log);
+    out.resize(r);
+    return r > 0;
 }
-}  // namespace
-bool z_available() {
-    z_load();
-    return g_z.ok;
-}
-bool z_compress(const uint8_t* src, size_t n, std::vector<uint8_t>& out, int level) {
-    if (!z_available()) return false;
-    unsigned long cap = g_z.bound((unsigned long)n);
-    out.resize(cap);
-    if (g_z.compress2(out.data(), &cap, src, (unsigned long)n, level) != 0) return false;
-    out.resize(cap);
-    return true;
-}
-bool z_uncompress(const uint8_t* src, size_t n, uint8_t* dst, size_t dst_n) {
-    if (!z_available()) return false;
-    unsigned long got = (unsigned long)dst_n;
-    return g_z.uncompress(dst, &got, src, (unsigned long)n) == 0 && got == dst_n;
+bool zstd_unpack(const uint8_t* src, size_t n, uint8_t* dst, size_t dst_n) {
+    return hulk_zstd_unpack(src, n, dst, dst_n) != 0;
 }
 
 // ------------------------------------------------------------------------------------------------ files

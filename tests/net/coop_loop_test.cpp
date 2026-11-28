@@ -88,9 +88,15 @@ int main(int argc, char** argv) {
             }
             FILE* f = fopen((const char*)g_mem + A_PATH, "wb");
             fwrite(&st, sizeof st, 1, f);
-            // (a few MB of state, as a game's would be; COOP_LOOP_MB=N for N MB: 28 sends about the game's 12 MB)
+            // (a few MB of state, as a game's would be; COOP_LOOP_MB=N for N MB: 28 sends about the game's 10 MB.
+            // wjoin3: random bytes in 3 of 16 places, zeros elsewhere, pack like the game's state, 10.1 MB with zstd
+            // -3 and 11.2 MB with zlib -1; the old pattern repeated, and zstd's window took 28 MB to 3.4 MB)
             static std::vector<uint8_t> pad((size_t)(getenv("COOP_LOOP_MB") ? atoi(getenv("COOP_LOOP_MB")) : 4) << 20);
-            for (size_t i = 0; i < pad.size(); i++) pad[i] = (uint8_t)(i * 2654435761u >> 13 ^ st.h >> (i & 31));
+            uint64_t x = st.h * 0x9e3779b97f4a7c15ull | 1;
+            for (size_t i = 0; i < pad.size(); i++) {
+                x ^= x << 13, x ^= x >> 7, x ^= x << 17;
+                pad[i] = (x & 255) < 48 ? (uint8_t)(x >> 8) : 0;
+            }
             fwrite(pad.data(), pad.size(), 1, f);
             fclose(f);
             strcpy((char*)g_mem + A_SETTINGS, "toy=1");

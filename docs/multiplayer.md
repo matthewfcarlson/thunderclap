@@ -1119,7 +1119,7 @@ run never start it (the module's hooks return at once under a recording, and not
   objects.
 - **The runner's session** (`run/app/netplay.cpp`, helpers `netplay_util.cpp`: HTTP by plain sockets for `http://`,
   libcurl loaded at run time for `https://` on macOS and Linux, `HttpURLConnection` through JNI on Android
-  (`GameActivity.hulkHttp`; the manifest gains INTERNET); zlib loaded at run time). libjuice calls back on its own
+  (`GameActivity.hulkHttp`; the manifest gains INTERNET); the join's state packed with zstd, run/zstd_dec.c). libjuice calls back on its own
   thread with its lock held, so a callback only queues the event; the session's lock is never held by a callback.
 - **The module's side** (`src/platform/wasm/gfx/netplay.c`): hooks at GameClock::Update (replay.cpp), at every frame
   end and at the scheduler's switch (sched.c), weak, so the headless module is unchanged.
@@ -1138,8 +1138,8 @@ acknowledged (18 sets or 32 pads a datagram).
 refuses another build or another game. At its next frame end (every fiber suspended) the host zeroes its free arena
 blocks (`ff_arena_scrub`: nothing reads a free block, the arena zeroes what it hands out; the snapshot compresses
 better and host and guest hold the same bytes), writes the playthrough snapshot (sched.c `ff_snap_write`), and the
-runner packs it with the host's save folder (T, U, Z; not port_settings.txt) and its settings, compresses it (zlib
-level 1) and streams it: paced by rate, 1.1 KB chunks, selective acknowledgements, the rate up 25% an epoch while the
+runner packs it with the host's save folder (T, U, Z; not port_settings.txt) and its settings, compresses it (zstd
+level 3 since wjoin3, section 18.2; zlib level 1 before) and streams it: paced by rate, 1.1 KB chunks, selective acknowledgements, the rate up 25% an epoch while the
 loss is within 3% of the path's own and down 25% past 10% above it (random loss on a relay is not congestion). The
 acknowledgement (protocol 3, wcoop3b) carries every chunk below the first missing one plus a 256-chunk window that ends at
 the newest chunk the guest got, so each chunk it holds is reported in many acknowledgements however far past a hole it
@@ -1280,6 +1280,86 @@ the spot table.
 4. `(cd net/worker && npx wrangler deploy)`; `curl https://hulk-netplay.<subdomain>.workers.dev/` says
    `"auth":true,"disc":true`.
 5. Rebuild the apps (the key and address are compiled in); players need no coop.txt.
+
+### 18.2 What a join sends (wjoin3, 2026-11-28)
+
+User (11-28): "Let's measure it and then make some simple tweaks." `HULK_SNAPSTAT=DIR` (module netplay.c and runner
+netplay.cpp, off unless named) writes each join's raw package, its snapshot and a map of what the snapshot's bytes are
+(the dl heaps from `MemoryHeapSlot` 0x527c60: chunks in use, free chunks from the bins, the arena above each heap's
+break; live and dead stack, `ff_sched_dead_ranges`; audio voices), and `HULK_SNAPSTAT_AT=F[,F...]` the peer's own
+snapshot at those frames, in a co-op run or a replay. `tests/net/snapbench.c` (zstd 1.5.7 from
+build/third_party, lz4 1.10.0, the system's zlib) reads them. Runs: coop:16000:2 faithful (join at frame 1,281: 35.0
+MB; job 112600), coop:16000:3 remastered with doubled heaps (second join at 6,463: 53.1 MB; 112601), play3 snapshots
+(112626). Times on mac2 (M3 Max, 4 slots of a shared host; job 112620), one thread unless said.
+
+What the snapshot is (MB raw, share of zero bytes, zstd -3 of the region alone):
+
+| region | faithful 35.0 MB | remastered 53.1 MB |
+|---|---|---|
+| arena: game malloc, Lua, voices' data, fibers' contexts | 15.8 (41% zero) -> 6.6 | 19.4 (45%) -> 7.6 |
+| dl heaps: chunks in use | 8.1 (42%) -> 3.0 | 9.0 (41%) -> 3.5 |
+| dl heaps: above each heap's break (never touched) | 6.1 (91%) -> 0.2 | 19.7 (98%) -> 0.2 |
+| dl heaps: free chunks' bodies | 0.3 (42%) -> 0.1 | 0.3 (52%) -> 0.1 |
+| dead stack (below suspended fibers' stack pointers, Asyncify buffers past their data) | 3.5 (99.6%) -> 0.01 | 3.5 (99.8%) -> 0.00 |
+| live stacks, Asyncify data | 0.1 | 0.1 |
+| image .data/.bss | 1.0 (56%) -> 0.12 | 1.0 (48%) -> 0.25 |
+| sim block, hulk_game_state, save files, settings | 0.1 (nearly all zero) | 0.1 |
+| all-zero 4 KB pages | 3,385 of 8,967 (13.2 MB) | 7,464 of 13,588 (29.2 MB) |
+
+So ~90% of what goes on the wire is the game's own heap data (arena and dl heaps in use); zeros, dead stack and dead
+heap compress to almost nothing already. The whole package:
+
+| encoding | faithful: MB, encode / decode ms | remastered: MB, encode / decode ms |
+|---|---|---|
+| zlib -1 (before) | 11.16, 397 / 56 | 12.87, 507 / 54 |
+| zlib -6 | 10.65, 804 / 42 | 12.29, 948 / 57 |
+| zstd -1 | 10.91, 44 / 17 | 12.60, 59 / 23 |
+| **zstd -3 (now)** | **10.12, 66 / 21** | **11.71, 91 / 28** |
+| zstd -6 / -9 / -12 | 9.98 / 9.81 / 9.79; 223 / 333 / 516 ms | 11.57 / 11.36 / 11.33; 251 / 383 / 638 ms |
+| zstd -19 | 9.19, 5,566 / 32 | 10.60, 5,905 / 32 |
+| zstd -3 / -9 / -19 --long=27 (128 MB window) | 9.81 / 9.63 / 8.95; 148 / 429 / 6,507 ms | 11.45 / 11.20 / 10.44; 162 / 525 / 7,307 ms |
+| zstd -3 / -9, 4 threads | 10.18 / 9.95; 75 / 195 ms | 11.78 / 11.38; 63 / 170 ms |
+| lz4 / lz4hc -9 | 12.87 / 11.73; 26 / 882 ms, 4 ms decode | 14.89 / 13.61; 29 / 1,279 ms, 5 ms decode |
+| zero 4 KB pages skipped (2-3 ms), then zstd -3 | 10.11, 82 / 18 | 11.71, 92 / 25 |
+| dead stack zeroed by the host, then zstd -3 | 10.10 | 11.69 |
+| and free dl chunks zeroed too (estimate only) | 9.76 | 11.39 |
+
+**Landed: zstd -3** (`HKS1` packages; run/zstd_dec.c now carries zstd's compressor too, `hulk_zstd_pack` /
+`hulk_zstd_unpack`, so the runner no longer loads the system's zlib): 9% fewer bytes in a sixth of zlib -1's encode time
+and half its decode. Not taken, because the numbers do not pay for them: a long window (-3%, twice the time), higher
+levels (-3 to -9% for 3-80x the time; the transfer saves ~0.1 s a MB on a good link), zero-page skipping (zstd already
+codes 4 KB of zeros in a few bytes, and the pass costs more than it saves), scrubbing dead stack (99.6% zeros already)
+and zeroing free dl chunks (-3.5%, and the game does read uninitialised heap words: wasm9). Encode on a handheld
+(~2.5x, section 21.5): ~170-230 ms instead of ~1.0-1.3 s.
+
+**The join's time is the transfer's ramp, not its bytes.** On loopback (jobs 112610 / 112624, HEAD control 112609):
+before, 11.2 MB in 1.5 s after a 250-300 ms encode; after, 10.1 MB in 1.5 s after 55-90 ms, unpacked in 16-19 ms. With
+the shim (seed=7, delay 40, jitter 20, loss 3%: 112622 / 112623) before 11.2 MB in 2.0-2.2 s, after 10.1-11.4 MB in
+2.1-2.3 s. The pacer starts at 1 MB/s and rises 25% an epoch (at least 100 ms), so 10-12 MB take ~14 epochs on any path
+fast enough, and 10% fewer bytes save about half an epoch. Bytes count once the rate reaches the path's own (a slow
+relay): there the time falls with them. A faster start (the measured round trip and the first epochs' acknowledgements
+could seed it) is the change that would shorten joins on good links: a transfer-code change, left to the netcode lanes.
+
+**A delta against a fresh level load (estimated, not built).** If the guest loaded the host's level itself and the
+host sent only the 4 KB pages that differ (XOR with the guest's page, zstd -3, plus a page bitmap), this is what it
+would send, measured as the pages of a later snapshot that differ from the same peer's own snapshot just after the load
+(the same heap history: a guest's own load would differ more, so these are lower bounds):
+
+| from the load to the join | pages differing | delta, zstd -3 | the whole state, zstd -3 |
+|---|---|---|---|
+| co-op tutorial, faithful: 720 frames (1,281 vs 2,000) | 937 of 8,967 | 1.41 MB | 10.12 MB |
+| co-op tutorial, faithful: 10,700 frames (vs 12,000) | 1,036 | 1.61 MB | 10.12 MB |
+| co-op, remastered: 460 / 4,460 frames (vs 6,000 / 2,000) | 615 / 882 of 13,588 | 1.15 / 1.81 MB | 11.71 MB |
+| play3 after the load at 36,069: 3,800 frames (36,200 -> 40,000) | 1,769 of 11,206 | 3.35 MB | 15.0 MB |
+| play3: 2,500 frames (17,500 -> 20,000) | 2,787 of 10,961 | 6.39 MB | 14.9 MB |
+| play3: 6,500 / 9,800 / 15,800 frames (17,500 -> 24,000; 36,200 -> 46,000 / 52,000) | 4,697 / 4,841 / 5,083 | 13.1 / 10.8 / 12.2 MB | 13.8 / 15.1 / 15.2 MB |
+
+The co-op test stands still (its Hulks walk in the tutorial's yard), so its deltas stay small; in play3's fights and
+streaming a delta saves 57-78% one to two minutes after a load but only 5-20% of the whole state after three to nine
+minutes, before any difference in heap layout between the host's long session and the guest's fresh load. A
+join an hour into a session would gain little; it pays only for a join right after a load (a level start, a respawn):
+the user's decision (it needs the guest to load the level first, both peers to agree on that baseline state, and the
+loads to be deterministic across machines).
 
 ## 19. Memory and streaming for co-op (wstream1, 2026-11-25)
 
