@@ -139,6 +139,8 @@ static keyframe* ring;
 static int ring_n;
 static int resim;
 int ff_ring_resim(void) { return resim; }
+/* (wroll3: online co-op's rollback, gfx/netplay.c) the frames from a restore to the frontier are being played again */
+void ff_ring_set_resim(int on) { resim = on != 0; }
 
 static void kf_clear(keyframe* k) {
     for (uint32_t i = 0; i < k->npages; i++) page_unref(k->page[i]);

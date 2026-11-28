@@ -8,9 +8,14 @@
 // - Transport: libjuice (ICE: a direct UDP path when the NATs allow, else the TURN relay; netplay_juice_*.c). Datagrams
 //   of at most ~1.1 KB: the pads and sets are sent redundantly until acknowledged, the join's state by a windowed,
 //   acknowledged stream.
-// - Lockstep (delay-based; rollback later, section 2): at its update U every peer publishes its pad for update U+D;
-//   the host gathers its own and each guest's pad for U into the set for U and sends it to every guest; every peer
-//   plays update U with that set. D comes from the round trip measured at the first join (HULK_COOP_DELAY overrides).
+// - Sets: at the end of frame F every peer publishes its pad for frame F+1+D; the host gathers its own and each
+//   guest's pad for U into the confirmed set for U and sends it to every guest. Rollback (wroll3, docs/multiplayer.md
+//   §22): in gameplay D is the local input delay (0, or 1: HULK_COOP_INPUT_DELAY) and a peer plays frame F+1 at once,
+//   a remote pad it lacks predicted (that player's last known pad); it keeps the set each frame was played with, and
+//   step() tells the module to roll back when the best set it knows for a frame played differs. Never more than
+//   HULK_COOP_WINDOW (30) frames past the newest confirmed set; a peer ahead of the slowest remote (the frame
+//   advantage, T_SYNC) waits. Outside gameplay (menus, loads) nothing is predicted and D is the session's delay, from the
+//   round trip measured at the first join (HULK_COOP_DELAY overrides). HULK_COOP_ROLLBACK=0: the lockstep alone.
 // - Join mid-game: a guest that connects says hello; the host writes its state at its next frame end (the module),
 //   this side packs it with the host's save folder and settings, compresses it (zstd) and streams it; the guest puts
 //   it back at one of its own frame ends, with its saves in a throwaway folder removed when it quits.
@@ -30,7 +35,9 @@
 // HULK_COOP_HOST=1, HULK_COOP_JOIN=CODE (eight digits or the 7 typed characters; or @FILE: the code in a file, waited for), HULK_COOP_CODE_FILE=F (the host
 // writes its code there), HULK_COOP_DELAY=N, HULK_COOP_HASH_EVERY=N, HULK_COOP_POLL_MS=N, HULK_COOP_SHIM=seed=S,delay=MS,jitter=MS,loss=PCT
 // (impairment on every datagram this peer sends), HULK_COOP_RELAY=PORT (run a local TURN relay in this process:
-// tests), HULK_COOP_LOG=1|2, HULK_COOP_TMP=DIR.
+// tests), HULK_COOP_LOG=1|2, HULK_COOP_TMP=DIR; rollback (wroll3): HULK_COOP_ROLLBACK=0|1, HULK_COOP_INPUT_DELAY=0|1,
+// HULK_COOP_WINDOW=N (1..30), HULK_COOP_THROTTLE_MS=N (34: the longest wait a frame), HULK_COOP_MISPREDICT=N
+// (every Nth predicted frame wrong on purpose); the module's HULK_COOP_RESIM_MS=N (20: frames played again a tick).
 #include <ctype.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -79,13 +86,16 @@ static uint8_t* M(u32 a) { return a ? hulk_run_memory() + a : nullptr; }
 namespace {
 
 // ------------------------------------------------------------------------------------------------ constants
-constexpr u32 kProto = 3;                 // (2: the hello and welcome carry MACs, wnet2; 3: SNAPACK's window, wcoop3b)
+constexpr u32 kProto = 4;                 // (2: the hello and welcome carry MACs, wnet2; 3: SNAPACK's window, wcoop3b;
+                                          //  4: prediction and rollback, T_SYNC's frame advantage, wroll3)
 constexpr u32 kAckBits = 256;            // chunks a SNAPACK's window reports
 constexpr u32 kRing = 8192;               // updates kept (sets, inputs, hashes)
+constexpr u32 kPlay = 64;                 // (wroll3) the sets this peer played, by frame: the rollback's record
 constexpr int kMaxGuests = 2;
 constexpr size_t kChunk = 1100;           // one datagram's share of the join's state
 constexpr double kPeerTimeoutMs = 10000;  // a silent peer is gone
-enum : uint8_t { T_HELLO = 1, T_WELCOME, T_SNAP, T_SNAPACK, T_INPUT, T_SET, T_HASH, T_DESYNC, T_PING, T_PONG, T_BYE };
+enum : uint8_t { T_HELLO = 1, T_WELCOME, T_SNAP, T_SNAPACK, T_INPUT, T_SET, T_HASH, T_DESYNC, T_PING, T_PONG, T_BYE,
+                   T_SYNC };              // (protocol 4: this peer's frame and its frame advantage, every 15 ms)
 constexpr uint8_t kMagic = 'H';
 
 struct Pad {
@@ -176,6 +186,13 @@ struct Peer {
     Transfer xfer;
     double last_set_send = 0;
     std::string refuse;
+    // (wroll3) the frame advantage: this peer's newest frame and its own advantage over us, as it last said (T_SYNC)
+    u32 sync_frame = 0;
+    double last_sync = 0;
+    int32_t sync_adv = 0;
+    bool synced = false;
+    uint64_t ghash[64];                    // host: this guest's state hashes not yet compared (ours came later)
+    u32 ghash_u[64];
 };
 
 // ------------------------------------------------------------------------------------------------ the session
@@ -236,6 +253,20 @@ struct State {
     bool relay_only = false;               // HULK_COOP_RELAY_ONLY=1 (tests): only relayed candidates
     u32 hashes_ok = 0;
     std::thread signal_thread, pump_thread;
+    // (wroll3) prediction and rollback (docs/multiplayer.md §22): every frame is played at once with the remote pads
+    // this peer has, a missing one repeating that player's last known pad; the sets played are kept by frame, and when
+    // a confirmed set differs from what was played the module rolls back (ring.c) and plays the frames again
+    bool rollback = true;                  // HULK_COOP_ROLLBACK=0: the delay-based lockstep of wnet1
+    u32 local_delay = 0;                   // HULK_COOP_INPUT_DELAY (0 or 1): this peer's own pad, frames late
+    u32 window = 30;                       // HULK_COOP_WINDOW: frames played ahead of the newest confirmed one, at most
+    u32 mispredict = 0;                    // HULK_COOP_MISPREDICT=N: every Nth predicted frame is wrong on purpose
+    SetRec played[kPlay];                  // the set each frame was played with (u: the frame)
+    u32 f_now = 0;                         // the newest frame played (the frontier)
+    u32 settled = 0;                       // every frame up to this one was played with its confirmed set
+    double adv_avg = 0;                    // the frame advantage over the slowest remote (frames, averaged)
+    uint64_t n_frames = 0, n_predicted = 0, n_stalls = 0, n_rollbacks = 0, n_throttles = 0, n_mispredict = 0;
+    double stall_ms = 0, throttle_ms = 0, last_stats = 0;
+    uint64_t depth_hist[8] = {};           // rollbacks by depth: 1, 2, 3-4, 5-8, 9-16, 17-32, 33+
 };
 State* S;
 
@@ -316,6 +347,7 @@ Peer* new_peer(int slot, int gen) {
     Peer* p = new Peer();
     p->slot = slot, p->gen = gen;
     for (u32 i = 0; i < kRing; i++) p->in_u[i] = ~0u;
+    for (u32 i = 0; i < 64; i++) p->ghash_u[i] = ~0u;
     juice_config_t c;
     memset(&c, 0, sizeof c);
     c.concurrency_mode = JUICE_CONCURRENCY_MODE_POLL;
@@ -523,12 +555,37 @@ void send_snapack(Peer* p) {
     x.last_ack = now_ms();
 }
 
+void host_confirm(u32 limit);
+u32 confirm_limit();
+// host: a guest's state hash for frame U against ours (false: a DESYNC, the guest leaves)
+void compare_hash(Peer* p, u32 u, uint64_t h) {
+    if (S->hashes[u % kRing] == h) {
+        S->hashes_ok++;
+        LOG(1, "frame %u: slot %d's state hash agrees", u, p->slot);
+        if (S->hashes_ok % 50 == 1) SAY("state hashes agree (%u checks; frame %u)", S->hashes_ok, u);
+        return;
+    }
+    SAY("DESYNC with slot %d at frame %u (host %016llx, guest %016llx): the guest leaves the session", p->slot, u,
+        (unsigned long long)S->hashes[u % kRing], (unsigned long long)h);
+    auto r = pkt(T_DESYNC);
+    put32(r, u);
+    send_pkt(p, r);
+    S->desync = true;
+    if (!p->left) p->left = true, p->left_at = S->last_final + 1;
+}
+
 void handle(Peer* p, const uint8_t* d, size_t n) {
     if (n < 2 || d[0] != kMagic) return;
     p->last_recv = now_ms();
     const uint8_t t = d[1];
     const uint8_t* q = d + 2;
     n -= 2;
+    if (t == T_SYNC && n >= 8) {           // (protocol 4) the peer's newest frame and its advantage over us
+        p->sync_frame = get32(q);
+        p->sync_adv = (int32_t)get32(q + 4);
+        p->synced = true;
+        return;
+    }
     if (t == T_PING && n >= 8) {
         auto r = pkt(T_PONG);
         r.insert(r.end(), q, q + 8);
@@ -628,25 +685,18 @@ void handle(Peer* p, const uint8_t* d, size_t n) {
                 p->in_u[u % kRing] = u;
             }
             while (p->in_u[p->in_next % kRing] == p->in_next) p->in_next++;
+            host_confirm(confirm_limit());  // (wroll3: the sets the guests can have at once)
             return;
         }
         if (t == T_HASH && n >= 12) {
             u32 u = get32(q);
             uint64_t h = get64(q + 4);
-            if (S->hash_u[u % kRing] != u) return;          // (ours not taken yet, or long gone)
-            if (S->hashes[u % kRing] == h) {
-                S->hashes_ok++;
-                LOG(1, "frame %u: slot %d's state hash agrees", u, p->slot);
-                if (S->hashes_ok % 50 == 1) SAY("state hashes agree (%u checks; frame %u)", S->hashes_ok, u);
+            if (S->hash_u[u % kRing] != u) {            // (ours not taken yet: with rollback the host settles a
+                p->ghash[u % 64] = h;                    // frame when it has played it with its confirmed set,
+                p->ghash_u[u % 64] = u;                  // which can be after the guest did)
                 return;
             }
-            SAY("DESYNC with slot %d at frame %u (host %016llx, guest %016llx): the guest leaves the session", p->slot, u,
-                (unsigned long long)S->hashes[u % kRing], (unsigned long long)h);
-            auto r = pkt(T_DESYNC);
-            put32(r, u);
-            send_pkt(p, r);
-            S->desync = true;
-            if (!p->left) p->left = true, p->left_at = S->last_final + 1;
+            compare_hash(p, u, h);
             return;
         }
         return;
@@ -719,6 +769,8 @@ void handle(Peer* p, const uint8_t* d, size_t n) {
             s.mask = r[0];
             for (int j = 0; j < 3; j++) memcpy(s.pads[j].b, r + 1 + 18 * j, 18);
         }
+        if (S->session)
+            while (S->sets[S->set_next % kRing].u == S->set_next) S->set_next++;
         return;
     }
     if (t == T_DESYNC && n >= 4) {
@@ -874,6 +926,13 @@ void pump_main() {
                 p->st = P_GONE;
                 S->cv.notify_all();
                 continue;
+            }
+            if (S->session && (p->st == P_SESSION || p->st == P_SENDING) && now - p->last_sync > 15) {   // (wroll3: the frame advantage)
+                auto r = pkt(T_SYNC);
+                put32(r, S->f_now);
+                put32(r, (u32)(p->synced ? (int32_t)(S->f_now - p->sync_frame) : 0));
+                send_pkt(p, r);
+                p->last_sync = now;
             }
             if (S->role == R_HOST) {
                 if (p->st == P_SENDING) pump_transfer(p);
@@ -1371,6 +1430,9 @@ void drop_all() {
     S->guest_ready_restore = S->guest_restored = false;
     S->set_next = S->mine_acked = S->mine_last = S->last_final = 0;
     for (u32 i = 0; i < kRing; i++) S->mine_u[i] = S->hash_u[i] = ~0u, S->sets[i].u = ~0u;
+    for (u32 i = 0; i < kPlay; i++) S->played[i].u = ~0u;
+    S->f_now = S->settled = 0;
+    S->adv_avg = 0;
 }
 
 // a lobby attempt: host a room, or join CODE (refused while the last attempt's thread is still on its way out)
@@ -1448,6 +1510,13 @@ void init_once() {
     S = new State();
     for (u32 i = 0; i < kRing; i++) S->mine_u[i] = S->hash_u[i] = ~0u;
     g_log = env_int("HULK_COOP_LOG", 0);
+    // (wroll3) prediction and rollback, on unless HULK_COOP_ROLLBACK=0; the local input delay 0 (1 as an option)
+    S->rollback = env_int("HULK_COOP_ROLLBACK", 1) != 0;
+    S->local_delay = (u32)std::min(std::max(env_int("HULK_COOP_INPUT_DELAY", 0), 0), 2);
+    S->window = (u32)std::min(std::max(env_int("HULK_COOP_WINDOW", 30), 1), 30);
+    // (HULK_COOP_MISPREDICT=N, not a HULK_NET_TEST value: a test's environment goes to every peer, the refused ones'
+    // own HULK_NET_TEST included)
+    S->mispredict = (u32)std::max(env_int("HULK_COOP_MISPREDICT", 0), 0);
     const char* j = getenv("HULK_COOP_JOIN");
     if (j && *j) begin(R_GUEST, j);
     else if (env_int("HULK_COOP_HOST", 0)) begin(R_HOST, "");
@@ -1466,98 +1535,253 @@ u32 host_mask(u32 u) {
     }
     return m;
 }
-bool publish_mine(u32 u) {
-    for (u32 v = u; v <= u + S->delay; v++)
+// this peer's pad (the frame end's sample) for frames U..U+D not yet published: D is the local input delay while
+// frames are predicted (0, or 1 as an option), the session's delay while they are not (menus, loads: wroll3)
+void publish_mine(u32 u, u32 d) {
+    for (u32 v = u; v <= u + d; v++)
         if (S->mine_u[v % kRing] != v) {
             S->mine[v % kRing] = S->local;
             S->mine_u[v % kRing] = v;
             S->mine_last = std::max(S->mine_last, v);
         }
-    return true;
 }
 
-int host_update(u32 u, uint8_t* out) {
-    std::unique_lock<std::mutex> lk(S->mu);
-    if (!S->session) return 0;
-    publish_mine(u);
-    drain();
-    double t0 = now_ms();
-    while (true) {
+// host (S->mu held): the sets every pad of which has arrived, in order, up to LIMIT. A guest gone silent leaves from
+// his first missing pad.
+bool host_joining();
+// the newest frame the host may confirm outside step(): the next one to be played, but while a joining guest's
+// snapshot is being made only those played (a later guest's first set is the one after the newest made, which must
+// be the one after the snapshot's)
+u32 confirm_limit() { return S->f_now + (host_joining() ? 0 : 1); }
+void host_confirm(u32 limit) {
+    if (S->role != R_HOST || !S->session) return;
+    for (int k = 1; k <= kMaxGuests; k++) {
+        Peer* p = S->peers[k];
+        if (p && p->st == P_GONE && !p->left && p->start) {
+            p->left = true;
+            p->left_at = std::max(S->last_final + 1, p->in_next);
+            SAY("player %d left at frame %u", k + 1, p->left_at);
+        }
+    }
+    while (S->last_final < limit) {
+        u32 u = S->last_final + 1;
+        if (S->mine_u[u % kRing] != u) break;
         u32 mask = host_mask(u);
         bool missing = false;
-        for (int k = 1; k <= kMaxGuests; k++) {
+        for (int k = 1; k <= kMaxGuests && !missing; k++) {
             if (!(mask & (1u << k))) continue;
             Peer* p = S->peers[k];
-            if (p->st == P_GONE && !p->left) {           // gone while we waited: out from this update on
-                p->left = true;
-                p->left_at = u;
-                SAY("player %d left at frame %u", k + 1, u);
-                missing = true;
-                break;
-            }
-            if (u < p->start + S->delay) continue;      // (its first updates: the neutral pad)
-            if (p->in_u[u % kRing] != u) missing = true;
+            if (u >= p->start + S->delay && p->in_u[u % kRing] != u) missing = true;
         }
-        if (!missing) {
-            SetRec& s = S->sets[u % kRing];
-            s.u = u;
-            s.mask = mask;
-            s.pads[0] = S->mine[u % kRing];
-            for (int k = 1; k <= kMaxGuests; k++) {
-                Peer* p = S->peers[k];
-                s.pads[k] = !(mask & (1u << k)) || u < p->start + S->delay ? kNeutral : p->in[u % kRing];
-            }
-            S->last_final = u;
-            for (int k = 1; k <= kMaxGuests; k++)
-                if (S->peers[k] && (mask & (1u << k))) send_set_packets(S->peers[k], true);
-            if (mask == 1) {
-                // nobody left in the session: back to playing alone (a later guest starts a new session)
-                bool any = false;
-                for (int k = 1; k <= kMaxGuests; k++)
-                    if (S->peers[k] && (S->peers[k]->st == P_SESSION || S->peers[k]->st == P_SENDING) && !S->peers[k]->left)
-                        any = true;
-                if (!any) {
-                    SAY("every guest has left: playing on alone from frame %u", u);
-                    S->session = false;
-                    return 0;
-                }
-            }
-            double waited = now_ms() - t0;
-            if (waited > 50) LOG(1, "frame %u waited %.0f ms for the guests' pads", u, waited);
-            out[0] = (uint8_t)mask;
-            for (int k = 0; k < 3; k++) memcpy(out + 16 + 20 * k, s.pads[k].b, 18);
-            return 1;
+        if (missing) break;
+        SetRec& s = S->sets[u % kRing];
+        s.u = u;
+        s.mask = mask;
+        s.pads[0] = S->mine[u % kRing];
+        for (int k = 1; k <= kMaxGuests; k++) {
+            Peer* p = S->peers[k];
+            s.pads[k] = !(mask & (1u << k)) || u < p->start + S->delay ? kNeutral : p->in[u % kRing];
         }
-        S->cv.wait_for(lk, std::chrono::milliseconds(2));
-        drain();
+        S->last_final = u;
+        for (int k = 1; k <= kMaxGuests; k++)
+            if (S->peers[k] && (mask & (1u << k))) send_set_packets(S->peers[k], true);
     }
 }
+u32 confirmed_through() { return S->role == R_HOST ? S->last_final : S->set_next - 1; }
 
-int guest_update(u32 u, uint8_t* out) {
+// (HULK_COOP_MISPREDICT=N) a predicted pad made wrong on purpose: the left stick pushed far over, which the game
+// acts on; the confirmed set then differs and the frames are played again (the test proves they come out the same)
+void spoil(u32 u, Pad& p) {
+    if (!S->mispredict || u % S->mispredict) return;
+    p.b[11] ^= 0x60;
+    p.b[13] ^= 0x20;
+}
+// (S->mu held) the set for frame U as this peer knows it now: the confirmed one (true), else a prediction: each
+// remote player's last known pad again (the host: a guest's newest received pad; a guest: the newest set's pads, its
+// own published pad in its own slot) and the newest known mask
+bool best(u32 u, SetRec& o) {
+    o.u = u;
+    if (S->role == R_HOST) {
+        if (u <= S->last_final && S->sets[u % kRing].u == u) {
+            o = S->sets[u % kRing];
+            return true;
+        }
+        o.mask = host_mask(u);
+        o.pads[0] = S->mine_u[u % kRing] == u ? S->mine[u % kRing] : S->local;
+        for (int k = 1; k <= kMaxGuests; k++) {
+            Peer* p = S->peers[k];
+            o.pads[k] = kNeutral;
+            if (!(o.mask & (1u << k)) || u < p->start + S->delay) continue;
+            if (p->in_u[u % kRing] == u) o.pads[k] = p->in[u % kRing];
+            else {
+                u32 last = p->in_next - 1;
+                if (p->in_next > p->start + S->delay && p->in_u[last % kRing] == last) o.pads[k] = p->in[last % kRing];
+                spoil(u, o.pads[k]);
+            }
+        }
+        return false;
+    }
+    if (S->sets[u % kRing].u == u) {
+        o = S->sets[u % kRing];
+        return true;
+    }
+    u32 b = S->set_next - 1;
+    const SetRec& bs = S->sets[b % kRing];
+    o.mask = bs.u == b ? bs.mask : 1u | 1u << S->my_slot;
+    for (int k = 0; k < 3; k++) {
+        o.pads[k] = bs.u == b && (o.mask >> k & 1) ? bs.pads[k] : kNeutral;
+        if (k != S->my_slot && (o.mask >> k & 1)) spoil(u, o.pads[k]);
+    }
+    int m = S->my_slot;
+    if (o.mask >> m & 1)
+        o.pads[m] = u < S->guest_start + S->delay || S->mine_u[u % kRing] != u ? kNeutral : S->mine[u % kRing];
+    return false;
+}
+bool same_set(const SetRec& a, const SetRec& b) {
+    return a.mask == b.mask && !memcmp(a.pads, b.pads, sizeof a.pads);
+}
+// the frames from the oldest not settled on that are played with their confirmed set
+void advance_settled() {
+    while (S->settled < S->f_now) {
+        u32 u = S->settled + 1;
+        SetRec b;
+        const SetRec& p = S->played[u % kPlay];
+        if (p.u != u || !best(u, b) || !same_set(b, p)) break;
+        S->settled = u;
+    }
+}
+// the first frame played with another set than this peer would play it with now (0: none)
+u32 first_wrong() {
+    for (u32 u = S->settled + 1; u <= S->f_now; u++) {
+        SetRec b;
+        best(u, b);
+        const SetRec& p = S->played[u % kPlay];
+        if (p.u != u || !same_set(b, p)) return u;
+    }
+    return 0;
+}
+// the frame advantage over the slowest remote (GGPO's): (our lead over what it last said - its lead over us) / 2,
+// which the latency cancels out of; -1e9 when no remote has said
+double advantage() {
+    double worst = -1e9;
+    for (int k = 0; k <= kMaxGuests; k++) {
+        Peer* p = S->peers[k];
+        if (!p || !p->synced || p->left || p->st == P_GONE) continue;
+        if (S->role == R_HOST && p->st != P_SESSION) continue;
+        double d = ((double)(int32_t)(S->f_now - p->sync_frame) - (double)p->sync_adv) / 2;
+        worst = std::max(worst, d);
+    }
+    return worst;
+}
+void log_stats(bool force) {
+    double now = now_ms();
+    if (!force && now - S->last_stats < 10000) return;
+    S->last_stats = now;
+    const uint64_t* h = S->depth_hist;
+    SAY("rollback stats: %llu frame ends, %llu frames predicted (%llu spoilt), %llu rollbacks (depth 1:%llu 2:%llu 3-4:%llu "
+        "5-8:%llu 9-16:%llu 17-32:%llu 33+:%llu), %llu stalls (%.0f ms), %llu throttle waits (%.0f ms); settled %u of %u",
+        (unsigned long long)S->n_frames, (unsigned long long)S->n_predicted, (unsigned long long)S->n_mispredict,
+        (unsigned long long)S->n_rollbacks, (unsigned long long)h[0], (unsigned long long)h[1], (unsigned long long)h[2],
+        (unsigned long long)h[3], (unsigned long long)h[4], (unsigned long long)h[5], (unsigned long long)h[6],
+        (unsigned long long)S->n_stalls, S->stall_ms, (unsigned long long)S->n_throttles, S->throttle_ms, S->settled,
+        S->f_now);
+}
+bool any_guest() {
+    for (int k = 1; k <= kMaxGuests; k++)
+        if (S->peers[k] && (S->peers[k]->st == P_SESSION || S->peers[k]->st == P_SENDING) && !S->peers[k]->left)
+            return true;
+    return false;
+}
+bool host_joining() {
+    if (S->role != R_HOST) return false;
+    for (int k = 1; k <= kMaxGuests; k++)
+        if (S->peers[k] && (S->peers[k]->st == P_WANT_JOIN || S->peers[k]->st == P_PREPARING)) return true;
+    return false;
+}
+
+// The frame end of frame F (net_step): the set for frame F+1 into OUT (1), a rollback (3: INFO[1] the first frame
+// played wrong), or no session (0). INFO[0]: the newest settled frame. HOW: 1 the frame may be predicted (gameplay),
+// 2 resimulating (a frame before the frontier: the set as known now, never waited for).
+int step(u32 f, u32 how, SetRec& o, u32* info) {
     std::unique_lock<std::mutex> lk(S->mu);
     if (!S->session) return 0;
-    Peer* h = S->peers[0];
-    publish_mine(u);
-    send_inputs(h, true);
+    drain();
+    S->n_frames++;
+    if ((how & 2) || f < S->f_now) {
+        host_confirm(confirm_limit());
+        best(f + 1, o);
+        S->played[(f + 1) % kPlay] = o;
+        info[0] = S->settled;
+        return 1;
+    }
+    bool may = (how & 1) && S->rollback && !host_joining();
+    publish_mine(f + 1, may ? S->local_delay : S->delay);
+    Peer* h = S->role == R_GUEST ? S->peers[0] : nullptr;
+    if (h) send_inputs(h, true);
+    // the frame advantage: a peer that runs ahead waits for the slowest remote (at most a frame's time a frame)
+    double adv = advantage();
+    if (adv > -1e8) S->adv_avg = S->adv_avg * 0.9 + adv * 0.1;
+    if (may && S->adv_avg > 1.0) {
+        static const int cap = env_int("HULK_COOP_THROTTLE_MS", 34);
+        double t0 = now_ms();
+        S->n_throttles++;
+        while (advantage() > 1.0 && now_ms() - t0 < cap) {
+            S->cv.wait_for(lk, std::chrono::milliseconds(1));
+            drain();
+        }
+        S->throttle_ms += now_ms() - t0;
+        S->adv_avg = std::min(S->adv_avg, 1.0);
+    }
     double t0 = now_ms();
-    while (S->sets[u % kRing].u != u) {
-        if (!h || h->st == P_GONE || S->desync) {
-            SAY("the host has gone: playing on alone from frame %u (nothing this game saves is kept)", u);
+    bool stalled = false;
+    while (true) {
+        if (S->role == R_HOST) host_confirm(f + 1);
+        else if (!h || h->st == P_GONE || S->desync) {
+            SAY("the host has gone: playing on alone from frame %u (nothing this game saves is kept)", f + 1);
+            log_stats(true);
             S->session = false;
             S->status = ST_FAILED;
             S->why = S->desync ? "the games went out of step" : "the host has left";
             return 0;
         }
+        advance_settled();
+        u32 g = first_wrong();
+        if (g) {
+            u32 d = S->f_now - g + 1;
+            S->n_rollbacks++;
+            S->depth_hist[d <= 1 ? 0 : d <= 2 ? 1 : d <= 4 ? 2 : d <= 8 ? 3 : d <= 16 ? 4 : d <= 32 ? 5 : 6]++;
+            LOG(2, "frame %u: frame %u was played with another set: rolling back %u frames", f, g, d);
+            info[0] = S->settled;
+            info[1] = g;
+            return 3;
+        }
+        bool conf = best(f + 1, o);
+        if (S->role == R_HOST && !conf && !any_guest() && o.mask == 1) {
+            SAY("every guest has left: playing on alone from frame %u", f + 1);
+            log_stats(true);
+            S->session = false;
+            return 0;
+        }
+        if (conf || (may && f + 1 - confirmed_through() <= S->window)) {
+            if (!conf) {
+                S->n_predicted++;
+                if (S->mispredict && (f + 1) % S->mispredict == 0) S->n_mispredict++;
+            }
+            S->played[(f + 1) % kPlay] = o;
+            S->f_now = f + 1;
+            advance_settled();
+            info[0] = S->settled;
+            double waited = now_ms() - t0;
+            if (stalled) S->n_stalls++, S->stall_ms += waited;
+            if (waited > 50) LOG(1, "frame %u waited %.0f ms for %s", f + 1, waited, conf ? "its set" : "the window");
+            log_stats(false);
+            return 1;
+        }
+        stalled = true;
         S->cv.wait_for(lk, std::chrono::milliseconds(2));
         drain();
-        if (now_ms() - t0 > 200) send_inputs(h, false);
+        if (h && now_ms() - t0 > 200) send_inputs(h, false);
     }
-    double waited = now_ms() - t0;
-    if (waited > 50) LOG(1, "frame %u waited %.0f ms for the host's set", u, waited);
-    const SetRec& s = S->sets[u % kRing];
-    out[0] = (uint8_t)s.mask;
-    for (int k = 0; k < 3; k++) memcpy(out + 16 + 20 * k, s.pads[k].b, 18);
-    return 1;
 }
 
 }  // namespace
@@ -1566,11 +1790,12 @@ int guest_update(u32 u, uint8_t* out) {
 // (netplay.c's coop_set: mask, flags, hash_every, spare (u32 each), then 3 x 20 bytes of pads)
 u32 w2c_hulk_net_frame(struct w2c_hulk*, u32 local18, u32 update) {
     init_once();
-    (void)update;
     std::lock_guard<std::mutex> lk(S->mu);
     if (!S->started) return 0;
     memcpy(S->local.b, M(local18), 18);
-    if (S->role == R_HOST && !S->join_prepared) {
+    // (wroll3) a later guest's snapshot holds only settled frames: until every frame played is confirmed, none is
+    // predicted (host_joining) and the join waits
+    if (S->role == R_HOST && !S->join_prepared && (!S->session || S->settled >= update)) {
         for (int k = 1; k <= kMaxGuests; k++) {
             Peer* p = S->peers[k];
             if (p && p->st == P_WANT_JOIN && (p->rtt > 0 || now_ms() - p->hello_at > 2000)) {   // (the delay needs a round trip)
@@ -1622,7 +1847,13 @@ void w2c_hulk_net_host_ready(struct w2c_hulk*, u32 ok, u32 next_update, u32 sett
             s0.pads[0] = S->local;
             s0.pads[1] = s0.pads[2] = kNeutral;
             S->last_final = start;
-            SAY("a session from frame %u: %u frames of input delay (rtt %.0f ms)", start, S->delay, p->rtt);
+            S->played[start % kPlay] = s0;          // (wroll3: the session's first frame, played and settled)
+            S->f_now = S->settled = start;
+            S->adv_avg = 0;
+            if (S->rollback)
+                SAY("a session from frame %u: rollback (input delay %u, window %u; %u frames ahead in menus and loads; "
+                    "rtt %.0f ms)", start, S->local_delay, S->window, S->delay, p->rtt);
+            else SAY("a session from frame %u: %u frames of input delay (rtt %.0f ms)", start, S->delay, p->rtt);
         } else {
             start = S->last_final + 1;            // (a later guest: from the first set not yet made)
         }
@@ -1675,18 +1906,27 @@ void w2c_hulk_net_guest_ready(struct w2c_hulk*, u32 ok, u32 next_update) {
     S->mine_acked = S->guest_start + S->delay;
     S->mine_last = S->guest_start + S->delay - 1;
     S->set_next = next_update + 1;              // (frame F+1's set is in the restored state; the first asked is F+2)
-    SAY("in the host's game from frame %u (input delay %u frames)", S->guest_start, S->delay);
+    S->f_now = S->settled = next_update;        // (wroll3: net_seed gives the restored set)
+    S->adv_avg = 0;
+    if (S->rollback)
+        SAY("in the host's game from frame %u (rollback: input delay %u, window %u; %u frames ahead in menus)",
+            S->guest_start, S->local_delay, S->window, S->delay);
+    else SAY("in the host's game from frame %u (input delay %u frames)", S->guest_start, S->delay);
     remove_tree(S->guest_snap);
 }
 
-u32 w2c_hulk_net_update(struct w2c_hulk*, u32 update, u32 out) {
+// the frame end's set (gfx/netplay.c ff_coop_frame_end; wroll3): the set for frame FRAME+1 into OUT (1), a rollback
+// (3), or no session (0); INFO: the newest settled frame, the first frame played wrong
+u32 w2c_hulk_net_step(struct w2c_hulk*, u32 frame, u32 how, u32 out, u32 info) {
     init_once();
     if (!S->started) return 0;
+    SetRec s;
+    u32 inf[2] = {0, 0};
+    int r = step(frame, how, s, inf);
+    memcpy(M(info), inf, 8);
+    if (r != 1) return (u32)r;
     uint8_t* o = M(out);
-    uint8_t buf[16 + 60] = {};
-    int r = S->role == R_HOST ? host_update(update, buf) : guest_update(update, buf);
-    if (!r) return 0;
-    u32 mask = buf[0], flags, every;
+    u32 mask = s.mask, flags, every;
     {
         std::lock_guard<std::mutex> lk(S->mu);
         flags = S->flags, every = S->hash_every;
@@ -1695,8 +1935,24 @@ u32 w2c_hulk_net_update(struct w2c_hulk*, u32 update, u32 out) {
     memcpy(o + 4, &flags, 4);
     memcpy(o + 8, &every, 4);
     memset(o + 12, 0, 4);
-    memcpy(o + 16, buf + 16, 60);
+    for (int k = 0; k < 3; k++) {
+        memcpy(o + 16 + 20 * k, s.pads[k].b, 18);
+        memset(o + 16 + 20 * k + 18, 0, 2);
+    }
     return 1;
+}
+// the set a restored state holds for frame U (the guest's join: the host's set for the frame after its snapshot)
+void w2c_hulk_net_seed(struct w2c_hulk*, u32 u, u32 set) {
+    std::lock_guard<std::mutex> lk(S->mu);
+    if (!S->session) return;
+    const uint8_t* q = M(set);
+    SetRec s;
+    s.u = u;
+    memcpy(&s.mask, q, 4);
+    for (int k = 0; k < 3; k++) memcpy(s.pads[k].b, q + 16 + 20 * k, 18);
+    S->played[u % kPlay] = s;
+    if (S->sets[u % kRing].u != u) S->sets[u % kRing] = s;
+    S->f_now = S->settled = u;
 }
 
 void w2c_hulk_net_hash(struct w2c_hulk*, u32 update, u64 hash) {
@@ -1704,6 +1960,14 @@ void w2c_hulk_net_hash(struct w2c_hulk*, u32 update, u64 hash) {
     S->hashes[update % kRing] = hash;
     S->hash_u[update % kRing] = update;
     LOG(2, "frame %u state hash %016llx", update, (unsigned long long)hash);
+    if (S->role == R_HOST)
+        for (int k = 1; k <= kMaxGuests; k++) {
+            Peer* p = S->peers[k];
+            if (p && p->ghash_u[update % 64] == update) {
+                p->ghash_u[update % 64] = ~0u;
+                compare_hash(p, update, p->ghash[update % 64]);
+            }
+        }
     if (S->role == R_GUEST && S->peers[0]) {
         auto r = pkt(T_HASH);
         put32(r, update);
@@ -1759,6 +2023,7 @@ extern "C" void hulk_coop_quit(void) {
             if (S->peers[k]) raw_send(S->peers[k], pkt(T_BYE));
         if (S->hashes_ok || S->desync)
             SAY("%u state hash checks agreed%s", S->hashes_ok, S->desync ? "; a DESYNC was seen" : "");
+        if (S->n_frames) log_stats(true);
         S->quitting = true;
     }
     if (S->role == R_HOST && !S->code.empty() && !S->token.empty())

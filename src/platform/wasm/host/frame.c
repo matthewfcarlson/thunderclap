@@ -25,6 +25,7 @@ uint64_t ff_state_hash(void) {
  * fibers' and the continuations' in the arena), whose dead bytes depend on how the code was compiled: two builds of
  * the same game (-O0 and -O1) give the same game hash */
 int ff_stack_ranges(uint32_t* out, int cap);
+int ff_ring_resim(void);        /* ring.c: frames played again after a rollback print no report lines */
 static int by_lo(const void* a, const void* b) {
     uint32_t x = *(const uint32_t*)a, y = *(const uint32_t*)b;
     return (x > y) - (x < y);
@@ -173,9 +174,9 @@ static void frame_end(void* unused) {
     /* HULK_HASH_EVERY=N: the game hash every N frames (comparing runs frame by frame: display rates, fps2) */
     static long hash_every = -1;
     if (hash_every < 0) hash_every = getenv("HULK_HASH_EVERY") ? atol(getenv("HULK_HASH_EVERY")) : 0;
-    if (hash_every > 0 && SIM->frame % hash_every == 0)
+    if (hash_every > 0 && SIM->frame % hash_every == 0 && !ff_ring_resim())
         fprintf(stderr, "hulk: frame %u game hash 0x%016llx\n", SIM->frame, (unsigned long long)ff_game_hash());
-    if (every && SIM->frame % every == 0) {
+    if (every && SIM->frame % every == 0 && !ff_ring_resim()) {
         double now = ff_now_ms();
         fprintf(stderr, "hulk: frame %u (%.0f frames/s over the last %ld, %.1f s in all)\n", SIM->frame,
                 every * 1000.0 / (now - t_last), every, (now - t0) / 1000.0);

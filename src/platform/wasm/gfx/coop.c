@@ -114,6 +114,7 @@
 
 static int g_n = 1;                     /* the setting: Hulks in the session (1: off) */
 uint32_t hulk_net_mask(void);           /* netplay.c: the online session's players (bit k: slot k), 0 without one */
+void hulk_coop_logf(const char* fmt, ...) __attribute__((format(printf, 1, 2)));   /* netplay.c: printed once settled (wroll3) */
 /* (wnet2) Hulk k is wanted: the developer setting's, or slot k is in the online session */
 static int want(int k) { return k == 0 || k < g_n || (hulk_net_mask() >> k & 1); }
 /* the Hulks the hooks look at: 1 + the highest wanted extra (1: every hook passes straight through) */
@@ -398,7 +399,7 @@ void ffh_hulk_app_coop_acquire(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     ffgo_001245b0(ecx, edx, st, rb);
     *(uint32_t*)PTR(am + 0x124) = mainch;
     if (log_level() && rd(self + 0x328))
-        fprintf(stderr, "hulk: coop: frame %u: an enemy (0x%08x) takes player %s's target\n", SIM->frame, self,
+        hulk_coop_logf("hulk: coop: frame %u: an enemy (0x%08x) takes player %s's target\n", SIM->frame, self,
                 best == g_co.p[1].ch ? "1" : "2");
 }
 
@@ -435,7 +436,7 @@ static int spawn(int k, int respawn) {
     hulk_wasm_skin_spawn_end();
     uint32_t ch = ok ? find_actor(name_of(k)) : 0;
     if (log_level())
-        fprintf(stderr, "hulk: coop: frame %u: %s player %d at (%.1f, %.1f, %.1f): %s (0x%08x)\n", SIM->frame,
+        hulk_coop_logf("hulk: coop: frame %u: %s player %d at (%.1f, %.1f, %.1f): %s (0x%08x)\n", SIM->frame,
                 respawn ? "respawn" : "spawn", k, (double)pos[0], (double)pos[1], (double)pos[2],
                 ch ? "ok" : "FAILED", ch);
     if (!ch) return 0;
@@ -462,7 +463,7 @@ static void put_back(int k, uint32_t ch, const char* why) {
     ff_call_this(FN_SET_POS, ch, 1, A(pos));
     wf(ch + CH_VELOCITY, 0), wf(ch + CH_VELOCITY + 4, 0), wf(ch + CH_VELOCITY + 8, 0);
     if (log_level())
-        fprintf(stderr, "hulk: coop: frame %u: player %d put back (%s)\n", SIM->frame, k, why);
+        hulk_coop_logf("hulk: coop: frame %u: player %d put back (%s)\n", SIM->frame, k, why);
 }
 
 /* HULK_COOP_SPREAD=D[:EVERY] (measurements only): every EVERY updates (300) player k is put D units from the main
@@ -483,7 +484,7 @@ static void spread_test(int k, uint32_t ch, const float p0[3], int ok) {
     wf(ch + CH_VELOCITY, 0), wf(ch + CH_VELOCITY + 4, 0), wf(ch + CH_VELOCITY + 8, 0);
     if (log_level()) {
         int room = 0, rs = hulk_wasm_stream_room_state(pos, &room);
-        fprintf(stderr, "hulk: coop: frame %u: player %d spread to (%.1f, %.1f, %.1f): room %d state %d\n", SIM->frame, k,
+        hulk_coop_logf("hulk: coop: frame %u: player %d spread to (%.1f, %.1f, %.1f): room %d state %d\n", SIM->frame, k,
                 (double)pos[0], (double)pos[1], (double)pos[2], room, rs);
     }
 }
@@ -494,7 +495,7 @@ static void remove_player(int k) {
     if (p->ch && find_actor(name_of(k)) == p->ch) {
         uint32_t am = actor_mgr();
         if (am) ff_call_this(FN_KILL_BY_NAME, am, 1, A(name_of(k)));
-        if (log_level()) fprintf(stderr, "hulk: coop: frame %u: player %d removed (left the session)\n", SIM->frame, k);
+        if (log_level()) hulk_coop_logf("hulk: coop: frame %u: player %d removed (left the session)\n", SIM->frame, k);
     }
     p->ch = 0, p->down = 0, p->spawned = 0;
 }
@@ -554,7 +555,7 @@ static void players_update(float dt) {
                 if (log_level()) {
                     float q[3] = {0, 0, 0};
                     int room = 0, rs = found == p->ch && actor_pos(p->ch, q) ? hulk_wasm_stream_room_state(q, &room) : -2;
-                    fprintf(stderr, "hulk: coop: frame %u: player %d down (%s, life %d; room %d state %d at %.1f %.1f %.1f)\n",
+                    hulk_coop_logf("hulk: coop: frame %u: player %d down (%s, life %d; room %d state %d at %.1f %.1f %.1f)\n",
                             SIM->frame, k, found != p->ch ? "removed" : "dead",
                             found == p->ch ? (int)rd(p->ch + CH_LIFE) : -1, room, rs, (double)q[0], (double)q[1], (double)q[2]);
                 }
@@ -589,7 +590,7 @@ static void players_update(float dt) {
         spread_test(k, ch, p0, have0 && in_play);
         update_camera(k, ch, dt);
         if (log_level() >= 2 && SIM->frame % 30 == 0 && actor_pos(ch, pk))
-            fprintf(stderr, "hulk: coop: frame %u: player %d at (%.1f, %.1f, %.1f) health %.0f yaw %.2f slot %d\n",
+            hulk_coop_logf("hulk: coop: frame %u: player %d at (%.1f, %.1f, %.1f) health %.0f yaw %.2f slot %d\n",
                     SIM->frame, k, (double)pk[0], (double)pk[1], (double)pk[2], (double)rf(ch + CH_HEALTH),
                     (double)p->yaw, (int)(int32_t)rd(ch + CH_SLOT));
     }

@@ -61,6 +61,7 @@ static uint32_t bins(uint32_t mixbins, uint32_t* out) {
 }
 
 int ff_replay_live(void);       /* replay.cpp: a playthrough session's live segment (it plays sound) */
+int ff_ring_resim(void);        /* ring.c */
 static int audio_on(void) {
     static int on = -1;
     if (on < 0) {
@@ -68,7 +69,9 @@ static int audio_on(void) {
         const char* e = getenv("HULK_AUDIO");
         on = (hulk_wasm_gfx_on() || (e && *e == '1')) && !(r && !strcmp(r, "noop")) && !(e && *e == '0');
     }
-    return on && (!ff_replay_active() || ff_replay_live());
+    /* (wroll3) frames played again after a rollback are not mixed: ff_audio_restored makes the mirror again from the
+     * model at the frontier (netplay.c) */
+    return on && (!ff_replay_active() || ff_replay_live()) && !ff_ring_resim();
 }
 
 /* HULK_AUDIO_CHECK=1: the mirror against the model before each advance, when both stand at the same time (the

@@ -158,6 +158,7 @@ void hulk_gfx_sink_destroy_frame_targets(void) { gi_destroy_frame_targets(); }
 #define NVID 16384u
 #define VID_FIRST 4u                /* 1..3: the sink's own targets (the frame copy's texture and frame buffer, the
                                      * front buffer), whatever the runner's ids for them are at the time */
+int ff_ring_resim(void);              /* ring.c (wroll2): frames played again after a rollback */
 #define KNONE 0xffffu               /* draw_sink.h kSinkNone */
 enum { V_FREE, V_TEX, V_VB, V_IB, V_TGT, V_FB, V_QUERY };
 typedef struct {
@@ -384,6 +385,10 @@ void* hulk_gfx_sink_alloc_transient(uint32_t count, uint32_t* token) {
         staging = malloc(cap);
         if (!staging) ff_fatal("gfx: no room for %u transient vertices", count);
     }
+    if (ff_ring_resim()) {                  /* (a frame played again draws nothing: the module keeps the vertices) */
+        *token = 0;
+        return staging;
+    }
     return gi_alloc_transient(count, token, staging) ? staging : 0;
 }
 /* the front end's targets: two vids (the texture, its frame buffer), made and destroyed together */
@@ -435,8 +440,11 @@ uint32_t hulk_gfx_sink_create_query(void) {
     return v;
 }
 
-void hulk_gfx_sink_set_pass(const void* p) { gi_set_pass(p); }
-void hulk_gfx_sink_copy_frame(uint32_t pass, const void* dst) { gi_copy_frame(pass, dst); }
+/* (wroll3) frames played again after a rollback (ring.c ff_ring_resim) reach the runner with no pass, draw, effect,
+ * copy, present or frame: the picture stays on the last frame shown until the frontier's. Resources (textures,
+ * buffers, targets, queries) and the pipeline answers still go: they are the front end's state */
+void hulk_gfx_sink_set_pass(const void* p) { if (!ff_ring_resim()) gi_set_pass(p); }
+void hulk_gfx_sink_copy_frame(uint32_t pass, const void* dst) { if (!ff_ring_resim()) gi_copy_frame(pass, dst); }
 uint32_t hulk_gfx_sink_draw_resources(void) { return gi_draw_resources(); }
 uint32_t hulk_gfx_sink_has_vertex_program(uint32_t vp) { return gi_has_vertex_program(vp); }
 uint32_t hulk_gfx_sink_prepare_pipeline(void* p) { return gi_prepare_pipeline(p); }
@@ -452,11 +460,14 @@ void hulk_gfx_sink_submit_draw(const void* p) {
     uint32_t vp;
     memcpy(&vp, (const char*)p + PKT_VERTEX_PROGRAM, 4);
     if (hulk_gfx_skin_tag && (vp == 1 || vp == 2)) memcpy((char*)p + PKT_INSTANCE, &hulk_gfx_skin_tag, 8);
-    if (!hulk_gfx_drop_draws) gi_submit_draw(p);
+    if (ff_ring_resim()) {
+        extern uint64_t hulk_gfx_resim_draws;
+        hulk_gfx_resim_draws++;
+    } else if (!hulk_gfx_drop_draws) gi_submit_draw(p);
 }
 void hulk_gfx_sink_combiner_stats(int32_t* a, int32_t* b, int32_t* c) { gi_combiner_stats(a, b, c); }
 uint32_t hulk_gfx_sink_fx_resources(void) { return gi_fx_resources(); }
-void hulk_gfx_sink_fx_draw(const void* p) { gi_fx_draw(p); }
+void hulk_gfx_sink_fx_draw(const void* p) { if (!ff_ring_resim()) gi_fx_draw(p); }
 /* (HULK_GFX_ROLL_LOG: whether the game reads occlusion results, whose arrival follows the GPU's timing) */
 uint32_t hulk_gfx_sink_query_result(uint32_t q, int32_t* pixels) {
     uint32_t r = gi_query_result(q, pixels);
@@ -473,7 +484,12 @@ uint32_t hulk_wasm_fe_arrows(void);
 /* the lens effects' cutscene and camera-shake word (lens.c, wlens1): the runner's lens pass (picture only) */
 uint32_t hulk_wasm_lens_state(void);
 int hulk_wasm_lens_subject(float out[3]);
+uint64_t hulk_gfx_resim_presents, hulk_gfx_resim_paces, hulk_gfx_resim_draws;   /* (netplay.c's statistics) */
 void hulk_gfx_sink_present(const void* p) {
+    if (ff_ring_resim()) {
+        hulk_gfx_resim_presents++;
+        return;
+    }
     static uint32_t arrows, lens;
     uint32_t a = hulk_wasm_fe_arrows();
     if (a != arrows) gi_quality(0x100u, (int32_t)(arrows = a));     /* (app.cpp: not an rm::Quality row) */
@@ -489,8 +505,8 @@ void hulk_gfx_sink_present(const void* p) {
     }
     gi_present(p);
 }
-void hulk_gfx_sink_frame(void) { gi_frame(); }
-void hulk_gfx_sink_request_screenshot(const char* path) { gi_request_screenshot(path); }
+void hulk_gfx_sink_frame(void) { if (!ff_ring_resim()) gi_frame(); }
+void hulk_gfx_sink_request_screenshot(const char* path) { if (!ff_ring_resim()) gi_request_screenshot(path); }
 /* the render-resolution setting (port_settings.c): the runner draws the frame at that size (output only: the front
  * end and the game keep the 640x480 frame; app.cpp "Render resolution") */
 void hulk_wasm_render_res_apply(int value) { gi_render_res(value); }
@@ -723,5 +739,10 @@ void hulk_wasm_frame_pace(void) {
     static int sent = -2;
     int r = rate_now();
     if (r != sent) gi_display_rate((uint32_t)r), sent = r;
+    if (ff_ring_resim()) {                  /* (wroll3: a frame played again is not paced) */
+        extern uint64_t hulk_gfx_resim_paces;
+        hulk_gfx_resim_paces++;
+        return;
+    }
     gi_pace(*(volatile uint8_t*)PTR(0x005554a0u) ? 1u : 2u);
 }

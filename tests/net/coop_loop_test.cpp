@@ -37,6 +37,18 @@ static uint64_t mixh(uint64_t h, const uint8_t* p, size_t n) {
     return h;
 }
 
+// the toy's state (its "game state": a rollback restores it whole)
+struct Toy {
+    uint64_t h;
+    u32 frame, active, mask;
+    uint8_t pads[3][18];        // the pads in effect (a session's set), as the module's G
+};
+static void apply_set(Toy& st, const uint8_t* set) {
+    st.active = 1;
+    memcpy(&st.mask, set, 4);
+    for (int k = 0; k < 3; k++) memcpy(st.pads[k], set + 16 + 20 * k, 18);
+}
+
 int main(int argc, char** argv) {
     if (argc < 3) {
         fprintf(stderr, "usage: coop_loop PEER FRAMES [MS_PER_FRAME]\n");
@@ -45,42 +57,81 @@ int main(int argc, char** argv) {
     int peer = atoi(argv[1]);
     unsigned frames = (unsigned)atoi(argv[2]);
     int ms = argc > 3 ? atoi(argv[3]) : 2;
-    struct {
-        uint64_t h;
-        u32 frame, active, mask;
-        uint8_t pads[3][18];        // the pads in effect (a session's set), as the module's G
-    } st = {0xcbf29ce484222325ull, 0, 0, 0, {}};
+    Toy st = {0xcbf29ce484222325ull, 0, 0, 0, {}};
     unsigned hashes = 0, set_frames = 0;
     uint8_t* local = g_mem + A_LOCAL;
+    // (wroll3) the toy's rollback, as gfx/netplay.c's: keyframes every 5 frames (here whole copies), the frames from
+    // the first one played wrong simulated again; a frame's hash is reported once the frame is settled
+    Toy kf[64];
+    u32 kf_u[64];
+    for (int i = 0; i < 64; i++) kf_u[i] = ~0u;
+    uint64_t dig[128];
+    u32 dig_u[128];
+    for (int i = 0; i < 128; i++) dig_u[i] = ~0u;
+    u32 resim_to = 0, published = 0, hash_last = 0, every = 0;
+    bool resim = false;
+    unsigned rollbacks = 0, resim_frames = 0;
+    auto save = [&]() { kf[(st.frame / 5) % 64] = st, kf_u[(st.frame / 5) % 64] = st.frame; };
+    auto seeded = [&]() {           // a new session's first frame (the set in effect is settled): a keyframe now
+        hash_last = st.frame + 1;
+        save();
+    };
+    bool kf_now = false;            // (st.frame's keyframe: the frame end's state with the next set in effect)
     while (st.frame < frames) {
         // a frame of the toy game: its pads mixed into its state (a session's set, or this peer's own pad)
         if (st.frame % 7 != 3) st.h = mixh(st.h, st.active ? &st.pads[0][0] : local, st.active ? 54 : 18);
         st.frame++;
+        if (resim) resim_frames++;
+        if (resim && st.frame >= resim_to) resim = false;
         // the frame end, as netplay.c's: this peer's pad (a script: peer and frame), the runner's command, the set
         memset(local, 0, 18);
         local[0] = (uint8_t)((st.frame / 40 + peer) & 0x3f);
         local[10] = (uint8_t)(st.frame * (peer + 1));
-        u32 cmd = w2c_hulk_net_frame(nullptr, A_LOCAL, st.frame);
-        if (cmd != 2) {
+        if (st.active) dig[st.frame % 128] = st.h, dig_u[st.frame % 128] = st.frame;
+        u32 cmd = 0;
+        if (!resim && st.frame > published) cmd = w2c_hulk_net_frame(nullptr, A_LOCAL, st.frame), published = st.frame;
+        // (menus: every fourth stretch of 400 frames the toy is not predicted)
+        u32 how = (st.frame / 400) % 4 != 3 ? 1u : 0u;
+        while (cmd != 2) {
             uint8_t* set = g_mem + A_SET;
-            if (w2c_hulk_net_update(nullptr, st.frame + 1, A_SET)) {
-                u32 every;
+            u32* info = (u32*)(g_mem + A_SET + 0x100);
+            u32 r = w2c_hulk_net_step(nullptr, st.frame, how | (resim ? 2u : 0u), A_SET, A_SET + 0x100);
+            if (r == 1) {
                 memcpy(&every, set + 8, 4);
-                if (every && st.frame % every == 0 && st.active) {
-                    w2c_hulk_net_hash(nullptr, st.frame, st.h);
-                    hashes++;
-                }
-                st.active = 1;
-                memcpy(&st.mask, set, 4);
-                for (int k = 0; k < 3; k++) memcpy(st.pads[k], set + 16 + 20 * k, 18);
+                u32 upto = info[0] < st.frame ? info[0] : st.frame;     // (a frame's digest is taken at its end)
+                if (!resim)
+                    for (u32 x = hash_last + 1; x <= upto; x++)
+                        if (every && x % every == 0 && dig_u[x % 128] == x) w2c_hulk_net_hash(nullptr, x, dig[x % 128]),
+                                                                            hashes++;
+                if (!resim && upto > hash_last) hash_last = upto;
+                apply_set(st, set);
                 set_frames++;
+            } else if (r == 3) {            // back to the newest keyframe at or before the frame before the wrong one
+                u32 g = info[1], to = st.frame;
+                int best = -1;
+                for (int i = 0; i < 64; i++)
+                    if (kf_u[i] != ~0u && kf_u[i] <= g - 1 && (best < 0 || kf_u[i] > kf_u[best])) best = i;
+                if (best < 0) {
+                    fprintf(stderr, "coop_loop %d: no keyframe at or before %u\n", peer, g - 1);
+                    return 3;
+                }
+                st = kf[best];
+                for (int i = 0; i < 64; i++)
+                    if (kf_u[i] != ~0u && kf_u[i] > st.frame) kf_u[i] = ~0u;
+                rollbacks++;
+                resim = st.frame < to;
+                resim_to = to;
+                continue;                    // (the restored frame's end: its next set as known now)
             } else if (st.active) {
                 st.active = 0;
             }
+            break;
         }
+        if (st.active && st.frame % 5 == 0) kf_now = true;
         if (cmd == 1) {
             u32 slot = w2c_hulk_net_host_snap(nullptr, A_PATH, 1024);
-            if (!st.active && slot) {
+            bool first = !st.active && slot;
+            if (first) {
                 st.active = 1;
                 st.mask = 1u | 1u << slot;
                 memcpy(st.pads[0], local, 18);
@@ -102,6 +153,7 @@ int main(int argc, char** argv) {
             strcpy((char*)g_mem + A_SETTINGS, "toy=1");
             memcpy(g_mem + A_PAD, local, 18);
             w2c_hulk_net_host_ready(nullptr, 1, st.frame + 1, A_SETTINGS, A_PAD);
+            if (first) seeded();
             fprintf(stderr, "coop_loop %d: snapshot for slot %u at frame %u\n", peer, slot, st.frame);
         } else if (cmd == 2) {
             int ok = (int)w2c_hulk_net_guest_snap(nullptr, A_PATH, 1024, A_SAVE, 1024, A_SETTINGS, 4096) > 0;
@@ -111,11 +163,23 @@ int main(int argc, char** argv) {
             fprintf(stderr, "coop_loop %d: restored frame %u (save dir %s, settings %s)\n", peer, st.frame,
                     (const char*)g_mem + A_SAVE, (const char*)g_mem + A_SETTINGS);
             w2c_hulk_net_guest_ready(nullptr, (u32)ok, st.frame + 1);
+            if (ok) {                       // (the restored set: the runner's record of the session's first frame)
+                uint8_t* set = g_mem + A_SET;
+                memset(set, 0, 76);
+                memcpy(set, &st.mask, 4);
+                for (int k = 0; k < 3; k++) memcpy(set + 16 + 20 * k, st.pads[k], 18);
+                w2c_hulk_net_seed(nullptr, st.frame + 1, A_SET);
+                for (int i = 0; i < 64; i++) kf_u[i] = ~0u;
+                published = st.frame;
+                seeded();
+            }
         }
-        if (ms) usleep((useconds_t)ms * 1000);
+        if (kf_now) save(), kf_now = false;
+        if (ms && !resim) usleep((useconds_t)ms * 1000);
     }
     printf("coop_loop %d: frame %u mask %u state %016llx (%u frames in a session, %u hashes sent)\n", peer, st.frame,
            st.mask, (unsigned long long)st.h, set_frames, hashes);
+    fprintf(stderr, "coop_loop %d: %u rollbacks, %u frames simulated again\n", peer, rollbacks, resim_frames);
     fflush(stdout);
     hulk_coop_quit();
     return 0;

@@ -4218,3 +4218,24 @@ queue shots, the player's settings, TAA, 1280x960):
   14-15 fps over 38,400-50,400 under Khronos validation is most likely the per-draw validation cost of the far field's
   ~370 extra draws (and the other runner passes' ~350), not a far field bug; the merge of far groups into ~100 draws
   (docs/far-field.md plan 1) is what would cut it.
+## 2026-11-28 wroll3: online co-op predicts and rolls back (D253 phase 2, protocol 4)
+
+- **Rollback in gameplay, the lockstep's wait elsewhere** (docs/multiplayer.md §22). A peer plays frame F+1 at the end
+  of F with each missing remote pad predicted (that player's last known pad), local input delay 0 (1 as an option);
+  the runner keeps the set each frame was played with and, when a confirmed set differs, the module restores wroll2's
+  keyframe at or before the first wrong frame and plays to the frontier again with `ff_ring_resim()` set (no pass,
+  draw, present, frame or pace reaches the runner, the mixer mirror is rebuilt at the frontier). Never more than 30
+  frames past the newest confirmed set; a GGPO frame-advantage throttle (`T_SYNC`) keeps the peers level. Menus,
+  loads, movies and the front end are not predicted (~11 ms a frame to play again; saves are written there).
+- **What a session reports waits until a frame is settled**: the desync digests and coop.c's event lines, else a
+  mispredicted first pass reports what the confirmed timeline never did. A first version sent digests by the settled
+  frame alone: outside gameplay a set is confirmed before its frame is played, so every hash frame was settled one
+  frame before its digest existed and none was sent (the Metal run's 0 hashes).
+- **HULK_COOP_MISPREDICT=N**, not a HULK_NET_TEST value: `--test-env` goes to every peer, and the refused test peers'
+  own HULK_NET_TEST (replay, baddisc, badpeer) was overridden: they joined as real guests and took the slots (112617).
+- **Unpaced null-renderer tests stall at the window**: at ~1,250 frames/s a 40 ms one-way delay is ~50 frames, more
+  than the 30-frame window, so those runs mostly wait and roll back deep (17-34 frames); they prove correctness, not
+  feel. The null renderer is unpaced even with HULK_FPS_CAP=1 (it never reaches the pace). The paced Metal run is the
+  realistic one: depth 1-2 at loopback with every 7th prediction spoilt, 2.3-2.6 ms a frame played again, the longest
+  tick 23 ms, and exactly one present and one pace withheld per frame played again (3,513 and 3,404).
+- Checks: see the commit message.

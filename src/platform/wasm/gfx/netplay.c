@@ -1,9 +1,11 @@
 /* Online co-op, the module's side (wnet1, D246; docs/multiplayer.md section 18; HULK_WASM_GFX=1 builds only). The
  * network is the runner's (run/app/netplay.cpp); this file is where the game meets it.
  *
- * Lockstep keyed by presented frames: every peer runs the whole game, and at each frame end the pads in effect for the
- * next frame are the session's set for it, the same on every peer (the runner waits for it: the host's pad and each
- * guest's, sent a few frames ahead; see ff_coop_frame_end): every poll within a frame reads the same pads. Slot k's pad (the host 0, the guests 1 and 2)
+ * Sets keyed by presented frames: every peer runs the whole game, and at each frame end the pads in effect for the
+ * next frame are the session's set for it, the same on every peer once confirmed (the host's pad and each guest's);
+ * every poll within a frame reads the same pads. Since wroll3 (docs/multiplayer.md §22) a frame is played at once with
+ * the remote pads predicted and played again after a rollback when a confirmed set differs (below); menus, loads and
+ * the front end still wait for the set, their pads sent a few frames ahead. Slot k's pad (the host 0, the guests 1 and 2)
  * goes into SIM->pads[k], where the co-op Hulks read it (coop.c, wcoop1: pad port k drives Hulk k; wnet2: Hulk k
  * exists while slot k is in the session's mask, hulk_net_mask, so hosting needs no developer setting); a peer's own controller is its pad 0 locally (the runner's, or HULK_INPUT's) and its slot's pad in the session.
  * Each guest's picture follows its own Hulk (hulk_wasm_coop_set_local_view: host state, never sent).
@@ -16,6 +18,7 @@
  * What lives where: the session's shared state (the pads in effect, the mask of peers, the flags) is game state, the
  * same on every peer, in the hulk_game_state section (snapshots carry it, the module hash covers it); this peer's own
  * (its role, a pending command, host paths) is host state in plain statics, never on the game's stacks. */
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,7 +41,9 @@ typedef struct {
     uint8_t pads[3][20];        /* XINPUT_GAMEPAD (18 bytes) per slot */
 } coop_set;
 GI(net_frame) int32_t gi_net_frame(const uint8_t* local18, uint32_t update);
-GI(net_update) int32_t gi_net_update(uint32_t update, coop_set* out);
+GI(net_step) int32_t gi_net_step(uint32_t frame, uint32_t how, coop_set* out, uint32_t* info);
+GI(net_seed) void gi_net_seed(uint32_t frame, const coop_set* set);
+GI(plat_pace) void gi_pace_np(uint32_t fields);     /* (gfx.c's import: a deep rollback's tick) */
 GI(net_host_snap) int32_t gi_net_host_snap(char* path, uint32_t cap);
 GI(net_host_ready) void gi_net_host_ready(int32_t ok, uint32_t next_update, const char* settings,
                                           const uint8_t* pad18);
@@ -61,6 +66,14 @@ uint32_t ff_sched_dead_ranges(uint32_t* out, int cap);
 void hulk_wasm_coop_set_local_view(int k);         /* coop.c (wcoop1) */
 uint32_t hulk_wasm_net_status(char* buf, uint32_t cap);
 void hulk_wasm_net_label(const char* text);        /* fe_options.c */
+/* ring.c (wroll2): keyframes and rollbacks */
+void ff_ring_config(int slots);
+int ff_ring_save(void);
+long ff_ring_restore(uint32_t frame);
+void ff_ring_forget_after(uint32_t frame);
+int ff_ring_resim(void);
+void ff_ring_set_resim(int on);
+double ff_now_ms(void);
 
 /* ------------------------------------------------------------------------------------------- the session's state */
 static struct {
@@ -130,18 +143,128 @@ static int whole_state(void) {
 }
 
 /* ------------------------------------------------------------------------------------------- the hooks */
+/* ------------------------------------------------------------------------------------------- rollback (wroll3)
+ * docs/multiplayer.md §22. In a session every frame is played at once: the runner hands the set for frame F+1 at the
+ * end of frame F with each remote pad it lacks predicted (that player's last known pad again; never in menus, loads
+ * and the front end, where the runner waits as the lockstep did), and remembers what it played. Keyframes (ring.c)
+ * every 5 frames at the frame-end switch. When a confirmed set differs from the one a frame was played with, the
+ * runner says so at a frame end (net_step 3, the first frame played wrong, G): at the switch this restores the newest
+ * keyframe at or before G-1, forgets the later ones, and plays the frames again to the frontier with ring.c's
+ * resimulation flag set, which keeps them from presenting, pacing, mixing (audio.c) and logging twice; the mixer is
+ * made again from the model after the last one. A long resimulation is spread over ticks (HULK_COOP_RESIM_MS of it a
+ * tick: the picture stays on the last frame shown meanwhile). What the session reports of a frame (the desync check's
+ * digest, coop.c's event lines) waits until the frame is settled (played with its confirmed set): earlier it could
+ * still be played again. */
+#define RING_EVERY 5
+#define RING_SLOTS 10           /* (the 30-frame window plus up to 4 frames to the keyframe before it, and spares) */
+static int g_ring_on;           /* this peer's ring is configured (a session with rollback) */
+static int g_kf;                /* the frame end asked the switch for a keyframe */
+static uint32_t g_rb;           /* the frame end asked the switch for a rollback: the first frame played wrong */
+static uint32_t g_target;       /* the frontier a resimulation plays to */
+static uint32_t g_published;    /* the newest frame whose end published this peer's pad */
+static uint32_t g_hash_last;    /* the newest settled frame whose digest went (or had no turn) */
+static uint32_t g_every;
+static struct { uint32_t f; uint64_t d; } g_dig[128];       /* each frame's digest, by frame (the last pass's) */
+static double g_tick_t0, g_resim_t0, g_resim_tick_max;
+static uint32_t g_resim_frames, g_resim_ticks, g_from;
+static uint64_t g_rb_n, g_rb_frames, g_rb_ticks;
+static double g_rb_ms, g_rb_max_ms, g_rb_tick_max;
+static uint32_t g_rb_max_frames;
+
+/* coop.c's event lines (and anyone's "hulk: coop: frame" lines): printed once their frame is settled; a rollback
+ * drops the ones its frames had made, and frames played again do not print what was printed */
+static struct { uint32_t f; char* s; } *g_lines;
+static uint32_t g_nlines, g_caplines, g_printed = 0;
+static int g_lines_on;
+static void lines_flush(uint32_t upto) {
+    uint32_t k = 0;
+    for (uint32_t i = 0; i < g_nlines; i++) {
+        if (g_lines[i].f <= upto) {
+            fputs(g_lines[i].s, stderr);
+            free(g_lines[i].s);
+            if (g_lines[i].f > g_printed) g_printed = g_lines[i].f;
+        } else g_lines[k++] = g_lines[i];
+    }
+    g_nlines = k;
+}
+static void lines_drop_from(uint32_t f) {
+    uint32_t k = 0;
+    for (uint32_t i = 0; i < g_nlines; i++) {
+        if (g_lines[i].f >= f) free(g_lines[i].s);
+        else g_lines[k++] = g_lines[i];
+    }
+    g_nlines = k;
+}
+static void rb_stats(void);
+static void lines_atexit(void) {
+    lines_flush(~0u);
+    rb_stats();
+}
+void hulk_coop_logf(const char* fmt, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    if (!g_lines_on) {
+        fputs(buf, stderr);
+        return;
+    }
+    uint32_t f = SIM->frame;
+    if (f <= g_printed && g_printed) return;           /* (a frame played again: printed already) */
+    if (g_nlines == g_caplines) {
+        if (g_caplines >= 8192) lines_flush(g_lines[0].f);
+        else {
+            g_caplines = g_caplines ? 2 * g_caplines : 256;
+            g_lines = realloc(g_lines, g_caplines * sizeof *g_lines);
+        }
+    }
+    g_lines[g_nlines].f = f;
+    g_lines[g_nlines].s = strdup(buf);
+    g_nlines++;
+}
+
+static void ring_start(void) {
+    if (g_ring_on) return;
+    ff_ring_config(RING_SLOTS);
+    g_ring_on = 1;
+    static int ex;
+    if (!ex) ex = 1, atexit(lines_atexit);
+    g_lines_on = 1;
+    g_printed = 0;
+}
+static void ring_stop(void) {
+    if (!g_ring_on) return;
+    if (ff_ring_resim()) ff_ring_set_resim(0);
+    ff_ring_config(0);
+    g_ring_on = 0;
+    lines_flush(~0u);
+    g_lines_on = 0;
+}
+extern uint64_t hulk_gfx_resim_presents, hulk_gfx_resim_paces, hulk_gfx_resim_draws;     /* gfx.c */
+static void rb_stats(void) {
+    if (!g_rb_n) return;
+    fprintf(stderr, "hulk: co-op: rollbacks: %llu, %llu frames played again (%.2f ms a frame), deepest %u frames, "
+            "slowest %.1f ms in all; %llu ticks, the longest tick %.1f ms; withheld while playing again: %llu presents, "
+            "%llu paces, %llu draws\n", (unsigned long long)g_rb_n,
+            (unsigned long long)g_rb_frames, g_rb_frames ? g_rb_ms / (double)g_rb_frames : 0.0, g_rb_max_frames,
+            g_rb_max_ms, (unsigned long long)g_rb_ticks, g_rb_tick_max, (unsigned long long)hulk_gfx_resim_presents,
+            (unsigned long long)hulk_gfx_resim_paces, (unsigned long long)hulk_gfx_resim_draws);
+}
+
 /* Each frame end (sched.c pt_frame_end, on the host's stack; SIM->frame is the frame just ended, F). The frame end
  * has written this peer's own pad into SIM->pads[0] (the runner's, or HULK_INPUT's): that is the sample the runner
- * publishes for frame F+1+D. In a session the pads in effect for frame F+1 are the session's set for F+1 (the
- * runner waits for it), in every slot. Frames, not GameClock updates: the pause menu and the front end read the pad
- * with no update running (a session keyed by updates froze in the pause menu, its pads no longer moving). Presents
- * are the same count on every peer with the same renderer (the pddi front end, or every peer null): the runners
- * check it at the hello. */
+ * publishes. In a session the pads in effect for frame F+1 are the session's set for it (played, or predicted: above),
+ * in every slot. Frames, not GameClock updates: the pause menu and the front end read the pad with no update running
+ * (a session keyed by updates froze in the pause menu, its pads no longer moving). Presents are the same count on
+ * every peer with the same renderer (the pddi front end, or every peer null): the runners check it at the hello. */
 static void session_end(uint32_t f) {
     fprintf(stderr, "hulk: co-op: the session ends at frame %u\n", f);
+    rb_stats();
     memset(&G, 0, sizeof G);
     memset(SIM->pads[1], 0, 18), memset(SIM->pads[2], 0, 18);
     hulk_wasm_coop_set_local_view(0);
+    ring_stop();
 }
 /* (wskin1, D248) each player's Co-op Skin rides in bits 8..11 of his pad's wButtons (XINPUT_GAMEPAD has no buttons
  * there): set on the pad this peer publishes, read from every slot of the set (skins.c), cleared from what the game
@@ -158,6 +281,70 @@ static void pads_to_game(void) {
         memcpy(SIM->pads[k], &b, 2);
     }
 }
+/* the set in effect from the next frame on (game state: G, the sim block's pads) */
+static void apply_set(const coop_set* s) {
+    G.active = 1;
+    G.mask = s->mask | 1u;
+    G.flags = s->flags;
+    memcpy(G.pads, s->pads, sizeof G.pads);
+    for (int k = 0; k < 3; k++)
+        if (!(G.mask >> k & 1)) memset(G.pads[k], 0, sizeof G.pads[k]);
+    for (int k = 1; k < 3; k++) {
+        uint16_t b;
+        memcpy(&b, G.pads[k], 2);
+        hulk_wasm_skin_session_request(k, (G.mask >> k & 1) ? (int)((b & SKIN_BITS) >> 8) : 0);
+    }
+    pads_to_game();
+    SIM->pads_in |= G.mask & 7u;            /* (wnet2: a guest's pad port; coop.c gives him a Hulk) */
+}
+/* (wroll3) sticks and triggers as recordings quantise them (hybrid/hooks.cpp's quant: 1024 steps of the stick past a
+ * dead zone of 3072, triggers by 32, each changing only past a step): a live stick otherwise changes nearly every frame,
+ * and every change is a misprediction for the remotes. The pad this peer publishes is what everyone plays, its own
+ * instance included. Host state (the steps' memory follows only this peer's samples). */
+static int16_t g_q_thumb[4];
+static uint8_t g_q_press[8];
+static void quantise(uint8_t* pad) {
+    for (int i = 0; i < 8; i++) {
+        int v = pad[2 + i], cur = g_q_press[i], d = v - cur;
+        if (d < 0) d = -d;
+        if (v < 16) g_q_press[i] = 0;
+        else if (v > 255 - 16) g_q_press[i] = 255;
+        else if (d >= 32) g_q_press[i] = (uint8_t)((v + 16) / 32 * 32);
+        pad[2 + i] = g_q_press[i];
+    }
+    for (int i = 0; i < 4; i++) {
+        int16_t v;
+        memcpy(&v, pad + 10 + 2 * i, 2);
+        int raw = v > -3072 && v < 3072 ? 0 : v, cur = g_q_thumb[i], d = raw - cur;
+        if (d < 0) d = -d;
+        if (d >= 1024 || raw == 0) {
+            int q = raw >= 0 ? (raw + 512) / 1024 * 1024 : -((-raw + 512) / 1024 * 1024);
+            g_q_thumb[i] = (int16_t)(q > 32767 ? 32767 : q < -32768 ? -32768 : q);
+        }
+        memcpy(pad + 10 + 2 * i, &g_q_thumb[i], 2);
+    }
+}
+/* the frame may be predicted: gameplay (the game flow's GS_GAME, 4). The front end, the pause menu, loads, movies and
+ * the mission's ends stall instead (a frame there costs ~11 ms to play again, and saves are written there) */
+static int gameplay(void) {
+    uint32_t game = *(uint32_t*)PTR(0x004dd6ecu), st = game ? *(uint32_t*)PTR(game + 4) : 0;
+    return st && *(uint32_t*)PTR(st) == 4;
+}
+static void digest_note(uint32_t f) {
+    if (!G.active) return;
+    uint64_t d = G.digest ^ G.digest_frame;
+    if (whole_state()) d = g_every && f % g_every == 0 ? coop_hash() : 0;
+    g_dig[f % 128].f = f, g_dig[f % 128].d = d;
+}
+/* at the end of frame F, the settled frames' digests (every hash_every frames) and event lines: a frame's digest is
+ * taken at its own end, so only up to F (frame F+1 can be settled already: a set confirmed before it is played) */
+static void settled_to(uint32_t s, uint32_t f) {
+    if (s > f) s = f;
+    for (uint32_t x = g_hash_last + 1; x <= s && g_hash_last; x++)
+        if (g_every && x % g_every == 0 && g_dig[x % 128].f == x) gi_net_hash(x, g_dig[x % 128].d);
+    if (s > g_hash_last) g_hash_last = s;
+    if (g_lines_on && s) lines_flush(s - 1);       /* (a line made after frame x's end used frame x+1's set) */
+}
 int ff_coop_frame_end(void) {
     if (ff_replay_active()) {                   /* (recordings and playthroughs: never a session) */
         if (snapstat_at(SIM->frame)) return g_cmd = 3, 1;
@@ -165,7 +352,39 @@ int ff_coop_frame_end(void) {
     }
     static uint8_t local[18];
     static coop_set s;
+    static uint32_t info[2];
     uint32_t f = SIM->frame;
+    int resim = ff_ring_resim();
+    if (resim) {
+        g_resim_frames++;
+        double now = ff_now_ms();
+        if (f >= g_target) {                    /* the frontier again: the mixer follows the model from here */
+            ff_ring_set_resim(0);
+            resim = 0;
+            if (ff_audio_restored) ff_audio_restored();
+            double ms = now - g_resim_t0, tick = now - g_tick_t0;
+            if (tick > g_resim_tick_max) g_resim_tick_max = tick;
+            g_rb_n++, g_rb_frames += g_resim_frames, g_rb_ms += ms, g_rb_ticks += g_resim_ticks + 1;
+            if (ms > g_rb_max_ms) g_rb_max_ms = ms;
+            if (g_resim_frames > g_rb_max_frames) g_rb_max_frames = g_resim_frames;
+            if (g_resim_tick_max > g_rb_tick_max) g_rb_tick_max = g_resim_tick_max;
+            if (getenv("HULK_COOP_LOG") && atoi(getenv("HULK_COOP_LOG")) >= 2)
+                fprintf(stderr, "hulk: co-op: rollback at frame %u: from frame %u, %u frames again in %.1f ms (%u "
+                        "ticks, the longest %.1f ms)\n", g_target, g_from, g_resim_frames, ms, g_resim_ticks + 1,
+                        g_resim_tick_max);
+            if (g_rb_n % 200 == 0) rb_stats();
+        } else {
+            /* (a deep one over several ticks: the picture stays on the last frame shown) */
+            static double budget = -1;
+            if (budget < 0) budget = getenv("HULK_COOP_RESIM_MS") ? atof(getenv("HULK_COOP_RESIM_MS")) : 20.0;
+            if (now - g_tick_t0 > budget) {
+                if (now - g_tick_t0 > g_resim_tick_max) g_resim_tick_max = now - g_tick_t0;
+                gi_pace_np(2);
+                g_resim_ticks++;
+                g_tick_t0 = ff_now_ms();
+            }
+        }
+    }
     memcpy(local, SIM->pads[0], 18);
     {
         uint16_t b;
@@ -173,35 +392,61 @@ int ff_coop_frame_end(void) {
         b = (uint16_t)((b & ~SKIN_BITS) | ((uint32_t)hulk_wasm_skin_local_request() << 8 & SKIN_BITS));
         memcpy(local, &b, 2);
     }
-    if (G.active) pads_to_game();               /* (frame F's pads again: the state hash covers the sim block) */
-    g_cmd = gi_net_frame(local, f);
+    if (G.active) {
+        pads_to_game();                         /* (frame F's pads again: the state hash covers the sim block) */
+        quantise(local);
+        digest_note(f);
+    }
+    g_cmd = 0;
+    if (!resim && (f > g_published || !G.active)) {
+        g_cmd = gi_net_frame(local, f);
+        g_published = f;
+    }
     if (g_cmd != 2) {
-        if (gi_net_update(f + 1, &s)) {
-            /* (the digest of the simulation, not coop_hash's whole state: peers whose pictures follow different
-             * Hulks differ in render bookkeeping, wcoop1; HULK_COOP_HASH=state compares the whole state) */
-            if (s.hash_every && f % s.hash_every == 0 && G.active)
-                gi_net_hash(f, whole_state() ? coop_hash() : G.digest ^ G.digest_frame);
-            G.active = 1;
-            G.mask = s.mask | 1u;
-            G.flags = s.flags;
-            memcpy(G.pads, s.pads, sizeof G.pads);
-            for (int k = 0; k < 3; k++)
-                if (!(G.mask >> k & 1)) memset(G.pads[k], 0, sizeof G.pads[k]);
+        int r = gi_net_step(f, (gameplay() ? 1u : 0u) | (resim ? 2u : 0u), &s, info);
+        if (r == 1) {
+            if (s.hash_every) g_every = s.hash_every;
+            apply_set(&s);
+            if (!resim) settled_to(info[0], f);
+        } else if (r == 3 && G.active && g_ring_on) {
+            g_rb = info[1];                     /* (the switch rolls back; this frame's set comes after it) */
+            g_target = f;
+            settled_to(info[0], f);
         } else if (G.active) {
             session_end(f);                     /* (this peer plays on alone) */
         }
     }
-    if (G.active) {
-        for (int k = 1; k < 3; k++) {
-            uint16_t b;
-            memcpy(&b, G.pads[k], 2);
-            hulk_wasm_skin_session_request(k, (G.mask >> k & 1) ? (int)((b & SKIN_BITS) >> 8) : 0);
-        }
-        pads_to_game();
-        SIM->pads_in |= G.mask & 7u;            /* (wnet2: a guest's pad port; coop.c gives him a Hulk) */
-    }
+    if (G.active && g_ring_on && !g_rb && f % RING_EVERY == 0) g_kf = 1;
     if (!g_cmd && snapstat_at(f)) g_cmd = 3;
-    return g_cmd == 1 || g_cmd == 2 || g_cmd == 3;
+    return g_cmd == 1 || g_cmd == 2 || g_cmd == 3 || g_kf || g_rb;
+}
+
+/* the rollback, at the frame-end switch (every fiber suspended): the newest keyframe at or before G-1 back in place,
+ * the later ones forgotten, the restored frame's next set as known now, and the frames played again */
+static void rollback(void) {
+    uint32_t g = g_rb;
+    g_rb = 0;
+    ff_ring_set_resim(1);                       /* (before the restore: its mixer rebuild waits for the frontier) */
+    long k = ff_ring_restore(g - 1);
+    if (k < 0) {
+        ff_ring_set_resim(0);
+        fprintf(stderr, "hulk: co-op: no keyframe at or before frame %u: this game leaves the session\n", g - 1);
+        session_end(SIM->frame);
+        return;
+    }
+    ff_ring_forget_after((uint32_t)k);
+    lines_drop_from((uint32_t)k);
+    g_from = (uint32_t)k;
+    g_resim_frames = g_resim_ticks = 0;
+    g_resim_tick_max = 0;
+    g_resim_t0 = g_tick_t0 = ff_now_ms();
+    static coop_set s;
+    static uint32_t info[2];
+    if (gi_net_step((uint32_t)k, 2, &s, info) == 1) apply_set(&s);
+    if ((uint32_t)k >= g_target) {              /* (nothing to play again: the keyframe is the frontier) */
+        ff_ring_set_resim(0);
+        if (ff_audio_restored) ff_audio_restored();
+    }
 }
 
 /* HULK_SNAPSTAT=DIR (wjoin3, measurements only): beside each join snapshot a map of what its bytes are (PATH.map:
@@ -290,11 +535,10 @@ void ff_coop_switch(void) {
         int ok = ff_snap_write(p);
         snapstat_write(p);
         fprintf(stderr, "hulk: snapstat: %s at frame %u: %s\n", p, f, ok ? "written" : "FAILED");
-        return;
-    }
-    if (cmd == 1) {                             /* host: a guest is joining */
+    } else if (cmd == 1) {                             /* host: a guest is joining */
         int slot = gi_net_host_snap(g_path, sizeof g_path);
-        if (!G.active && slot > 0) {            /* the first guest: the session starts with frame F+1, whose set
+        int first = !G.active && slot > 0;
+        if (first) {                            /* the first guest: the session starts with frame F+1, whose set
                                                    is the pads in effect now (the runner stores the same) */
             G.active = 1;
             G.mask = 1u | 1u << slot;
@@ -311,6 +555,12 @@ void ff_coop_switch(void) {
                 scrubbed, ok ? "written" : "FAILED");
         gi_net_host_ready(ok, f + 1, g_settings, SIM->pads[0]);
         if (!ok && G.mask == (1u | 1u << slot)) memset(&G, 0, sizeof G);
+        if (first && ok) {                      /* (wroll3: the session's first keyframe, its state settled) */
+            ring_start();
+            g_hash_last = f + 1;
+            g_published = f;
+            g_kf = 1;
+        }
     } else if (cmd == 2) {                      /* guest: the host's state has arrived */
         int slot = gi_net_guest_snap(g_path, sizeof g_path, g_save, sizeof g_save, g_settings, sizeof g_settings);
         int ok = slot > 0;
@@ -324,7 +574,23 @@ void ff_coop_switch(void) {
         }
         fprintf(stderr, "hulk: co-op: the host's state %s at frame %u\n", ok ? "restored" : "NOT restored", SIM->frame);
         gi_net_guest_ready(ok, SIM->frame + 1);
+        if (ok && G.active) {                   /* (wroll3: the set the snapshot holds is the frame after's, settled) */
+            coop_set s0;
+            memset(&s0, 0, sizeof s0);
+            s0.mask = G.mask;
+            memcpy(s0.pads, G.pads, sizeof s0.pads);
+            gi_net_seed(SIM->frame + 1, &s0);
+            ring_stop();
+            ring_start();
+            g_hash_last = SIM->frame + 1;
+            g_published = SIM->frame;
+            memset(g_dig, 0, sizeof g_dig);
+            g_kf = 1;
+        }
     }
+    if (g_rb) rollback();
+    else if (g_kf) ff_ring_save();
+    g_kf = 0;
 }
 
 /* GameClock::Update's entry (replay.cpp), on the game's stack: the session's digest of the simulation (the replay

@@ -1124,7 +1124,8 @@ run never start it (the module's hooks return at once under a recording, and not
 - **The module's side** (`src/platform/wasm/gfx/netplay.c`): hooks at GameClock::Update (replay.cpp), at every frame
   end and at the scheduler's switch (sched.c), weak, so the headless module is unchanged.
 
-**Lockstep (delay-based; rollback stays the plan, section 2).** Keyed by presented frames (`SIM->frame`): at the end of
+**Lockstep (delay-based; since wroll3 the fallback: section 22 predicts and rolls back in gameplay, and keeps this
+wait only in menus, loads and the front end).** Keyed by presented frames (`SIM->frame`): at the end of
 frame F each peer publishes its own pad (the frame end's sample: the runner's controller, or HULK_INPUT) for frame
 F+1+D; the host gathers its own and each guest's pad for F+1 into the set for F+1 and sends it to every guest; every
 peer then plays frame F+1 with the set: slot k's pad goes in `SIM->pads[k]` (section 17: Hulk k), the host's in 0.
@@ -1686,6 +1687,8 @@ guests costs ~1-2 ms a frame on average on the Deck, plus 0.36 ms of keyframes.
 
 ### 21.6 Phase 2 (the plan)
 
+(Built by wroll3: section 22.)
+
 Replace the delay-based lockstep of section 18 with prediction and rollback over this ring, after wcoop3b's
 state-transfer fix lands (netplay.c's transfer code is theirs until then):
 
@@ -1708,3 +1711,68 @@ state-transfer fix lands (netplay.c's transfer code is theirs until then):
    misprediction knob (`HULK_NET_TEST=mispredict`) so every N frames the remote pad differs from the prediction.
    Open risks: `ff_gfx_restored` re-makes GPU objects after every restore (with Metal each restore re-uploads what
    changed; measure it before shipping), and the 1.8 ms keyframe spike on the slowest handheld.
+
+## 22. Prediction and rollback in online co-op (wroll3, D253, 2026-11-28)
+
+Section 21.6's phase 2, built on wroll2's ring (`host/ring.c`) and protocol 3's join (wcoop3b). Code: the runner's
+side in `run/app/netplay.cpp` (`step()`: the sets, predictions, rollback decisions, throttle), the module's in
+`gfx/netplay.c` (keyframes, restores, resimulation, what is reported only once settled), the suppression of a
+resimulated frame's side effects in `gfx/gfx.c` and `gfx/audio.c`. `HULK_COOP_ROLLBACK=0` gives section 18's
+delay-based lockstep back.
+
+**Sets and predictions.** Sets are keyed by presented frames as before. At the end of frame F each peer publishes
+its own pad for frame F+1+D and asks the runner for the set of frame F+1 (`net_step`). In gameplay (the game flow's
+GS_GAME) D is the local input delay, **0 by default, 1 as an option** (`HULK_COOP_INPUT_DELAY`), and the runner
+answers at once: the confirmed set when it has it, else a prediction, each remote player's last known pad again (the
+host: a guest's newest received pad; a guest: the newest confirmed set's pads, its own published pad in its slot)
+with the newest known mask. Outside gameplay (front end, pause menu, loads, movies, a mission's end, where saves are
+written) nothing is predicted: D is the session's delay (round trip / 16.7 ms + 2, as in section 18) and the runner
+waits for the confirmed set, as the lockstep did (a frame there costs ~11 ms to play again: 21.4). The pad a peer
+publishes in a session has its sticks and triggers quantised as recordings are (hybrid's `quant`: 1,024 steps past a
+dead zone of 3,072, triggers by 32), so a live stick does not mispredict every frame; every peer plays that pad, its
+own instance included.
+
+**The record.** The runner keeps the set each frame was played with (64 frames, `SetRec played[]`) and the newest
+frame played (`f_now`); a frame is *settled* when it was played with its confirmed set. At each frame end at the
+frontier it compares every unsettled frame's played set with the best set it knows now (confirmed, or the prediction
+it would make now); the first that differs, G, is a rollback (`net_step` 3). The host confirms set U when every pad
+in it has arrived (never past the frame being decided) and sends confirmed sets only, as before; a guest gone silent
+leaves from his first missing pad, so the frames played with his predicted pads roll back without him.
+
+**Rollback.** At the frame-end switch the module restores the newest keyframe at or before G-1
+(`ff_ring_restore`; keyframes every 5 frames, 10 slots), forgets the later ones, takes the restored frame's next set
+as known now and plays the frames to the frontier again with `ff_ring_resim()` set. While it is set: no pass, draw,
+effect, frame copy, present, frame or pace reaches the runner (resources, pipelines and queries still do: they are
+the front end's state), the mixer mirror takes no calls (`audio.c`; `ff_audio_restored` makes it again from the model
+at the frontier), and frame.c prints no report lines. A resimulation longer than `HULK_COOP_RESIM_MS` (20) ms in one
+tick paces a tick without drawing (the picture stays on the last frame shown) and goes on. Keyframes are taken on the
+new timeline as it is played. Saves are not suppressed: a frame that saves is not predicted, and a resimulated frame
+that writes writes the corrected timeline's bytes.
+
+**Limits and throttle.** A peer never plays more than `HULK_COOP_WINDOW` (30) frames past the newest confirmed set:
+beyond that it stalls. Each peer sends its newest frame and its own advantage every 15 ms (`T_SYNC`, protocol 4);
+the frame advantage over the slowest remote is GGPO's ((our lead over what it last said) - (its lead over us)) / 2,
+which the latency cancels out of; while its average is over a frame the peer waits (at most 34 ms a frame,
+`HULK_COOP_THROTTLE_MS`), so neither side runs ahead and pushes the other into deeper rollbacks.
+
+**Reported once settled.** The desync check's digests (`ff_probe_digest`, every 60 frames) are taken at each frame's
+end, kept by frame (the last pass's) and sent when the frame is settled; the host keeps a guest's digest that comes
+before its own. coop.c's event lines (`hulk_coop_logf`) wait in the same way: a rollback drops the lines its frames
+made, frames played again print nothing printed before. So the test harness's comparisons (digests, game events) see
+only the confirmed timeline.
+
+**Joins.** A later guest's snapshot holds only settled frames: while a guest wants to join nothing is predicted, and
+the host writes the snapshot at the first frame end with every played frame settled, the set after it confirmed. The
+guest seeds its record with the restored set (`net_seed`) and takes its first keyframe at the restored frame; the
+host takes one at the first guest's snapshot. The transfer itself is wcoop3b's, untouched.
+
+**Protocol 4**: `T_SYNC {frame, advantage}`; the hello refuses protocol 3 peers. The host still gathers and relays
+the sets for three players.
+
+**Knobs.** `HULK_COOP_ROLLBACK=0|1`, `HULK_COOP_INPUT_DELAY=0|1`, `HULK_COOP_WINDOW=N`, `HULK_COOP_THROTTLE_MS=N`,
+`HULK_COOP_RESIM_MS=N`, and the test `HULK_COOP_MISPREDICT=N`: every Nth predicted frame has the remote's left stick
+pushed far over, so the confirmed set always differs and the frames are played again (a HULK_NET_TEST value would
+reach the refused test peers too: a test's environment goes to every peer). `HULK_COOP_LOG=2` prints each rollback
+(`rollback at frame F: from frame K, N frames again in T ms (n ticks, the longest t ms)`); every peer prints
+`rollback stats` (depth histogram, predicted, stalls, throttle waits) every 10 s and at the end, and
+`rollbacks: ...` (frames played again, per-frame cost, deepest, slowest, ticks; presents, paces and draws withheld).

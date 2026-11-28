@@ -743,7 +743,9 @@ def submit_job(a, spec, ov, slots, limit, label):
         sys.exit("%s has no `wasm` capability (hosts.json; wasm hosts: %s)" % (a.host, ", ".join(wasm_hosts())))
     # a job with a Metal test needs a host's GPU (`gpu`: mac2 and studio, which are wasm hosts too); the daemon runs at
     # most gpu_max (1) such jobs per host at a time
-    needs = "gpu" if any(t["kind"] in METAL_KINDS for t in spec["tests"]) else "wasm"
+    # (wroll3) so does a co-op test whose peers draw with Metal (--test-env HULK_GFX_RENDERER=metal)
+    needs = "gpu" if any(t["kind"] in METAL_KINDS or (t["kind"] == "coop" and t.get("env", {}).get("HULK_GFX_RENDERER")
+                                                      == "metal") for t in spec["tests"]) else "wasm"
     if needs == "gpu":
         if spec["target"] == "aot":
             sys.exit("metal tests run the app: --target app")
