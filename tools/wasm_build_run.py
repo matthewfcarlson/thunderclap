@@ -570,16 +570,13 @@ COOP_NEG = {"badkey": ({"HULK_NET_KEY": "ab" * 32}, "refused this app"),
 
 
 def coop_handshake(base):
-    """(wnet2) the handshake's secrets for a co-op test: the app key the candidate has compiled in (wbrun/netplay.json)
-    or a fresh one the peers get as HULK_NET_KEY, and a disc spot table sampled from this host's disc
-    (tools/netplay_keys.py; it stays in the test's folder). (the lobby's --config file, the peers' extra env)"""
+    """(wnet2) the handshake's secrets for a co-op test: always a fresh app key the peers get as HULK_NET_KEY (it
+    overrides the compiled-in key, so the real one never lands in a test folder or a fetched job output), and a disc
+    spot table sampled from this host's disc (tools/netplay_keys.py; it stays in the test's folder). (the lobby's
+    --config file, the peers' extra env)"""
     import secrets
-    shipped = os.path.join(RUN, "wbrun/netplay.json")
-    key = (json.load(open(shipped)).get("app_key") if os.path.exists(shipped) else None)
-    extra = {}
-    if not key:
-        key = secrets.token_hex(32)
-        extra["HULK_NET_KEY"] = key
+    key = secrets.token_hex(32)
+    extra = {"HULK_NET_KEY": key}
     cfg = os.path.join(base, "netplay-test.json")
     fd = os.open(cfg, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
