@@ -1140,8 +1140,8 @@ refuses another build or another game. At its next frame end (every fiber suspen
 blocks (`ff_arena_scrub`: nothing reads a free block, the arena zeroes what it hands out; the snapshot compresses
 better and host and guest hold the same bytes), writes the playthrough snapshot (sched.c `ff_snap_write`), and the
 runner packs it with the host's save folder (T, U, Z; not port_settings.txt) and its settings, compresses it (zstd
-level 3 since wjoin3, section 18.2; zlib level 1 before) and streams it: paced by rate, 1.1 KB chunks, selective acknowledgements, the rate up 25% an epoch while the
-loss is within 3% of the path's own and down 25% past 10% above it (random loss on a relay is not congestion). The
+level 3 since wjoin3, section 18.2; zlib level 1 before) and streams it: paced by rate, 1.1 KB chunks, selective acknowledgements, a slow start
+(wnet3, section 23) and then the rate up 25% an epoch while the loss is within 3% of the path's own and down 25% past 10% above it (random loss on a relay is not congestion). The
 acknowledgement (protocol 3, wcoop3b) carries every chunk below the first missing one plus a 256-chunk window that ends at
 the newest chunk the guest got, so each chunk it holds is reported in many acknowledgements however far past a hole it
 is; the loss is the share of the epoch's settled chunks (acknowledged or timed out) that timed out, and the path's own
@@ -1767,7 +1767,7 @@ guest seeds its record with the restored set (`net_seed`) and takes its first ke
 host takes one at the first guest's snapshot. The transfer itself is wcoop3b's, untouched.
 
 **Protocol 4**: `T_SYNC {frame, advantage}`; the hello refuses protocol 3 peers. The host still gathers and relays
-the sets for three players.
+the sets for three players (since protocol 5 it also relays each pad of an incomplete set: section 23).
 
 **Knobs.** `HULK_COOP_ROLLBACK=0|1`, `HULK_COOP_INPUT_DELAY=0|1`, `HULK_COOP_WINDOW=N`, `HULK_COOP_THROTTLE_MS=N`,
 `HULK_COOP_RESIM_MS=N`, and the test `HULK_COOP_MISPREDICT=N`: every Nth predicted frame has the remote's left stick
@@ -1776,3 +1776,95 @@ reach the refused test peers too: a test's environment goes to every peer). `HUL
 (`rollback at frame F: from frame K, N frames again in T ms (n ticks, the longest t ms)`); every peer prints
 `rollback stats` (depth histogram, predicted, stalls, throttle waits) every 10 s and at the end, and
 `rollbacks: ...` (frames played again, per-frame cost, deepest, slowest, ticks; presents, paces and draws withheld).
+
+## 23. Faster joins and partial sets (wnet3, protocol 5, 2026-11-28)
+
+Two follow-ups wroll3 left open: a join's transfer took ~14 pacer epochs on any fast path however few bytes it sent
+(18.2), and with three players a guest learnt the other guest's pad only when the host's set for the frame was
+complete.
+
+**The join's slow start** (`run/app/netplay.cpp` `pump_transfer`). The first rate is 16 chunks a round trip
+(the round trip the pings measured before the join; at least 1 MB/s, wcoop3b's start, and at most 8 MB/s). Each epoch
+of a round trip (at least 50 ms; still until 48 chunks settled) the rate becomes twice what was actually sent in it,
+which doubles it each round trip on a free path and stays honest when the sender cannot keep its rate (a loaded
+machine: the pump thread oversleeps its 1 ms). The path is full when for two epochs in a row the delivery rate (the
+chunks acknowledged in the epoch) stays under 70% of the lower of this and the previous epoch's send rates (the
+acknowledgements trail by up to a round trip); that, or congestion by wcoop3b's rule (loss over the learnt floor +
+10%), ends slow start, the rate then the highest delivery rate seen. In slow start at most 3 round trips of the
+delivery rate seen (or of the first rate) are unacknowledged, so the doubling cannot put seconds of chunks in flight
+before the first loss is known. After it, wcoop3b's rule as before (+25% / -25% an epoch of at least 100 ms, the loss
+floor learnt the same way, the 256-chunk window), with the rate kept under twice the recent delivery rate (it decays
+a fifth an epoch; never under the first rate), and the pacer's burst allowance is 25 ms of the rate instead of 4 ms
+(on a loaded host a 4 ms cap held the send rate at half to two thirds of the rate).
+
+Two things the first version showed (both on a laptop at load 80-100 and on studio running ten co-op tests at once):
+
+- *An acknowledgement gap.* A chunk the guest gets that lies more than 256 chunks below the newest one it has (a
+  resend after a burst of losses spread wider than the window) was acknowledged only once every hole below it had
+  filled: the host sent it again and again, counted it lost, and the "loss" went to 98-100% with the rate at its floor
+  (0.05 MB/s). The guest now starts the window of the acknowledgement such a chunk triggers at that chunk (the format
+  is protocol 3's: cum, base, 256 bits; only where the guest puts the base changed).
+- *A death spiral.* Clamping the rate to 1.5x the delivery rate let a sender that could not keep its rate (CPU) pull
+  the rate down with its own shortfall: 63 s and 53 s joins. Twice the delivery rate, never under the first rate, and
+  the 25 ms burst allowance fixed it.
+
+**Bandwidth-limited shim.** `HULK_COOP_SHIM=...,rate=KBPS[,queue=MS]`: a bottleneck of KB/s (1 KB/s = 1 byte a ms,
+28 bytes of IP and UDP header counted) with a drop-tail queue of MS (50); every datagram the peer sends waits its turn,
+pads and sets included, so a join's transfer and the session's sets share the host's uplink. The join's log line
+counts its datagrams (resends included) and the shim's queue drops.
+
+**Join times** (studio, one test at a time, base = HEAD with only the shim's rate and the log line added, job 112654;
+new = 112682; coop:16000:3 unless said; the two joins of each run):
+
+| path | before | after |
+|---|---|---|
+| loopback | 1.49 / 1.50 s (6.8 MB/s) | 0.37 / 0.42 s (27 MB/s) |
+| seed=7, delay 40, jitter 20, loss 3% | 2.13 / 2.24 s (11.4k / 13.7k datagrams) | 1.37 / 1.35 s (9.96k / 9.93k) |
+| seed=11, delay 80, jitter 40, loss 8% | 5.20 / 5.43 s | 2.99 / 3.41 s |
+| seed=13, delay 150, jitter 30, loss 3% | 5.55 / 5.12 s | 4.60 / 3.75 s |
+| rate 1,500 KB/s, queue 60 ms, delay 20 (coop:16000; the link's own floor ~6.9 s) | 7.98 s, 13.1k datagrams, 3.2k queue drops | 7.60 s, 11.9k, 2.4k |
+| rate 4,000 KB/s, queue 60 ms, delay 20, loss 1% | 3.75 / 4.68 s, 14.3k / 15.2k datagrams | 3.14 / 3.47 s, 11.6k / 13.1k |
+
+(10.1-11.5 MB each.) On a free path the join now takes a few round trips instead of ~14 epochs; on a slow link it
+fills the link with fewer resends and queue drops than before, so the faster start does not flood it. The 150 ms path
+gains least: its epochs are a 330 ms round trip long, and 10 MB still takes 6-7 of them. tests/net/coop_loop.sh on the
+laptop (COOP_LOOP_MB=28, quiet machine) agrees: 40 ms 2.25 -> 1.4-1.6 s, 80 ms 5.85 -> 2.95 s, 150 ms 5.1 -> 4.4 s,
+600 KB/s 19.7 s either way with 1,540 queue drops instead of 3,879.
+
+**Partial sets** (protocol 5, `T_PART`). The host sends each guest the pads of the sets after the newest complete one
+as it gets them: for each frame (at most 16 a datagram) the host's mask for it now, a known bit a slot (the guest's own
+slot left out) and those slots' pads, whenever a pad arrived or the host published its own (else every 15 ms), never
+while a guest is joining (the frame's mask is not settled then). A guest keeps them by frame (`PartRec part[64]`) and
+`best()` takes a relayed pad as that player's; a missing one is predicted from the newest pad known before the frame
+(a partial set's or a complete set's). The complete set still confirms (settles) a frame: a partial one only replaces
+a prediction, so a mask that changes later (a leave, a join) is a rollback like any misprediction, never a desync.
+`HULK_COOP_PARTIAL=0` (every peer) turns it off for A/B runs in one build; the rollback stats line counts the pads a
+guest learnt from partial sets.
+
+What it changes (rollback stats, `HULK_COOP_MISPREDICT` spoils every Nth predicted frame's remote pads, all of them):
+
+| run | guest 1: rollbacks, frames played again, depth | guest 2 |
+|---|---|---|
+| Metal coop:9000:3 paced, 40/20/3, MISPREDICT=7, partial (112689) | 1,552, 9,006; 1: 126, 3-4: 903, 5-8: 493 | 628, 2,014; 1: 487, 2: 140 |
+| the same, HULK_COOP_PARTIAL=0 (112690) | 1,102, 7,510; 3-4: 599, 5-8: 495 | 493, 2,766; 3-4: 489 |
+| null coop:16000:3, MISPREDICT=5: base (112706) / partial (112707) / off (112708) | 2,238 / 1,658 / 2,349; 16,930 / 14,332 / 16,923 | 1,727 / 1,383 / 1,774; 12,929 / 11,296 / 12,979 |
+| null, 80/40/8 + MISPREDICT=5: base (112709) / partial (112710) / off (112711) | 1,869 / 2,553 / 1,777; 51,472 / 53,050 / 49,170 | 1,387 / 2,221 / 1,438; 38,636 / 46,519 / 39,987 |
+
+Repeats of the paced run (112701-112704: partial / off / partial / off): guest 1 1,570 / 1,098 / 1,559 / 1,100
+rollbacks, 8,511 / 7,299 / 9,225 / 6,456 frames played again; guest 2 674 / 492 / 677 / 497, 2,391 / 2,779 / 2,272 /
+2,883, depth 1-2 with partial sets, 3-4 without. With `HULK_COOP_MISPREDICT_APART=1` (each remote slot spoilt at its
+own frames, as independent players would; build 112718):
+
+| paced Metal coop:9000:3, 40/20/3, MISPREDICT=7 APART | host | guest 1 | guest 2 |
+|---|---|---|---|
+| partial (112727) | 1,549, 6,024 frames | 1,543, 8,513; depth 1-2: 262, 3-4: 815, 5-8: 454 | 953, 3,700; 1-2: 920, 3-4: 33 |
+| off (112728) | 1,577, 7,302 | 1,438, 9,156; 3-4: 874, 5-8: 550 | 981, 5,537; 3-4: 973 |
+
+A guest learns the host's pad and the other guest's one hop after the host has each, so a misprediction is corrected
+sooner and the rollback is shallower (guest 2 of the paced run: depth 1-2 instead of 3-4, 27% fewer frames played
+again; the null run without a shim: 13-15% fewer). The count of rollbacks can rise: a frame whose predictions for both
+remote slots were wrong is corrected twice, once as each pad arrives (MISPREDICT spoils every remote slot of a frame at
+once, which real players rarely do). In the unpaced null-renderer runs at 80 ms every guest runs the whole window
+ahead, so depth is the window's whatever arrives when, and the second correction only adds rollbacks (+8-16% frames
+played again there). Without MISPREDICT the scripted pads change rarely and the counts are the same either way
+(10-15 rollbacks a peer per run). All hashes equal and no DESYNC in every run.

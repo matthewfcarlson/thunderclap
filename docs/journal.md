@@ -4249,3 +4249,29 @@ queue shots, the player's settings, TAA, 1280x960):
 - Small orbs now light at 0.65 strength over 6.4 units (others 1 / 8). f41000's wet street G-R +7 -> +4 (faithful -5,
   orbs off +2); the desert tutorial's small orb by day (f9900) -15 -> -21 in its pool. play3 records unchanged (job
   112653 p3 vs HEAD control 112650); HULK_RM_BIND_CHECK=1 HULK_HUD_RES=2: 0 unbound (112666).
+
+## 2026-11-28 wnet3: the join's slow start; partial sets (protocol 5)
+
+- **The join's slow start** (docs/multiplayer.md §23): the first rate from the measured round trip (16 chunks a round
+  trip, 1-8 MB/s), then twice what was actually sent each round-trip epoch until the delivery rate stays under 70% of
+  the send rate for two epochs or the loss is congestion; wcoop3b's rule after it. 10-11.5 MB joins on studio: loopback
+  1.5 -> 0.4 s, 40 ms/3% 2.2 -> 1.4 s, 80 ms/8% 5.3 -> 3.2 s, 150 ms 5.3 -> 4.2 s; through a 1.5 MB/s or 4 MB/s
+  bottleneck (the shim's new `rate=`) a little faster with fewer resends and queue drops than before.
+- **An acknowledgement gap left by protocol 3**: a resend more than 256 chunks below the newest chunk the guest held
+  was acknowledged only once every hole below it had filled, so after a wide burst of losses the host resent it
+  forever, the "loss" read 98-100% and the rate sat at 0.05 MB/s (seen with the faster start on a laptop at load 90).
+  The acknowledgement such a chunk triggers now starts its window at that chunk.
+- **A sender that cannot keep its rate** (the laptop at load 80-100; studio with ten co-op tests at once): the pump
+  thread oversleeps, the 4 ms burst cap threw the credit away (sends at 50-65% of the rate), and a clamp of the rate to
+  1.5x the delivery rate then followed the shortfall down (63 s and 53 s joins). Burst cap 25 ms; clamp 2x, never
+  under the first rate. Join and rollback numbers from many concurrent co-op tests on one host are the CPU's, not the
+  netcode's: run comparisons one test at a time (build/wnet3/scripts/serial.sh).
+- **Partial sets**: the host relays each pad as it has it (`T_PART`, a known bit a slot), so a guest predicts only the
+  pads nobody has yet; the complete set still settles a frame. Rollbacks get shallower (paced Metal 3-peer, 40 ms,
+  MISPREDICT=7: the second guest's depth 1-2 instead of 3-4, 15-27% fewer frames played again), but a frame whose
+  every remote slot was spoilt is corrected once per relayed pad, so MISPREDICT's counts rise for the guest whose
+  partner's pad comes last; `HULK_COOP_MISPREDICT_APART=1` spoils each slot at its own frames (players change input
+  independently).
+- `coop_loop_test`'s toy predicts in frames (F/400)%4 != 3: a run whose last frame falls in a predicted stretch
+  (FRAMES=4000) ends with every peer's state different (base too); end it in a lockstep stretch (3000, 4400).
+  coop_loop.sh now kills its peers on exit (orphans had run for an hour).

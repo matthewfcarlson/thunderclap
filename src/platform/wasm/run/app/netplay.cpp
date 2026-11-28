@@ -34,10 +34,13 @@
 // say hello to the host with a wrong peer key),
 // HULK_COOP_HOST=1, HULK_COOP_JOIN=CODE (eight digits or the 7 typed characters; or @FILE: the code in a file, waited for), HULK_COOP_CODE_FILE=F (the host
 // writes its code there), HULK_COOP_DELAY=N, HULK_COOP_HASH_EVERY=N, HULK_COOP_POLL_MS=N, HULK_COOP_SHIM=seed=S,delay=MS,jitter=MS,loss=PCT
-// (impairment on every datagram this peer sends), HULK_COOP_RELAY=PORT (run a local TURN relay in this process:
+// [,rate=KBPS[,queue=MS]] (impairment on every datagram this peer sends; rate: a bottleneck of KB/s, a drop-tail
+// queue of MS, 50: wnet3), HULK_COOP_RELAY=PORT (run a local TURN relay in this process:
 // tests), HULK_COOP_LOG=1|2, HULK_COOP_TMP=DIR; rollback (wroll3): HULK_COOP_ROLLBACK=0|1, HULK_COOP_INPUT_DELAY=0|1,
 // HULK_COOP_WINDOW=N (1..30), HULK_COOP_THROTTLE_MS=N (34: the longest wait a frame), HULK_COOP_MISPREDICT=N
-// (every Nth predicted frame wrong on purpose); the module's HULK_COOP_RESIM_MS=N (20: frames played again a tick).
+// (every Nth predicted frame wrong on purpose); the module's HULK_COOP_RESIM_MS=N (20: frames played again a tick);
+// HULK_COOP_PARTIAL=0 (wnet3: no partial sets: the host relays none, a guest predicts from complete ones only),
+// HULK_COOP_MISPREDICT_APART=1 (wnet3: each remote slot spoilt at frames of its own).
 #include <ctype.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -86,8 +89,9 @@ static uint8_t* M(u32 a) { return a ? hulk_run_memory() + a : nullptr; }
 namespace {
 
 // ------------------------------------------------------------------------------------------------ constants
-constexpr u32 kProto = 4;                 // (2: the hello and welcome carry MACs, wnet2; 3: SNAPACK's window, wcoop3b;
-                                          //  4: prediction and rollback, T_SYNC's frame advantage, wroll3)
+constexpr u32 kProto = 5;                 // (2: the hello and welcome carry MACs, wnet2; 3: SNAPACK's window, wcoop3b;
+                                          //  4: prediction and rollback, T_SYNC's frame advantage, wroll3;
+                                          //  5: T_PART, the host relays each pad as it arrives, wnet3)
 constexpr u32 kAckBits = 256;            // chunks a SNAPACK's window reports
 constexpr u32 kRing = 8192;               // updates kept (sets, inputs, hashes)
 constexpr u32 kPlay = 64;                 // (wroll3) the sets this peer played, by frame: the rollback's record
@@ -95,7 +99,8 @@ constexpr int kMaxGuests = 2;
 constexpr size_t kChunk = 1100;           // one datagram's share of the join's state
 constexpr double kPeerTimeoutMs = 10000;  // a silent peer is gone
 enum : uint8_t { T_HELLO = 1, T_WELCOME, T_SNAP, T_SNAPACK, T_INPUT, T_SET, T_HASH, T_DESYNC, T_PING, T_PONG, T_BYE,
-                   T_SYNC };              // (protocol 4: this peer's frame and its frame advantage, every 15 ms)
+                   T_SYNC,                // (protocol 4: this peer's frame and its frame advantage, every 15 ms)
+                   T_PART };              // (protocol 5: the pads of sets not yet complete, a known bit a slot)
 constexpr uint8_t kMagic = 'H';
 
 struct Pad {
@@ -136,6 +141,8 @@ struct Shim {
     bool on = false;
     uint64_t s = 1;
     double delay = 0, jitter = 0, loss = 0;
+    double rate = 0, queue = 50, busy = 0;  // (wnet3) a bottleneck: bytes a millisecond (0: none), its queue in ms, drop-tail
+    uint64_t queued_drops = 0;
     double rnd() {          // xorshift64*: seeded, so a test's impairment is the same run to run
         s ^= s >> 12, s ^= s << 25, s ^= s >> 27;
         return (double)((s * 0x2545f4914f6cdd1dull) >> 11) / 9007199254740992.0;
@@ -155,6 +162,13 @@ struct Transfer {             // the join's state, sender's or receiver's side
     double rate = 1000;                    // sender: bytes a millisecond (paced; adapted to the loss each round trip)
     double credit = 0, last_tick = 0, epoch = 0, loss_floor = 0;   // (loss_floor: the path's random loss, wcoop3b)
     u32 epoch_sent = 0, epoch_lost = 0, epoch_acked = 0;
+    u32 sends = 0;                         // sender: datagrams sent, resends included (wnet3)
+    bool slow = true;                      // sender: in slow start (wnet3): the rate twice what was delivered
+    double bw = 0;                         // sender: the delivery rate (acknowledged bytes a ms): slow start's highest,
+                                           //  then the recent highest (it decays a fifth an epoch)
+    double rate0 = 1000;                   // sender: the first rate
+    double sent_prev = 0;                  // sender: the previous epoch's send rate (bytes a ms, resends included)
+    int full = 0;                          // sender: slow start's epochs in a row delivering under 70% of what was sent
     u32 got = 0, since_ack = 0, newest = 0; // receiver
     double last_ack = 0, started = 0;
     bool done = false;
@@ -185,6 +199,8 @@ struct Peer {
     u32 left_at = 0;                       // first update without it
     Transfer xfer;
     double last_set_send = 0;
+    double last_part_send = 0;             // host: (wnet3) T_PART to this guest
+    bool part_dirty = false;               // host: a pad this guest may lack arrived since
     std::string refuse;
     // (wroll3) the frame advantage: this peer's newest frame and its own advantage over us, as it last said (T_SYNC)
     u32 sync_frame = 0;
@@ -200,6 +216,10 @@ enum Role { R_NONE, R_HOST, R_GUEST };
 enum { ST_IDLE, ST_WORKING, ST_HOSTING, ST_JOINING, ST_IN, ST_FAILED };
 struct SetRec {
     u32 u = ~0u, mask = 0;
+    Pad pads[3];
+};
+struct PartRec {                           // (wnet3) guest: a frame's pads the host relayed before its set was complete
+    u32 u = ~0u, mask = 0, known = 0;      // (mask: the host's for the frame then; known: a bit a slot)
     Pad pads[3];
 };
 struct State {
@@ -260,6 +280,7 @@ struct State {
     u32 local_delay = 0;                   // HULK_COOP_INPUT_DELAY (0 or 1): this peer's own pad, frames late
     u32 window = 30;                       // HULK_COOP_WINDOW: frames played ahead of the newest confirmed one, at most
     u32 mispredict = 0;                    // HULK_COOP_MISPREDICT=N: every Nth predicted frame is wrong on purpose
+    bool mispredict_apart = false;         // HULK_COOP_MISPREDICT_APART=1: each remote slot at its own frames (wnet3)
     SetRec played[kPlay];                  // the set each frame was played with (u: the frame)
     u32 f_now = 0;                         // the newest frame played (the frontier)
     u32 settled = 0;                       // every frame up to this one was played with its confirmed set
@@ -267,6 +288,11 @@ struct State {
     uint64_t n_frames = 0, n_predicted = 0, n_stalls = 0, n_rollbacks = 0, n_throttles = 0, n_mispredict = 0;
     double stall_ms = 0, throttle_ms = 0, last_stats = 0;
     uint64_t depth_hist[8] = {};           // rollbacks by depth: 1, 2, 3-4, 5-8, 9-16, 17-32, 33+
+    // (wnet3, protocol 5) partial sets: the host relays every pad of a set not yet complete as it has it (T_PART),
+    // so a guest predicts only the pads nobody has yet; the confirmed set still settles a frame
+    bool partial = true;                   // HULK_COOP_PARTIAL=0: complete sets only (protocol 4's relay)
+    PartRec part[kPlay];
+    uint64_t n_part_pads = 0;              // guest: pads learnt from partial sets
 };
 State* S;
 
@@ -279,7 +305,16 @@ void raw_send(Peer* p, const std::vector<uint8_t>& d) {
 void send_pkt(Peer* p, const std::vector<uint8_t>& d) {
     if (!S->shim.on) return raw_send(p, d);
     if (S->shim.rnd() * 100 < S->shim.loss) return;
-    double due = now_ms() + S->shim.delay + S->shim.jitter * S->shim.rnd();
+    double now = now_ms(), at = now;
+    if (S->shim.rate > 0) {           // (wnet3) a link of `rate`: datagrams wait their turn; past `queue` ms they drop
+        double start = std::max(now, S->shim.busy);
+        if (start - now > S->shim.queue) {
+            S->shim.queued_drops++;
+            return;
+        }
+        S->shim.busy = at = start + (double)(d.size() + 28) / S->shim.rate;    // (+ IP and UDP headers)
+    }
+    double due = at + S->shim.delay + S->shim.jitter * S->shim.rnd();
     S->delayed.push({due, p, d});
 }
 std::vector<uint8_t> pkt(uint8_t type) { return {kMagic, type}; }
@@ -537,10 +572,14 @@ std::string welcome_mac(Peer* p, const std::string& nonce, bool ok) {
     return hmac_hex(p->key.data(), p->key.size(), "welcome|" + nonce + "|" + (ok ? "1" : "0"));
 }
 
-// guest: acknowledge the join's chunks (protocol 3): cum, then kAckBits chunks from base, base just below the newest
-void send_snapack(Peer* p) {
+// guest: acknowledge the join's chunks (protocol 3): cum, then kAckBits chunks from base, base just below the newest;
+// (wnet3) or from AT when that chunk (a resend) lies below that window: else a resend far behind the newest chunk was
+// acknowledged only once every hole below it had filled, was sent again and again, counted lost, and after a burst of
+// losses spread over more than the window the "loss" went to 100% and the rate to its floor
+void send_snapack(Peer* p, u32 at = ~0u) {
     Transfer& x = p->xfer;
     u32 base = x.newest >= kAckBits - 1 ? x.newest - (kAckBits - 1) : 0;
+    if (at < base) base = at;
     base = std::max(base, x.cum);
     auto r = pkt(T_SNAPACK);
     put32(r, x.id);
@@ -666,8 +705,10 @@ void handle(Peer* p, const uint8_t* d, size_t n) {
             if (x.cum >= x.nchunks && !x.done) {
                 x.done = true;
                 double ms = now_ms() - x.started;
-                SAY("join state sent to slot %d: %.1f MB in %.1f s (%.2f MB/s, rtt %.0f ms)", p->slot,
-                    x.total / 1048576.0, ms / 1000, x.total / 1048576.0 / (ms / 1000), p->rtt);
+                SAY("join state sent to slot %d: %.1f MB in %.2f s (%.2f MB/s, rtt %.0f ms; %u datagrams for %u chunks, "
+                    "%llu dropped by the shim's queue)", p->slot, x.total / 1048576.0, ms / 1000,
+                    x.total / 1048576.0 / (ms / 1000), p->rtt, x.sends, x.nchunks,
+                    (unsigned long long)S->shim.queued_drops);
                 p->st = P_SESSION;
                 x.data.clear();
                 x.data.shrink_to_fit();
@@ -685,6 +726,8 @@ void handle(Peer* p, const uint8_t* d, size_t n) {
                 p->in_u[u % kRing] = u;
             }
             while (p->in_u[p->in_next % kRing] == p->in_next) p->in_next++;
+            for (int j = 1; j <= kMaxGuests; j++)
+                if (S->peers[j] && S->peers[j] != p) S->peers[j]->part_dirty = true;   // (wnet3: relay them at once)
             host_confirm(confirm_limit());  // (wroll3: the sets the guests can have at once)
             return;
         }
@@ -745,7 +788,7 @@ void handle(Peer* p, const uint8_t* d, size_t n) {
             while (x.cum < x.nchunks && x.acked[x.cum]) x.cum++;
         }
         x.newest = std::max(x.newest, c);
-        if (++x.since_ack >= 4 || behind || x.cum == x.nchunks) send_snapack(p);
+        if (++x.since_ack >= 4 || behind || x.cum == x.nchunks) send_snapack(p, behind ? c : ~0u);
         if (x.cum == x.nchunks && !x.done) {
             x.done = true;
             double ms = now_ms() - x.started;
@@ -771,6 +814,27 @@ void handle(Peer* p, const uint8_t* d, size_t n) {
         }
         if (S->session)
             while (S->sets[S->set_next % kRing].u == S->set_next) S->set_next++;
+        return;
+    }
+    if (t == T_PART && n >= 5) {           // (protocol 5) first, k, then a frame: mask, known, a pad a known slot
+        u32 first = get32(q), k = q[4];
+        size_t o = 5;
+        for (u32 i = 0; i < k && o + 2 <= n; i++) {
+            u32 u = first + i, mask = q[o], known = q[o + 1];
+            o += 2;
+            size_t need = 18 * (size_t)__builtin_popcount(known & 7);
+            if (o + need > n) break;
+            PartRec& r = S->part[u % kPlay];
+            if (r.u != u) r = PartRec(), r.u = u;
+            r.mask = mask;
+            for (int j = 0; j < 3; j++)
+                if (known >> j & 1) {
+                    if (!(r.known >> j & 1)) S->n_part_pads++;
+                    memcpy(r.pads[j].b, q + o, 18);
+                    r.known |= 1u << j;
+                    o += 18;
+                }
+        }
         return;
     }
     if (t == T_DESYNC && n >= 4) {
@@ -806,6 +870,48 @@ void send_set_packets(Peer* g, bool force) {
     r.insert(r.end(), body.begin(), body.end());
     send_pkt(g, r);
 }
+// host (wnet3, protocol 5): the pads of the sets after the newest complete one, each as soon as the host has it, so a
+// guest learns the other players' pads one hop after they arrive here instead of when the set is complete (with three
+// players a set waits for both guests). A frame: the host's mask for it now, a known bit a slot (the guest's own
+// slot left out), then those slots' pads. Sent when a pad arrived or the host published its own, else every 15 ms;
+// at most 16 frames. Nothing while a guest is joining (the set's mask is not settled then). The complete set still
+// confirms the frame: a partial one only replaces a prediction.
+bool host_joining();
+u32 host_mask(u32 u);
+void send_partials(Peer* g) {
+    if (!S->partial || !S->rollback || !S->session || g->st != P_SESSION || host_joining()) return;
+    double now = now_ms();
+    if (!g->part_dirty && now - g->last_part_send < 15) return;
+    u32 from = std::max(S->last_final + 1, g->set_next), to = S->mine_last;
+    for (int k = 1; k <= kMaxGuests; k++) {
+        Peer* p = S->peers[k];
+        if (!p || p == g || !p->start) continue;
+        if (p->in_next > 0) to = std::max(to, p->in_next - 1);
+    }
+    if (to < from) return;
+    to = std::min(to, from + 15);
+    auto r = pkt(T_PART);
+    put32(r, from);
+    r.push_back((uint8_t)(to - from + 1));
+    for (u32 u = from; u <= to; u++) {
+        u32 mask = host_mask(u), known = 0;
+        Pad pads[3];
+        if (S->mine_u[u % kRing] == u) known |= 1, pads[0] = S->mine[u % kRing];
+        for (int k = 1; k <= kMaxGuests; k++) {
+            Peer* p = S->peers[k];
+            if (k == g->slot || !(mask >> k & 1)) continue;
+            if (u < p->start + S->delay) known |= 1u << k, pads[k] = kNeutral;
+            else if (p->in_u[u % kRing] == u) known |= 1u << k, pads[k] = p->in[u % kRing];
+        }
+        r.push_back((uint8_t)mask);
+        r.push_back((uint8_t)known);
+        for (int k = 0; k < 3; k++)
+            if (known >> k & 1) r.insert(r.end(), pads[k].b, pads[k].b + 18);
+    }
+    send_pkt(g, r);
+    g->part_dirty = false;
+    g->last_part_send = now;
+}
 // guest: our pads the host lacks (at most 32 a datagram), with the acknowledgement of its sets
 void send_inputs(Peer* h, bool force) {
     static double last;
@@ -831,9 +937,10 @@ void send_inputs(Peer* h, bool force) {
 }
 
 // host: the join's state, paced (with S->mu). A rate, not a window: datagrams leave at `rate` bytes a millisecond,
-// at most two round trips' worth unacknowledged; each epoch (below) the rate rises 25% while the loss is within 3% of
-// the path's own and falls 25% past 10% above it (random loss on a relay is not congestion: halving on every loss
-// crawled at 0.1 MB/s through 3% loss). A chunk unacknowledged after max(2.5 round trips, 150 ms) is sent again.
+// at most two round trips' worth unacknowledged; after a slow start (wnet3, below) each epoch the rate rises 25% while
+// the loss is within 3% of the path's own and falls 25% past 10% above it (random loss on a relay is not congestion:
+// halving on every loss crawled at 0.1 MB/s through 3% loss). A chunk unacknowledged after max(2.5 round trips,
+// 150 ms) is sent again.
 void pump_transfer(Peer* p) {
     Transfer& x = p->xfer;
     if (p->st != P_SENDING || x.done) return;
@@ -854,26 +961,60 @@ void pump_transfer(Peer* p) {
     // rate protocol 2's test, 16 sent, never held again and the rate stayed at its floor), at most 8 round trips.
     // Random loss (a relay's, the shim's) is not congestion: the path's own loss is learnt (loss_floor, mostly from
     // epochs that did not look congested) and the rate rises while the loss is within 3% of it, falls past 10% above it.
-    double ep = std::max(rtt, 100.0);
+    //
+    // (wnet3) Slow start, then that rule. The first rate is 16 chunks a round trip (1-8 MB/s: net_host_ready); each
+    // epoch of a round trip (at least 50 ms) the rate becomes twice what was sent in it. The path is full when for two
+    // epochs in a row the delivery rate (the chunks acknowledged in the epoch) stays under 70% of the lower of this
+    // and the previous epoch's send rates (the acknowledgements come up to a round trip later); that, or congestion
+    // (as below), ends slow start, the rate then the highest delivery rate seen. After it the rate stays under twice
+    // the recent delivery rate (or the first rate), so that it means something when the sender cannot keep it.
+    double ep = x.slow ? std::max(rtt, 50.0) : std::max(rtt, 100.0);
     u32 settled = x.epoch_acked + x.epoch_lost;
     if (now - x.epoch >= ep && (settled >= 48 || now - x.epoch >= 8 * ep)) {
         double loss = settled ? (double)x.epoch_lost / settled : 0;
-        if (settled < 8) x.rate *= 1.25;                    // (too slow to tell)
-        else {
-            bool congested = loss > x.loss_floor + 0.10;
-            if (congested) x.rate *= 0.75;
+        double delivered = x.epoch_acked * (double)kChunk / (now - x.epoch);
+        double sent = x.epoch_sent * (double)kChunk / (now - x.epoch);
+        bool more = x.next_new < x.nchunks || !x.retx.empty();      // (not out of data)
+        const char* why = "";
+        bool congested = settled >= 8 && loss > x.loss_floor + 0.10;
+        if (x.slow) {
+            x.bw = std::max(x.bw, delivered);
+            if (more && x.sent_prev > 0 && delivered < 0.7 * std::min(sent, x.sent_prev)) x.full++;
+            else x.full = 0;
+            if (congested || x.full >= 2) {
+                x.slow = false;
+                why = congested ? " (slow start ends: loss)" : " (slow start ends: the path is full)";
+                x.rate = std::max(x.bw, 50.0);
+            } else if (more) {
+                x.rate = std::max(2 * sent, x.rate0);
+            }
+        } else {
+            x.bw = std::max(delivered, 0.8 * x.bw);
+            if (settled < 8) x.rate *= 1.25;                  // (too slow to tell)
+            else if (congested) x.rate *= 0.75;
             else if (loss < x.loss_floor + 0.03) x.rate *= 1.25;
+            x.rate = std::min(x.rate, std::max(2 * x.bw, x.rate0));
+        }
+        if (settled >= 8) {
             x.loss_floor += (congested ? 0.05 : 0.25) * (loss - x.loss_floor);
             x.loss_floor = std::min(x.loss_floor, 0.20);
         }
         x.rate = std::min(std::max(x.rate, 50.0), 40000.0);
-        LOG(2, "transfer to slot %d: %.2f MB/s, loss %.1f%% of %u (path %.1f%%), %u sent, %u/%u acknowledged", p->slot,
-            x.rate / 1000, 100 * loss, settled, 100 * x.loss_floor, x.epoch_sent, x.cum, x.nchunks);
+        x.sent_prev = sent;
+        LOG(2, "transfer to slot %d: %.2f MB/s%s, loss %.1f%% of %u (path %.1f%%), %u sent, delivered %.2f MB/s, "
+            "%u/%u acknowledged", p->slot, x.rate / 1000, why, 100 * loss, settled, 100 * x.loss_floor, x.epoch_sent,
+            delivered / 1000, x.cum, x.nchunks);
         x.epoch = now, x.epoch_sent = x.epoch_lost = x.epoch_acked = 0;
     }
-    x.credit = std::min(x.credit + x.rate * (now - x.last_tick), x.rate * 4 + kChunk);
+    // (a burst of at most 25 ms of the rate: wnet3, 4 ms before; the pump thread sleeps far longer than its 1 ms on a
+    // loaded machine, and a 4 ms cap held the send rate at half to two thirds of the rate there)
+    x.credit = std::min(x.credit + x.rate * (now - x.last_tick), x.rate * 25 + kChunk);
     x.last_tick = now;
     double cap = std::max(64.0, 2 * x.rate * rtt / kChunk);
+    // (wnet3) in slow start at most 3 round trips of the delivery rate seen (the first rate's before any) unacknowledged:
+    // the acknowledgements trail the rate by a round trip, and past a full path the doubling rate would otherwise put
+    // seconds of chunks in flight before the first loss is known
+    if (x.slow) cap = std::min(cap, std::max(64.0, 3 * std::max(x.bw, x.rate0) * rtt / kChunk));
     auto send_chunk = [&](u32 c) {
         auto r = pkt(T_SNAP);
         put32(r, x.id);
@@ -884,7 +1025,7 @@ void pump_transfer(Peer* p) {
         send_pkt(p, r);
         x.sent_at[c] = now;
         x.inflight.push_back(c);
-        x.in_flight++, x.epoch_sent++;
+        x.in_flight++, x.epoch_sent++, x.sends++;
         x.credit -= (double)len;
     };
     while (x.credit >= kChunk && x.in_flight < cap) {
@@ -937,6 +1078,7 @@ void pump_main() {
             if (S->role == R_HOST) {
                 if (p->st == P_SENDING) pump_transfer(p);
                 send_set_packets(p, false);
+                send_partials(p);
             } else {
                 if (p->st == P_CONNECTED) {              // hello until the host answers
                     static double last_hello;
@@ -1345,10 +1487,13 @@ void parse_shim() {
         else if (!strncmp(p, "delay=", 6)) S->shim.delay = atof(p + 6);
         else if (!strncmp(p, "jitter=", 7)) S->shim.jitter = atof(p + 7);
         else if (!strncmp(p, "loss=", 5)) S->shim.loss = atof(p + 5);
+        else if (!strncmp(p, "rate=", 5)) S->shim.rate = atof(p + 5);      // (KB/s: bytes a millisecond)
+        else if (!strncmp(p, "queue=", 6)) S->shim.queue = atof(p + 6);
         p = strchr(p, ',');
         if (p) p++;
     }
     SAY("impairment: %.0f ms + up to %.0f ms jitter, %.1f%% loss (seeded)", S->shim.delay, S->shim.jitter, S->shim.loss);
+    if (S->shim.rate > 0) SAY("impairment: a %.0f KB/s link, %.0f ms of queue", S->shim.rate, S->shim.queue);
 }
 
 void fail(const char* fmt, ...) {          // (S->mu held or not: only the status words)
@@ -1517,6 +1662,8 @@ void init_once() {
     // (HULK_COOP_MISPREDICT=N, not a HULK_NET_TEST value: a test's environment goes to every peer, the refused ones'
     // own HULK_NET_TEST included)
     S->mispredict = (u32)std::max(env_int("HULK_COOP_MISPREDICT", 0), 0);
+    S->mispredict_apart = env_int("HULK_COOP_MISPREDICT_APART", 0) != 0;
+    S->partial = env_int("HULK_COOP_PARTIAL", 1) != 0;   // (wnet3: 0, the host relays none and a guest uses none)
     const char* j = getenv("HULK_COOP_JOIN");
     if (j && *j) begin(R_GUEST, j);
     else if (env_int("HULK_COOP_HOST", 0)) begin(R_HOST, "");
@@ -1543,6 +1690,9 @@ void publish_mine(u32 u, u32 d) {
             S->mine[v % kRing] = S->local;
             S->mine_u[v % kRing] = v;
             S->mine_last = std::max(S->mine_last, v);
+            if (S->role == R_HOST)
+                for (int k = 1; k <= kMaxGuests; k++)
+                    if (S->peers[k]) S->peers[k]->part_dirty = true;     // (wnet3: the guests have it at once)
         }
 }
 
@@ -1591,8 +1741,11 @@ u32 confirmed_through() { return S->role == R_HOST ? S->last_final : S->set_next
 
 // (HULK_COOP_MISPREDICT=N) a predicted pad made wrong on purpose: the left stick pushed far over, which the game
 // acts on; the confirmed set then differs and the frames are played again (the test proves they come out the same)
-void spoil(u32 u, Pad& p) {
-    if (!S->mispredict || u % S->mispredict) return;
+// (HULK_COOP_MISPREDICT_APART=1, wnet3: slot k's at the frames where (u + k) % N == 0, so no frame has two remote
+// slots spoilt: players change their input independently, and a frame spoilt in every slot is corrected once a
+// relayed pad at a time)
+void spoil(u32 u, int k, Pad& p) {
+    if (!S->mispredict || (u + (S->mispredict_apart ? (u32)k : 0)) % S->mispredict) return;
     p.b[11] ^= 0x60;
     p.b[13] ^= 0x20;
 }
@@ -1616,7 +1769,7 @@ bool best(u32 u, SetRec& o) {
             else {
                 u32 last = p->in_next - 1;
                 if (p->in_next > p->start + S->delay && p->in_u[last % kRing] == last) o.pads[k] = p->in[last % kRing];
-                spoil(u, o.pads[k]);
+                spoil(u, k, o.pads[k]);
             }
         }
         return false;
@@ -1627,10 +1780,35 @@ bool best(u32 u, SetRec& o) {
     }
     u32 b = S->set_next - 1;
     const SetRec& bs = S->sets[b % kRing];
-    o.mask = bs.u == b ? bs.mask : 1u | 1u << S->my_slot;
+    // (wnet3) a pad the host relayed for this frame (T_PART) is that player's; a missing one is predicted from the
+    // newest pad known before the frame (a partial set's, a complete set's, else the newest complete set's)
+    const PartRec& pu = S->part[u % kPlay];
+    bool have_part = S->partial && pu.u == u;
+    o.mask = have_part ? pu.mask : bs.u == b ? bs.mask : 1u | 1u << S->my_slot;
     for (int k = 0; k < 3; k++) {
-        o.pads[k] = bs.u == b && (o.mask >> k & 1) ? bs.pads[k] : kNeutral;
-        if (k != S->my_slot && (o.mask >> k & 1)) spoil(u, o.pads[k]);
+        o.pads[k] = kNeutral;
+        if (k == S->my_slot || !(o.mask >> k & 1)) continue;
+        if (have_part && (pu.known >> k & 1)) {
+            o.pads[k] = pu.pads[k];
+            continue;
+        }
+        bool found = false;
+        for (u32 v = u - 1; S->partial && v > b && u - v < kPlay; v--) {
+            const SetRec& sv = S->sets[v % kRing];
+            const PartRec& pv = S->part[v % kPlay];
+            if (sv.u == v) {
+                if (sv.mask >> k & 1) o.pads[k] = sv.pads[k];
+                found = true;
+                break;
+            }
+            if (pv.u == v && (pv.known >> k & 1)) {
+                o.pads[k] = pv.pads[k];
+                found = true;
+                break;
+            }
+        }
+        if (!found && bs.u == b && (bs.mask >> k & 1)) o.pads[k] = bs.pads[k];
+        spoil(u, k, o.pads[k]);
     }
     int m = S->my_slot;
     if (o.mask >> m & 1)
@@ -1679,12 +1857,13 @@ void log_stats(bool force) {
     S->last_stats = now;
     const uint64_t* h = S->depth_hist;
     SAY("rollback stats: %llu frame ends, %llu frames predicted (%llu spoilt), %llu rollbacks (depth 1:%llu 2:%llu 3-4:%llu "
-        "5-8:%llu 9-16:%llu 17-32:%llu 33+:%llu), %llu stalls (%.0f ms), %llu throttle waits (%.0f ms); settled %u of %u",
+        "5-8:%llu 9-16:%llu 17-32:%llu 33+:%llu), %llu stalls (%.0f ms), %llu throttle waits (%.0f ms); settled %u of %u; "
+        "%llu pads from partial sets",
         (unsigned long long)S->n_frames, (unsigned long long)S->n_predicted, (unsigned long long)S->n_mispredict,
         (unsigned long long)S->n_rollbacks, (unsigned long long)h[0], (unsigned long long)h[1], (unsigned long long)h[2],
         (unsigned long long)h[3], (unsigned long long)h[4], (unsigned long long)h[5], (unsigned long long)h[6],
         (unsigned long long)S->n_stalls, S->stall_ms, (unsigned long long)S->n_throttles, S->throttle_ms, S->settled,
-        S->f_now);
+        S->f_now, (unsigned long long)S->n_part_pads);
 }
 bool any_guest() {
     for (int k = 1; k <= kMaxGuests; k++)
@@ -1880,6 +2059,8 @@ void w2c_hulk_net_host_ready(struct w2c_hulk*, u32 ok, u32 next_update, u32 sett
     x.acked.assign(x.nchunks, 0);
     x.sent_at.assign(x.nchunks, 0);
     x.started = now_ms();
+    // (wnet3) the slow start's first rate: 16 chunks a round trip, 1 MB/s at least (wcoop3b's start), 8 MB/s at most
+    x.rate = x.rate0 = std::min(std::max(16.0 * kChunk / (p->rtt > 0 ? p->rtt : 100.0), 1000.0), 8000.0);
     p->st = P_SENDING;
     SAY("player %d joins at frame %u", p->slot + 1, next_update);
 }

@@ -48,7 +48,8 @@ RP=$((PORT + 1))
 if [ "$RELAY" = 1 ]; then TURN="--turn turn:127.0.0.1:$RP --user hulk --pass hulk"; export HULK_COOP_RELAY_ONLY=1; else TURN=""; fi
 node "$ROOT/net/worker/test/local_server.mjs" --port $PORT --config "$HULK_NETPLAY_CONFIG" $TURN > "$OUT/server.log" 2>&1 &
 SRV=$!
-trap 'kill $SRV 2>/dev/null || true' EXIT
+# (wnet3) the peers go too, whatever ended the script: orphaned peers and lobbies kept running for an hour
+trap 'kill $SRV ${P0:-} ${P1:-} ${P2:-} ${NEGPIDS:-} 2>/dev/null || true' EXIT INT TERM
 for i in 1 2 3 4 5 6 7 8 9 10; do grep -q listening "$OUT/server.log" && break; sleep 0.3; done
 export HULK_NET_WORKER=http://127.0.0.1:$PORT HULK_COOP_SHIM="$SHIM" HULK_COOP_TMP="$OUT" HULK_COOP_LOG=${HULK_COOP_LOG:-0}
 rm -f "$OUT/code.txt" "$OUT"/peer*.out
