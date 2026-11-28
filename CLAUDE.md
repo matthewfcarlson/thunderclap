@@ -817,6 +817,17 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   Test peers poll the lobby every 700 ms (`HULK_COOP_POLL_MS`; the app idles at 6 s, ~7,500 unpaced frames). coop.c
   removes leavers above the highest slot still playing. Co-op tests use a fresh app key (HULK_NET_KEY), never the
   compiled-in one: a test folder's netplay-test.json is fetched with the job's outputs.
+  Rollback co-op (wroll3, D253, protocol 4, docs/multiplayer.md §22): in GS_GAME a peer plays F+1 at once with missing
+  remote pads predicted (last known pad; local delay 0, `HULK_COOP_INPUT_DELAY=1`); runner `step()` (import `net_step`)
+  keeps `played[64]` and returns 3 when a confirmed set differs; netplay.c restores the ring at or before G-1 and replays
+  with `ff_ring_set_resim(1)` (gfx passes/draws/presents/frames/paces and the audio mirror skipped; `ff_audio_restored` at
+  the frontier). Menus, loads and the front end stall with the session's delay. Window 30 (`HULK_COOP_WINDOW`); GGPO
+  throttle over `T_SYNC`; `HULK_COOP_ROLLBACK=0` gives lockstep back. What a session reports (desync digests,
+  `hulk_coop_logf` event lines) waits until the frame is settled; a later guest joins only from settled frames (`net_seed`).
+  Test knobs every peer gets go in their own variable (`--test-env` overrides the refused peers' `HULK_NET_TEST`; use
+  `HULK_COOP_MISPREDICT=N`). Null-renderer co-op runs are unpaced and stall at the window: judge feel with a Metal co-op
+  run (`--test-env HULK_GFX_RENDERER=metal HULK_GFX_HIDDEN=1 SDL_MAC_BACKGROUND_APP=1 HULK_MOVIES=0
+  HULK_COOP_POLL_MS=40000`, a GPU host).
   Join package (wjoin3, docs/multiplayer.md 18.2): zstd -3 (`HKS1`; run/zstd_dec.c carries the compressor,
   `hulk_zstd_pack` / `hulk_zstd_unpack`; the co-op code needs no libz). ~90% of a join's bytes are the arena and the dl
   heaps' chunks in use; zero pages, dead stack and free chunks already pack to nothing, and long windows or higher levels
