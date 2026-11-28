@@ -41,5 +41,5 @@ void main()
     float lobe = max(-(0.25 - 1.0 / 16.0), min(max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b)), 0.0)) * u_rmFsr0.w;
     float rcpL = 1.0 / (4.0 * lobe + 1.0);
     vec3 pix = (lobe * (b + dd + h + f) + e) * rcpL;
-    gl_FragColor = vec4(clamp(pix, 0.0, 1.0), 1.0);
+    gl_FragColor = vec4(max(pix, 0.0), 1.0);        // (an RGBA8 target clips at 1; wedr1's half floats keep it)
 }

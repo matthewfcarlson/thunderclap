@@ -143,6 +143,7 @@ look-only ones (fog, colour grade, vignette, grain, aberration, texture pack, th
 | Mipmaps, HUD Resolution | Full, Display | Full, Display | Full, Display | Full, Display |
 | Lighting, Dynamic Lights, Character Lighting | on | on | on | on |
 | HDR, Ambient Occlusion | off | on | on | on |
+| HDR Output (macOS EDR only; wedr1) | Off (SDR) | Auto | Auto | Auto |
 | Shadows, Reflections | Original, off | Low, off | High, Low | High, Low |
 | Contact Shadows, Bounce Light, Light Shafts, Lens Flare | off | off | on | on |
 | Night Lights, Atmosphere, Particles | off | on | on | on |

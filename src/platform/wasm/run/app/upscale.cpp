@@ -17,6 +17,7 @@
 
 #include <bgfx/bgfx.h>
 
+#include "edr.h"
 #include "mfx.h"
 #include "pddi/bgfx_bridge.h"
 #include "rm_pass.h"
@@ -122,6 +123,9 @@ class UpscalePass final : public rm::Pass {
     }
 
   private:
+    // the outputs' format: RGBA8, or (wedr1) half floats while the back buffer is EDR, so light the effects added past
+    // SDR white after the tone map (the lens flare's ghosts) reaches hud.cpp's EDR composite
+    static uint32_t outFormat() { return rm::edrActive() ? bgfx::TextureFormat::RGBA16F : bgfx::TextureFormat::RGBA8; }
     void done(uint32_t ow, uint32_t oh, const char* name)
     {
         m_ow = ow, m_oh = oh;
@@ -136,8 +140,8 @@ class UpscalePass final : public rm::Pass {
         uint16_t easu = rm::program("vs_rm_quad", "fs_rm_easu"), rcas = rm::program("vs_rm_quad", "fs_rm_rcas");
         if (easu == rm::kNoHandle || rcas == rm::kNoHandle)
             return false;
-        if (!m_up.ensure(ow, oh, bgfx::TextureFormat::RGBA8, false, false) ||
-            !m_out.ensure(ow, oh, bgfx::TextureFormat::RGBA8, false, false))
+        if (!m_up.ensure(ow, oh, outFormat(), false, false) ||
+            !m_out.ensure(ow, oh, outFormat(), false, false))
             return false;
         const uint32_t point = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_POINT;
         uint16_t v0 = view++, v1 = view++;
@@ -176,7 +180,7 @@ class UpscalePass final : public rm::Pass {
             return false;
         if (!m_hist[0].ensure(ow, oh, bgfx::TextureFormat::RGBA16F, false, true) ||
             !m_hist[1].ensure(ow, oh, bgfx::TextureFormat::RGBA16F, false, true) ||
-            !m_out.ensure(ow, oh, bgfx::TextureFormat::RGBA8, false, false))
+            !m_out.ensure(ow, oh, outFormat(), false, false))
             return false;
         if (m_histFor != 1)
             reset = true;                               // (the history was MetalFX's or nothing)
@@ -215,8 +219,8 @@ class UpscalePass final : public rm::Pass {
         if (view + 3 > rm::kFirstView + rm::kViewCount)
             return false;
         uint16_t comp = rm::program("vs_rm_quad", "fs_rm_tucomp");
-        if (comp == rm::kNoHandle || !m_up.ensure(ow, oh, bgfx::TextureFormat::RGBA8, false, false) ||
-            !m_out.ensure(ow, oh, bgfx::TextureFormat::RGBA8, false, false))
+        if (comp == rm::kNoHandle || !m_up.ensure(ow, oh, outFormat(), false, false) ||
+            !m_out.ensure(ow, oh, outFormat(), false, false))
             return false;
         uint16_t outTex = rm::mfxPrepare(s.width, s.height, ow, oh, hulk_gfx_sink_scene_hdr() != 0);
         if (outTex == 0xffff)

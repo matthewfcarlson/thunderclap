@@ -21,6 +21,10 @@ namespace pddi {
 DrawSink* bgfxSink();               // bgfx_sink.cpp
 
 static const hulk_gfx_callbacks* s_cb;
+#if HULK_SINK_OVERLAY
+// wedr1: a screenshot of a half-float back buffer (EDR) goes to the app's writer (hulk_gfx_set_float_shot)
+static void (*s_floatShot)(const char*, uint32_t, uint32_t, uint32_t, const void*, uint32_t);
+#endif
 
 // the sink's log lines (pddi.h's logf, which the host build of bgfx_sink.cpp calls): formatted here, written by the
 // front end's log
@@ -67,6 +71,13 @@ struct BridgeCallback : bgfx::CallbackI {
     void screenShot(const char* path, uint32_t w, uint32_t h, uint32_t pitch, bgfx::TextureFormat::Enum fmt,
                     const void* data, uint32_t, bool yflip) override
     {
+#if HULK_SINK_OVERLAY
+        if (fmt == bgfx::TextureFormat::RGBA16F) {       // (wedr1: the EDR back buffer; run/app/edr.cpp writes it)
+            if (s_floatShot)
+                s_floatShot(path, w, h, pitch, data, yflip ? 1 : 0);
+            return;
+        }
+#endif
         if (s_cb && s_cb->screenshot)
             s_cb->screenshot(path, w, h, pitch, fmt != bgfx::TextureFormat::RGBA8, data, yflip ? 1 : 0);
     }
@@ -80,6 +91,13 @@ static BridgeCallback s_callback;
 using namespace hulk::pddi;
 
 extern "C" {
+
+#if HULK_SINK_OVERLAY
+void hulk_gfx_set_float_shot(void (*fn)(const char*, uint32_t, uint32_t, uint32_t, const void*, uint32_t))
+{
+    hulk::pddi::s_floatShot = fn;
+}
+#endif
 
 // The front end's operator new / delete natively (tools/native_mac.py GFX_CXX renames its references to these): the
 // host's heap, as the Wine image's pddi objects take msvcrt's (wine_link GFX_CXX), never the game's heaps

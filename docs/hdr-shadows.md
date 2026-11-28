@@ -10,6 +10,7 @@ as before (with all three off the game's pass ids reach the sink unchanged and n
 | row | values (faithful first) | remastered default |
 |---|---|---|
 | `hdr` HDR | Off (Original), On | On |
+| `hdr_out` HDR Output (wedr1) | Off (SDR), On (EDR), Auto | Auto |
 | `ao` Ambient Occlusion | Off (Original), On | On |
 | `shadows` Shadows | Original, Low, High | High |
 
@@ -55,6 +56,70 @@ Helpers for full-screen passes are run/app/rm_post.h (programs, targets, views, 
   health orbs stay green at the centre); the rest of the picture is unchanged (in play3's city and tutorial frames,
   0.15-0.3% of the pixels differ by more than 2/255, all around glows).
 - `HULK_HDR=knee,glow,threshold` tunes (0.8, 0.35, 1.0); `HULK_HDR_LOG=1`; `HULK_HDR_AB=N` (cost turns).
+
+## HDR output (edr.cpp; wedr1, D255)
+
+The HDR row tone maps the half-float scene to SDR at the end. HDR Output shows the light above SDR white on a Mac
+screen with extended dynamic range (Liquid Retina XDR, Pro Display XDR, HDR external monitors): Off (SDR) is the
+picture as before; On (EDR) always uses the EDR back buffer; Auto (the remastered default) does so where the window's
+screen reports a potential headroom above 1 (`maximumPotentialExtendedDynamicRangeColorComponentValue`, looked at every
+60 frames, so moving the window to an SDR screen turns it off). It needs HDR on and Metal; elsewhere it does nothing.
+Output only; the row's Auto is the Upscaler row's string (fe_options.c `game_choice_id`, the string table's cap).
+
+- **The back buffer.** Half floats (`hulk_gfx_sink_back_buffer_edr`, bgfx_sink.cpp under HULK_SINK_OVERLAY; no bgfx
+  patch). bgfx's Metal swap chain does EDR when it has `BGFX_CAPS_HDR10` (the main screen had headroom when bgfx
+  started): `formatColor` RGBA16F with `BGFX_SWAP_CHAIN_HDR10` makes the CAMetalLayer RGBA16Float with
+  `wantsExtendedDynamicRangeContent` in extended linear sRGB. Without the cap bgfx drops the flag, and its Metal renderer
+  remakes the swap chain only for a change of size or flags, never of format (found on the queue's Macs: the format
+  request was silently ignored and the linear present showed dark): the sink then makes the swap chain a pixel narrower
+  for one frame (`hulk_gfx_sink_back_buffer_tick` puts it back) and edr.cpp sets the layer's extended range itself. The
+  SDR back buffer is not colour matched (no colour space, so the Macs' P3 panels showed the game's values with P3
+  primaries); to keep that look edr.cpp sets the layer to extended linear Display P3 at each frame where it holds
+  another (`HULK_EDR_SPACE=srgb`: extended linear sRGB). 1.0 there is SDR white at the screen's current brightness:
+  paper white.
+- **The present.** While the back buffer is EDR the sink's present quad and its overlays (the movie ring, the
+  performance overlay, the menu arrows) draw with fs_rm_edrout.sc (`hulk_gfx_sink_present_program`): each channel
+  through the sRGB curve into linear light, extended past 1 as the curve continues, so 0..1 looks as before.
+- **The picture.** The tone map still writes the SDR picture; beside it (one more view in the same place) fs_rm_edrgain.sc
+  writes a gain map (R16F, the scene's size): for the same brightest channel m of scene + glow, the EDR curve (m as it
+  is up to 1, then a shoulder of slope 1 rolling off towards the peak, the headroom through the sRGB curve) over the SDR
+  curve (the knee's roll-off towards 1), so the gain is 1 below the knee and peak / 1 at the brightest light. hud.cpp
+  keeps the frame's tail whenever EDR is on (whud1's mechanism: the HUD, menus and subtitles) and at the present
+  multiplies the finished frame under it (the scene stretched, or the upscaler's output) by the gain into a half-float
+  target of the present size (fs_rm_edrcomp.sc, the brightest channel limited to the peak, hue kept), then draws the
+  tail over it at the game's own values: the HUD stays at paper white, never boosted. The game's colour pass, bloom,
+  motion trail, fader and the lens effects all still run on the SDR picture, so a fade or a colour pass dims the
+  highlights with the rest, the colour grade's curves never see values above 1 (the gain carries the highlights past
+  them, graded as their SDR selves), and the motion trail's front buffer (the scene target) stays SDR. Light the
+  effects add past 1 after the tone map (the lens flare's ghosts, the game's bloom on a bright core) keeps it: the
+  upscalers' outputs are half floats while EDR is on (RCAS no longer clamps at 1; RGBA8 targets clip as before).
+- **The headroom** is `maximumExtendedDynamicRangeColorComponentValue` of the window's screen each frame (it follows the
+  brightness slider and ambient light), capped at `HULK_EDR_MAX` (8). A frame the tone map skips (the front end, movies:
+  no effects) has no gain: it shows at SDR values on the EDR back buffer.
+- **Checks** (the queue's Macs have no HDR screen): `HULK_EDR_HEADROOM=N` simulates a screen with headroom N (Auto on);
+  a screenshot (`HULK_GFX_SHOT_GAME`) of the EDR back buffer writes the float frame as `game-N.exr` (linear half floats,
+  uncompressed, P3 chromaticities) beside the usual .tga (the same frame through the sRGB curve, clipped at 1), and logs
+  `edr shot ...: peak P x SDR white`. `HULK_EDR_TEST=1` sets the gain to the peak everywhere: every scene pixel is
+  boosted and only the tail's pixels stay as in the SDR shot (build/wedr1/scripts/exr.py `hud`). `HULK_EDR_LOG=1`.
+- **Results** (wedr1, candidate 112779 / control 112734 at 1c4af9d8b, play3 Metal at 1280x960 with every remastered
+  default pinned, shots at 5,000 .. 24,000): EDR off against the control is within the queue's own noise (control
+  against itself: max 15/255 on 2 of 7 shots; off: max 8/255), records identical; play3 to 60,000 (null) records
+  identical (112743). Simulated headroom 4 (112784): peaks 1.0-3.3 x SDR white, 0.01-0.3% of the pixels above white
+  (lamp heads, the hit sparks and the orbs at night, the sun's glints and the flare by day), the SDR picture of the
+  float frame within 1/255 of the control's except at those highlights; with Render Scale 50 (FSR 1 / MetalFX, 112788)
+  the same. `HULK_RM_BIND_CHECK=1 HULK_HUD_RES=2`: 0 unbound. `HULK_EDR_TEST=1` (112787): every scene pixel boosted to
+  the peak's gain, the HUD's opaque pixels as in the SDR shot (13-23k pixels a frame, at most 0.95 linear); translucent
+  HUD panels show the boosted scene through them, as they would show any bright scene.
+- **Linux and Android** (not done): bgfx's Vulkan renderer takes the same swap chain request (RGBA16F +
+  `BGFX_SWAP_CHAIN_HDR10` asks for `VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT`, RGB10A2 for HDR10 PQ) and quietly falls back
+  to SRGB_NONLINEAR when the surface lacks it, while the app would then still present linear values (a dark, washed
+  picture): the app needs to know which colour space the swap chain got (a bgfx patch or `BGFX_CAPS_HDR10` plus the
+  surface's formats). gamescope's HDR (Steam Deck OLED, SteamOS HDR monitors) takes scRGB (that space, 1.0 = 80 nits by
+  definition) or HDR10 PQ, with no headroom query: paper white and the peak would come from gamescope's
+  `--hdr-sdr-content-nits` / a setting (scRGB values x paper white / 80; PQ needs the BT.2020 matrix and the PQ curve in
+  fs_rm_edrout.sc). Android's Vulkan surfaces offer the same colour spaces on HDR panels, plus
+  `setColorMode(COLOR_MODE_HDR)` on the window and the display's `getHdrSdrRatio()` (Android 14) for the headroom. Both
+  are a few dozen lines on top of this pass, but untestable without an HDR device; left off until one can test them.
 
 ## Ambient occlusion (ao.cpp)
 

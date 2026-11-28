@@ -4275,3 +4275,19 @@ queue shots, the player's settings, TAA, 1280x960):
 - `coop_loop_test`'s toy predicts in frames (F/400)%4 != 3: a run whose last frame falls in a predicted stretch
   (FRAMES=4000) ends with every peer's state different (base too); end it in a lockstep stretch (3000, 4400).
   coop_loop.sh now kills its peers on exit (orphans had run for an hour).
+
+## 2026-11-28 wedr1: HDR output on EDR Macs (D255 item 4)
+
+- **HDR Output** (Video Options, run/app/edr.cpp, docs/hdr-shadows.md "HDR output"): Off (SDR) / On (EDR) / Auto. The
+  tone map still writes the SDR picture; beside it a gain map (EDR curve over SDR curve) is applied at the present
+  under the kept HUD tail (hud.cpp), so the game's effects, bloom, fader, the grade and the lens passes run on SDR
+  values as before and the HUD stays at paper white. The present converts the gamma-encoded frame into extended linear
+  Display P3 (the SDR layer is not colour matched; P3 keeps the look on the Macs' P3 panels).
+- **bgfx's Metal swap chain ignores a format change**: `updateResolution` remakes the swap chain only when size, window
+  or flags change, and `BGFX_SWAP_CHAIN_HDR10` is dropped unless `BGFX_CAPS_HDR10` (the main screen had EDR headroom at
+  init). Without the cap a reset to RGBA16F was silently ignored and the linear present showed dark (first queue run,
+  112745). The sink now narrows the swap chain by a pixel for one frame to force the remake and edr.cpp sets the
+  layer's extended range itself.
+- The queue's EDR-less Macs check it with `HULK_EDR_HEADROOM=N`; screenshots of the half-float back buffer write the
+  float frame as .exr. play3 at headroom 4: highlights reach 1.0-3.3x SDR white on 0.01-0.3% of the pixels (lamp heads,
+  sparks, orbs, glints); the game's scene rarely goes far past 1, so the expansion is subtle except on effects.

@@ -238,7 +238,24 @@ static struct {
     uint32_t hdr, hdrMade;  // wr3a: the scene target (and the frame copies) in half floats (RGBA16F) asked for / made
     uint32_t hdrReal;       // the scene is in half floats (asked for, and this renderer draws and blits them)
     uint32_t depthRead, depthReadMade;   // wr3a: the scene's depth sampled by the runner's passes (AO, shadows)
-} s_quality = {0, 1, 1, 0, 0, 0, 0, 0, 0, 0};
+    uint32_t edr;           // wedr1: the back buffer in half floats, extended range (bgfx's HDR10 flag: EDR on Metal)
+    unsigned presentProgram;             // wedr1: the present's program instead of the sink's (kNone: the sink's)
+    uint32_t edrNudge;      // wedr1: the swap chain was made a pixel narrower (bgfx_hulk... see back_buffer_edr)
+} s_quality = {0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, kNone, 0};
+// the swap chain as the back buffer's settings ask (wedr1: the colour format and flags for EDR)
+static void backBufferReset(uint32_t width, uint32_t height)
+{
+    bgfx::SwapChain sc;
+    if (s_quality.edrNudge == 1 && width > 1)
+        width--;
+    sc.width = width;
+    sc.height = height;
+    if (s_quality.edr) {
+        sc.formatColor = bgfx::TextureFormat::RGBA16F;
+        sc.flags = BGFX_SWAP_CHAIN_HDR10;
+    }
+    bgfx::reset(BGFX_RESET_VSYNC | BGFX_RESET_MAXANISOTROPY, &sc);
+}
 static uint8_t s_copyHdr[4096];          // a copy target's texture was made in half floats (blits need one format)
 static uint64_t msaaFlags(uint32_t n)
 {
@@ -434,7 +451,7 @@ void BgfxSink::resizeBackBuffer(uint32_t width, uint32_t height)
     sc.height = height;
 #if HULK_SINK_OVERLAY
     s_quality.width = width, s_quality.height = height;
-    bgfx::reset(BGFX_RESET_VSYNC | BGFX_RESET_MAXANISOTROPY, &sc);
+    backBufferReset(width, height);
 #else
     bgfx::reset(BGFX_RESET_VSYNC, &sc);
 #endif
@@ -689,6 +706,9 @@ void BgfxSink::present(const SinkPresent& p)
     float x0 = 2.0f * (float)p.x / (float)ww - 1.0f, x1 = 2.0f * (float)(p.x + p.w) / (float)ww - 1.0f;
     float y0 = 1.0f - 2.0f * (float)p.y / (float)wh, y1 = 1.0f - 2.0f * (float)(p.y + p.h) / (float)wh;
 #if HULK_SINK_OVERLAY
+    unsigned own = m_presentProgram;               // (wedr1: the runner's present program, the overlays' too)
+    if (s_quality.presentProgram != kNone)
+        m_presentProgram = s_quality.presentProgram;
     if (s_presentSource != kNone) {
         fullQuad(view, s_presentSource, BGFX_SAMPLER_POINT, x0, y0, x1, y1);
         s_presentSource = kNone;
@@ -700,6 +720,7 @@ void BgfxSink::present(const SinkPresent& p)
 #endif
 #if HULK_SINK_OVERLAY
     drawOverlay(view, ww, wh);
+    m_presentProgram = own;
 #endif
 }
 
@@ -733,6 +754,37 @@ extern "C" uint32_t hulk_gfx_sink_targets(uint32_t hdr, uint32_t depthRead)
     return s_quality.hdr != s_quality.hdrMade || s_quality.depthRead != s_quality.depthReadMade;
 }
 extern "C" uint32_t hulk_gfx_sink_scene_hdr() { return s_quality.hdrReal; }
+// wedr1 (run/app/edr.cpp): the back buffer in half floats with extended range (Metal: CAMetalLayer EDR), from the next
+// frame; 0: as before (bgfx's default format). Returns 0 when this renderer has no such back buffer, 1 when bgfx makes
+// the layer EDR itself (BGFX_CAPS_HDR10: the main screen had headroom at start-up), 2 when the caller must (bgfx drops
+// the HDR10 flag without the cap, and its Metal renderer remakes the swap chain only for a change of size or flags, not
+// of format: the swap chain is made a pixel narrower for one frame, hulk_gfx_sink_back_buffer_tick puts it back)
+extern "C" uint32_t hulk_gfx_sink_back_buffer_edr(uint32_t on)
+{
+    const bgfx::Caps* c = bgfx::getCaps();
+    if (on && !(c && (c->formats[bgfx::TextureFormat::RGBA16F] & BGFX_CAPS_FORMAT_TEXTURE_BACKBUFFER)))
+        return 0;
+    bool cap = c && (c->supported & BGFX_CAPS_HDR10);
+    if ((on ? 1u : 0u) != s_quality.edr) {
+        s_quality.edr = on ? 1 : 0;
+        s_quality.edrNudge = cap ? 0 : 1;
+        if (s_quality.width && s_quality.height)
+            backBufferReset(s_quality.width, s_quality.height);
+    }
+    return cap ? 1 : 2;
+}
+// (each frame) the swap chain back at its size after a format change without the HDR10 cap
+extern "C" void hulk_gfx_sink_back_buffer_tick()
+{
+    if (s_quality.edrNudge == 1) {
+        s_quality.edrNudge = 0;
+        if (s_quality.width && s_quality.height)
+            backBufferReset(s_quality.width, s_quality.height);
+    }
+}
+// wedr1: the program the present and the overlays draw with (a runner program with the sink's sampler s_pddiPresent
+// and vertex layout: position, uv), kNone: the sink's own
+extern "C" void hulk_gfx_sink_present_program(uint32_t program) { s_quality.presentProgram = program; }
 // the scene target's frame buffer and textures (the runner's own passes draw into it before the present)
 extern "C" void hulk_gfx_sink_scene_handles(uint32_t* fb, uint32_t* colour, uint32_t* depth, uint32_t* samples)
 {

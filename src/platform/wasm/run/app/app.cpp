@@ -75,6 +75,12 @@ static void cbScreenshot(const char* path, uint32_t w, uint32_t h, uint32_t pitc
     fprintf(stderr, "hulk-app: screenshot %s %ux%u\n", path, w, h);
 }
 static const hulk_gfx_callbacks s_callbacks = {cbLog, cbFatal, cbScreenshot};
+// wedr1 (edr.cpp): its screenshots of the EDR back buffer, as SDR (the float frame goes beside them)
+extern "C" void hulk_app_write_shot(const char* path, uint32_t w, uint32_t h, uint32_t pitch, uint32_t bgra,
+                                    const void* data, uint32_t yflip)
+{
+    cbScreenshot(path, w, h, pitch, bgra, data, yflip);
+}
 
 // ------------------------------------------------------------------------------------------- transient vertices
 static SinkVertex* s_pendingHost;
@@ -94,6 +100,7 @@ static void flush()
 }
 
 static void* s_window;
+extern "C" void* hulk_app_window() { return s_window; }       // (wedr1, edr.cpp: the screen's headroom)
 
 // ------------------------------------------------------------------------------------------- the module's ids (wroll1)
 // The module names sink objects by its own ids (vids: src/platform/wasm/gfx/gfx.c "resources"), so the game state

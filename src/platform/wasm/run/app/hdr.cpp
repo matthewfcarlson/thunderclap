@@ -4,13 +4,16 @@
 // runner tone maps the scene back into the displayable range, in views of its own between the game's (rm::viewsBefore):
 // the light above 1 is blurred into a glow at a quarter size, then the scene plus the glow is rolled off above a knee
 // (run/app/shaders/fs_rm_tonemap.sc). The game's bloom, colour pass, overlay (motion trail), fader and HUD then draw
-// as they always do, on top. Output only: nothing here reads or writes the module's memory.
+// as they always do, on top. wedr1 (HDR Output, edr.cpp): with an EDR back buffer the same views also write the gain
+// that takes this SDR picture to the screen's extended range (fs_rm_edrgain.sc; hud.cpp applies it at the present).
+// Output only: nothing here reads or writes the module's memory.
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 
 #include <bgfx/bgfx.h>
 
+#include "edr.h"
 #include "grade.h"
 #include "pddi/bgfx_bridge.h"
 #include "rm_pass.h"
@@ -97,8 +100,11 @@ class HdrPass final : public rm::Pass {
         bool glow = m_glow > 0.0f && bright != rm::kNoHandle && blur != rm::kNoHandle &&
                     m_a.ensure(w / 4, h / 4, bgfx::TextureFormat::RGBA16F) &&
                     m_b.ensure(w / 4, h / 4, bgfx::TextureFormat::RGBA16F);
-        uint16_t v[4];
-        if (!rm::viewsBefore(pass, glow ? 4 : 1, v))
+        // wedr1: the EDR gain beside the tone map (an R16F target of the scene's size)
+        bool edr = rm::edrActive() && m_gain.ensure(w, h, bgfx::TextureFormat::R16F) &&
+                   rm::program("vs_rm_quad", "fs_rm_edrgain") != rm::kNoHandle;
+        uint16_t v[5];
+        if (!rm::viewsBefore(pass, (glow ? 4 : 1) + (edr ? 1 : 0), v))
             return;
         const uint64_t write = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A;
         const uint32_t lin = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
@@ -126,6 +132,21 @@ class HdrPass final : public rm::Pass {
             k = 3;
         }
         float t[4] = {m_knee, m_glow, glow ? 1.0f : 0.0f, 0};
+        if (edr) {
+            float e[4] = {m_knee, m_glow, glow ? 1.0f : 0.0f, rm::edrPeak()};
+            float e1[4] = {rm::edrTest() ? 1.0f : 0.0f, 0, 0, 0};
+            rm::viewInto(v[k], m_gain.fb, w, h);
+            rm::texture(0, m_copy.tex, lin | BGFX_SAMPLER_POINT);
+            if (glow)
+                rm::texture(1, m_a.tex, lin);
+            else
+                rm::texture(1, m_copy.tex, lin);
+            rm::uniform("u_rmPost0", e);
+            rm::uniform("u_rmPost1", e1);
+            rm::quad(v[k], rm::program("vs_rm_quad", "fs_rm_edrgain"), write);
+            rm::edrSetGain(m_gain.tex);
+            k++;
+        }
         rm::viewInto(v[k], (uint16_t)fb, w, h);
         rm::texture(0, m_copy.tex, lin | BGFX_SAMPLER_POINT);
         if (glow)
@@ -172,7 +193,7 @@ class HdrPass final : public rm::Pass {
     int m_on = 0;
     bool m_done = false, m_scene = false;
     float m_knee = 0.8f, m_glow = 0.35f, m_threshold = 1.0f;
-    rm::Target m_copy, m_a, m_b;
+    rm::Target m_copy, m_a, m_b, m_gain;
     unsigned m_frames = 0, m_mapped = 0;
 };
 HULK_RM_REGISTER_PASS(HdrPass);

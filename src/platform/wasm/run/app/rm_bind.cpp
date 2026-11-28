@@ -62,6 +62,7 @@ struct Known {
 const Known kKnown[] = {
     {"s_rmShadow", 4, kCompare},  {"s_rmCity", 5, kColour},      {"s_rmSoftDepth", 6, kColour},
     {"s_rmDecalDepth", 6, kColour}, {"s_rmWaterScene", 4, kColour}, {"s_rmWaterDepth", 5, kColour},
+    {"s_pddiPresent", 0, kColour},      // (wedr1: fs_rm_edrout.sc, the sink's present sampler)
 };
 // s_rmTexN / s_pddiTexN are at stage N; false: a sampler with no known stage
 bool stageOf(const char* name, uint8_t* stage, uint8_t* kind)
