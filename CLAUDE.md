@@ -806,6 +806,14 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   The game's string table holds about 2,300 entries (loader 0x000f7a80 stops silently at its cap) and the disc's
   str_en.txt uses 2,075: every string fe_options.c adds (row labels, choices, move text) counts, and strings past the
   cap show as raw ids (`TBS_PORT_...`). Share choice ids across rows (`TBS_PORT_DIGIT_*`, wnet1). The table comes from heap 0 (core::MemoryAllocatorMalloc, the arena), not a dl heap; the loader 0x000f7a80 also fills the subtitle tables (900/250). `hulk: strings: N of CAP ...` lines log each load (FULL = strings lost); `HULK_STR_CAP=N` forces a size (wstr1).
+  Join transfer (wcoop3b, protocol 3): the join's acknowledgement carries the first missing chunk plus a 256-chunk window
+  ending at the newest chunk received; its loss is timed out / settled in the round, and the rate follows the path's
+  learnt random loss. A loss line over 100% or a transfer stuck at its floor rate is a window bug, not the network.
+  `COOP_LOOP_MB=28` gives coop_loop.sh the game's state size. The module's stdout/stderr reach the host a whole line per
+  write (native.c fd_write) and runner log lines are one write each (the game's unbuffered stderr came in 80-byte pieces).
+  Test peers poll the lobby every 700 ms (`HULK_COOP_POLL_MS`; the app idles at 6 s, ~7,500 unpaced frames). coop.c
+  removes leavers above the highest slot still playing. Co-op tests use a fresh app key (HULK_NET_KEY), never the
+  compiled-in one: a test folder's netplay-test.json is fetched with the job's outputs.
   Rollback ring (wroll2, D253, host/ring.c, docs/multiplayer.md §21): keyframes every K=5 frames at frame-end switches
   share unchanged 4 KB pages (42 MB for 30 frames on play3; 30 whole copies don't fit the 1.5 GB module memory); a
   rollback restores the newest keyframe at or before the frame and resimulates (<= 34 frames). `HULK_ROLLDEEP=A-B[+A-B]:D[:K]`
@@ -845,7 +853,7 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   outside loaded rooms beyond 238 units of the main actor unless +0x1d78 (never-expendable) is set: co-op Hulks set it.
   Leash 300 (the 20-slot limit, not memory). Knobs `HULK_HEAP_LOG=N`, `HULK_HEAP_LOG_FROM=F`, `HULK_HEAP_SCALE=P`,
   `HULK_COOP_FROM=F` (co-op inside a replay), `HULK_COOP_SPREAD=D[:N]`, `HULK_COOP_LEASH`, `HULK_COOP_STREAM=0`,
-  `HULK_STREAM_LOG=1|2`. `wasm_build_job --test coop:N:3`: the second guest never joins (on HEAD too, open).
+  `HULK_STREAM_LOG=1|2`. `coop:N:3`'s second guest starts once the first is in the game and the refused wrong-key peer has left (wcoop3).
   Soft particles (wfx1, docs/particles.md): particles.cpp swaps the game's camera-facing particle sprites (transient,
   unlit, kind 0, blended, no depth write, world pass) to vs_px_ff + fs_px_soft and reads a linear R32F depth copy made
   once a frame in a split view (a depth target is never sampled while attached). A runner fragment shader that changes the
