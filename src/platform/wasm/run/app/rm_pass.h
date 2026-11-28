@@ -191,8 +191,9 @@ extern const char* g_hookPass;                                    // the pass wh
 // program's samplers (stages 4 and 5) bound again, as bgfx drops texture bindings at each submit (every renderer)
 void lightingRebind(const hulk::pddi::DrawPacket& q);
 // wsweep2: a sink texture of a health orb's sprite and mesh (lighting.cpp's dynamic lights): the orbs are its lights,
-// the night lights leave them alone
-bool orbTexture(uint32_t sinkTexture);
+// the night lights leave them alone. wfire1: and drawn within 2 units of an orb (cam: camera space), since a pickup's
+// glow texture can be a fire's too
+bool orbAt(uint32_t sinkTexture, const float cam[3]);
 // wfx1 (particles.cpp): the same for a copy of a soft particle draw (its stages 4, 5 and 6); lightingRebind calls it
 void particlesRebind(const hulk::pddi::DrawPacket& q);
 // wlook3: the grass blades are drawn after ambient occlusion is applied (thin blades in the depth read as occluders:

@@ -808,11 +808,13 @@ shaders and harness from a workspace", wtool1):
   LIGHTING, 6 two-sided: Hulk and the characters in play3) and the skin programs get a per-pixel program: the faithful
   transform, then the same light model in the fragment shader, then the faithful combiner (`fs_vp_stage.sh` included,
   one `fs_pxcmb_<hash>` per combiner key). The faithful shaders and the Wine image are untouched.
-- **Dynamic Lights: Off (Original) / Health Orbs** (`dyn_lights`). Each health orb (found by its pair of draws: sprite +
+- **Dynamic Lights: Off (Original) / Orbs and Fire** (`dyn_lights`). Each health orb (found by its pair of draws: sprite +
   14-vertex mesh, additive, same texture) is a green point light (radius 8) on the opaque draws of the world's pass
   near it, the baked world included (added to the vertex colour before the texture). Lights are kept in world space
   (the frame's view from the static world draws' modelview) and applied from the next presented frame's view; only
   draws whose prim buffer's bounding sphere meets a light take the per-pixel program.
+  wfire1: fires and explosions (warm additive particle glows) cast a flickering fire-coloured light whose strength and
+  reach follow the glows' power, through the Night Lights' tiled list (docs/lighting.md "Fire").
 - Never changed: occlusion-query draws, 2D/orthographic views, blended draws (as receivers), refraction/proximity.
 - **Checks**: checkpoint records byte-identical for the 8,000-frame scripted run (HULK_INPUT) with both off and on;
   play3 on Metal to 19,010 (the tutorial's and the city's orbs) off and on: records identical; play3 with `null` to

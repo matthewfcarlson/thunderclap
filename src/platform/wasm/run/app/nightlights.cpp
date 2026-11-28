@@ -18,6 +18,10 @@
 // of building facades whose glass (the facade's alpha) is lit, read once per building buffer; and headlights, a cone
 // at the other end of every car whose tail light glows are drawn (tail lights become backward spots).
 //
+// wfire1 adds fires (Dynamic Lights: Orbs and Fire, with or without the Night Lights): the warm additive particle
+// glows of fires and explosions as short-lived, flickering fire-coloured lights in the same list (fireGlow below,
+// docs/lighting.md "Fire").
+//
 // Output only: nothing here reads or writes the module's memory; lights are render state rebuilt from the stream.
 #include "nightlights.h"
 
@@ -35,6 +39,7 @@
 #include <bgfx/bgfx.h>
 
 #include "pddi/bgfx_bridge.h"
+#include "interp.h"
 #include "rm_pass.h"
 #include "texpack.h"
 
@@ -100,13 +105,26 @@ class NightLightsPass final : public rm::Pass {
             sscanf(e, "%f,%f,%f,%f,%f,%f", &m_headK, &m_headR, &m_headCos, &m_headTilt, &m_tailK, &m_tailR);
         if (const char* e = getenv("HULK_NIGHT_SHOPS"))
             sscanf(e, "%f,%f,%f,%f,%f", &m_shopK, &m_shopR, &m_shopFar, &m_shopLit, &m_shopHeight);
+        // wfire1: the fires' and explosions' light is the dynamic lights' (Dynamic Lights: Orbs and Fire)
+        int fire = s[rm::kDynLights] != 0;
+        if (fire != m_fireOn)
+            fprintf(stderr, "hulk-app: fire lights %s\n", fire ? "on" : "off");
+        m_fireOn = fire;
+        // HULK_FIRE=strength,dayShare,radius,maxRadius,power,flicker (development tuning)
+        if (const char* e = getenv("HULK_FIRE"))
+            sscanf(e, "%f,%f,%f,%f,%f,%f", &m_fireK, &m_fireDay, &m_fireR, &m_fireMaxR, &m_fireP0, &m_flicker);
         if (!m_on)
-            m_cache.clear(), m_count = 0;
+            m_cache.clear();
+        if (!m_fireOn)
+            m_fires.clear();
+        if (!m_on && !m_fireOn)
+            m_count = 0;
     }
     void late(DrawPacket& p) override
     {
         if (p.viewMode != 0)
             return;                                 // (the camera and fog are tracked with the pass off too: atmosphere.cpp)
+        m_frame = p.frame;
         if (!m_haveView && takeView(p)) {
             dumpOn(p.frame);
             m_haveView = m_viewKnown = true;
@@ -118,10 +136,14 @@ class NightLightsPass final : public rm::Pass {
         if (!p.state.blend && p.state.depthWrite && p.fog && p.vertexProgram == 0 && !p.lighting &&
             (p.shaderKind == 1 || p.shaderKind == 2) && rm::currentGamePass() == m_worldPass)
             m_fogSum[0] += p.frag[1][0], m_fogSum[1] += p.frag[1][1], m_fogSum[2] += p.frag[1][2], m_fogN++;
-        if (m_haveView && m_on && !m_abOff) {
-            car(p);
-            building(p);
-            source(p);
+        if (m_haveView && !m_abOff) {
+            bool fire = m_fireOn && fireGlow(p);         // (wfire1: a fire's glow lights as fire, never as a lamp)
+            if (m_on) {
+                car(p);
+                building(p);
+                if (!fire || steadyAt(m_firePos))      // (a lamp's warm glow: still a lamp)
+                    source(p);
+            }
         }
     }
     void vertices(uint32_t sinkBuffer, const SinkVertexData& d) override
@@ -208,7 +230,7 @@ class NightLightsPass final : public rm::Pass {
     }
 
     // ---- for lighting.cpp and atmosphere.cpp
-    bool active() const { return m_on && !m_abOff && m_count > 0; }
+    bool active() const { return (m_on || m_fireOn) && !m_abOff && m_count > 0; }
     bool touch(const float c[3], float r) const
     {
         if (!active())
@@ -303,6 +325,235 @@ class NightLightsPass final : public rm::Pass {
             c[i] = m_view[i][0] * w[0] + m_view[i][1] * w[1] + m_view[i][2] * w[2] + m_view[i][3];
     }
 
+    // ---- wfire1 (docs/lighting.md "Fire"): fires and explosions. The game draws them as additive particles of the
+    // world pass (transient camera-facing quads, fixed function, unlit): flame batches (play3: texture 1156, 60-100 quads
+    // a draw, vertex colour ~0.4 / 0.3 / 0.2), a halo sprite over each fire (1205, ~14 units), fireball and flash
+    // sprites (1186, 1 / 0.86 / 0.49), embers and sparks. Their emitted light is the texture's mean (premultiplied)
+    // x the vertex colour (x its alpha when blended src-alpha / one) x the quad's area: a fire's power, summed over the
+    // glows within reach of each other. A warm hue (red the largest, green 0.3-0.92 of it, blue at most 0.7 of it)
+    // makes a glow a fire's: the city's lamps are white (1 / 0.98 / 0.89), tail lights red, the orbs green.
+    // A fire's light is its own, not the glows' hue: a flame's colour (orange-red), hotter while its power rises (a
+    // flash), redder as it dies; its strength and reach follow the power frame by frame (a flash lives as long as its
+    // sprites, a few frames after them), with a flicker of its own (render time: the same at any display rate).
+    struct FireFound {
+        float pos[3];                                   // world space, power-weighted
+        float power, extent;
+        bool particles;                                 // (a batch of quads: a flame, not a lone sprite)
+    };
+    struct Fire {
+        float pos[3];
+        float power = 0, peak = 0, rise = 0, extent = 0, pMin = 1e30f, pMax = 0;
+        uint32_t seen = 0, unseen = 0;
+        float phase = 0;
+        bool particles = false;
+    };
+    // a warm additive glow of the world pass: a fire's (its power into this frame's fires); false: not a fire's
+    bool fireGlow(const DrawPacket& p)
+    {
+        if (!p.state.blend || p.state.dstBlend != kBlendOne || p.state.blendOp != kBlendAdd || !p.state.depthTest ||
+            p.vertexProgram != 0 || p.lighting || p.query != kSinkNone || p.state.stencil || p.transient == kSinkNone ||
+            (p.state.prim != 0 && p.state.prim != 1) || rm::currentGamePass() != m_worldPass || !p.vertexConstants ||
+            p.vertexConstantCount < 4)
+            return false;
+        bool srcAlpha = p.state.srcBlend == kBlendSrcAlpha;
+        if (p.state.srcBlend != kBlendOne && !srcAlpha)
+            return false;
+        float tex[4];
+        if (!p.stage[0].ordinal || p.stage[0].texture == kSinkNone || !texpack_mean(p.stage[0].ordinal, tex))
+            return false;
+        uint32_t n = 0;
+        const SinkVertex* v = rm::transientVertices(p, &n);
+        if (!v || p.vertexCount < 3 || n < p.vertexCount)
+            return false;
+        n = p.vertexCount;
+        const float* c = p.vertexConstants;
+        double e[3] = {0, 0, 0}, w = 0, at[3] = {0, 0, 0};
+        float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+        uint32_t tris = p.state.prim == 0 ? n / 3 : n - 2;
+        for (uint32_t t = 0; t < tris; t++) {
+            uint32_t i0 = p.state.prim == 0 ? 3 * t : t;
+            float q[3][3];
+            double col[3] = {0, 0, 0};
+            for (int j = 0; j < 3; j++) {
+                const SinkVertex& x = v[i0 + j];
+                for (int i = 0; i < 3; i++)
+                    q[j][i] = c[4 * i] * x.pos[0] + c[4 * i + 1] * x.pos[1] + c[4 * i + 2] * x.pos[2] + c[4 * i + 3];
+                for (int i = 0; i < 3; i++)
+                    lo[i] = fminf(lo[i], q[j][i]), hi[i] = fmaxf(hi[i], q[j][i]);
+                double a = srcAlpha ? (x.colour0 >> 24 & 255) / 255.0 : 1.0;
+                col[0] += a * (x.colour0 >> 16 & 255) / 255.0, col[1] += a * (x.colour0 >> 8 & 255) / 255.0,
+                col[2] += a * (x.colour0 & 255) / 255.0;
+            }
+            float u[3], k[3];
+            for (int i = 0; i < 3; i++)
+                u[i] = q[1][i] - q[0][i], k[i] = q[2][i] - q[0][i];
+            float cx = u[1] * k[2] - u[2] * k[1], cy = u[2] * k[0] - u[0] * k[2], cz = u[0] * k[1] - u[1] * k[0];
+            double area = 0.5 * sqrt((double)cx * cx + (double)cy * cy + (double)cz * cz);
+            double l = 0;
+            for (int i = 0; i < 3; i++)
+                e[i] += tex[i] * col[i] / 3.0 * area, l += tex[i] * col[i] / 3.0;
+            for (int i = 0; i < 3; i++)
+                at[i] += l * area * (q[0][i] + q[1][i] + q[2][i]) / 3.0;
+            w += l * area;
+        }
+        double mx = fmax(e[0], fmax(e[1], e[2]));
+        if (mx <= 0 || w <= 0 || e[0] < mx)
+            return false;
+        double g = e[1] / mx, b = e[2] / mx;
+        if (g < 0.3 || g > 0.92 || b > 0.7 || b > g)
+            return false;                               // (not warm: a lamp, a tail light, an orb, smoke's glow)
+        float centre[3] = {(float)(at[0] / w), (float)(at[1] / w), (float)(at[2] / w)};
+        float extent = fmaxf(hi[0] - lo[0], fmaxf(hi[1] - lo[1], hi[2] - lo[2]));
+        if (centre[0] * centre[0] + centre[1] * centre[1] + centre[2] * centre[2] > 200.0f * 200.0f || extent > 60.0f ||
+            rm::orbAt(p.stage[0].texture, centre))
+            return false;                               // (an orb's glow: a pickup's light is the orbs')
+        FireFound f;
+        toWorld(centre, f.pos);
+        memcpy(m_firePos, f.pos, sizeof m_firePos);
+        f.power = (float)(0.2126 * e[0] + 0.7152 * e[1] + 0.0722 * e[2]);
+        f.extent = extent;
+        f.particles = tris > 4;
+        if (fireLogNow())
+            fprintf(stderr, "fire f%u d%u tex%u n%u power %.2f hue 1/%.2f/%.2f extent %.1f cam %.1f %.1f %.1f\n", p.frame,
+                    p.drawIndex, p.stage[0].ordinal, n, f.power, g, b, extent, centre[0], centre[1], centre[2]);
+        // the glows of one fire: one light
+        for (FireFound& o : m_fireFound) {
+            float dx = o.pos[0] - f.pos[0], dy = o.pos[1] - f.pos[1], dz = o.pos[2] - f.pos[2];
+            float lim = 2.0f + 0.5f * fmaxf(o.extent, f.extent);
+            if (dx * dx + dy * dy + dz * dz < lim * lim) {
+                float t = f.power / (o.power + f.power);
+                for (int i = 0; i < 3; i++)
+                    o.pos[i] += t * (f.pos[i] - o.pos[i]);
+                o.power += f.power;
+                o.extent = fmaxf(o.extent, f.extent);
+                o.particles |= f.particles;
+                return true;
+            }
+        }
+        if (m_fireFound.size() < 64)
+            m_fireFound.push_back(f);
+        return true;
+    }
+    // the frame's fires into the tracked ones: power up fast, down a little slower; gone a few frames after its glows
+    void fireFrame()
+    {
+        for (Fire& f : m_fires)
+            f.unseen++;
+        for (const FireFound& g : m_fireFound) {
+            Fire* best = nullptr;
+            float bd = 1e30f;
+            for (Fire& f : m_fires) {
+                float dx = f.pos[0] - g.pos[0], dy = f.pos[1] - g.pos[1], dz = f.pos[2] - g.pos[2];
+                float d2 = dx * dx + dy * dy + dz * dz, lim = 3.0f + 0.5f * fmaxf(f.extent, g.extent);
+                if (d2 < lim * lim && d2 < bd && f.unseen > 0)
+                    bd = d2, best = &f;
+            }
+            if (!best) {
+                if (m_fires.size() >= 64)
+                    continue;
+                m_fires.push_back(Fire());
+                best = &m_fires.back();
+                memcpy(best->pos, g.pos, sizeof best->pos);
+                best->phase = 6.2832f * hash3(g.pos[0], g.pos[1], g.pos[2], 7);
+            }
+            Fire& f = *best;
+            float before = f.power;
+            f.power += (g.power - f.power) * (g.power > f.power ? 0.6f : 0.4f);
+            f.rise = before > 0 ? fmaxf(0.0f, (f.power - before) / before) : 1.0f;
+            for (int i = 0; i < 3; i++)
+                f.pos[i] += 0.5f * (g.pos[i] - f.pos[i]);
+            f.extent = g.extent;
+            f.particles |= g.particles;
+            f.seen++, f.unseen = 0;
+            f.pMin = fminf(f.pMin, g.power), f.pMax = fmaxf(f.pMax, g.power);
+        }
+        for (size_t i = 0; i < m_fires.size();) {
+            Fire& f = m_fires[i];
+            if (f.unseen)
+                f.power *= 0.55f, f.rise = 0;
+            f.peak = fmaxf(f.peak * 0.995f, f.power);
+            if (f.unseen > 12 || f.power < 0.01f * m_fireP0) {
+                m_fires[i] = m_fires.back();
+                m_fires.pop_back();
+                continue;
+            }
+            i++;
+        }
+        if (m_fireLog && !m_fires.empty() && (fireLogNow() || (m_fireLog == 1 && m_frame % 30 == 0))) {
+            float camW[3], zero[3] = {0, 0, 0};
+            toWorld(zero, camW);
+            fprintf(stderr, "fires f%u night %.2f:", m_frame, m_night);
+            for (const Fire& f : m_fires) {
+                float col[3] = {0, 0, 0}, r = 0;
+                fireLight(f, interp_display_time(), col, &r);
+                float d = sqrtf((f.pos[0] - camW[0]) * (f.pos[0] - camW[0]) + (f.pos[1] - camW[1]) * (f.pos[1] - camW[1]) +
+                                (f.pos[2] - camW[2]) * (f.pos[2] - camW[2]));
+                fprintf(stderr, " [d%.0f P%.1f pk%.1f r%.1f %.2f/%.2f/%.2f seen%u%s%s]", d, f.power, f.peak, r, col[0],
+                        col[1], col[2], f.seen, f.particles ? " flame" : "", fireLit(f) ? "" : " steady");
+            }
+            fprintf(stderr, "\n");
+        }
+        m_fireFound.clear();
+    }
+    // a fire lights once it is a fire: flames (a batch of quads), or glows whose power changes (a flash, a burst); a
+    // lone warm sprite of constant power for a second is a lamp's glow (a sodium lamp), not a fire
+    bool steadyAt(const float w[3]) const
+    {
+        for (const Fire& f : m_fires) {
+            float dx = f.pos[0] - w[0], dy = f.pos[1] - w[1], dz = f.pos[2] - w[2];
+            if (dx * dx + dy * dy + dz * dz < 4.0f && !fireLit(f))
+                return true;
+        }
+        return false;
+    }
+    float m_firePos[3] = {0, 0, 0};
+    static bool fireLit(const Fire& f)
+    {
+        return f.particles || f.seen < 30 || f.pMax > 1.1f * f.pMin;
+    }
+    // its light now: colour x strength (flicker, the time of day) and radius
+    bool fireLight(const Fire& f, double t, float col[3], float* r) const
+    {
+        if (!fireLit(f) || f.power <= 0.0f)
+            return false;
+        static const float kEmber[3] = {1.0f, 0.30f, 0.07f}, kFlame[3] = {1.0f, 0.48f, 0.15f},
+                           kFlash[3] = {1.0f, 0.68f, 0.38f};
+        float heat = f.peak > 0 ? fminf(1.0f, f.power / f.peak) : 1.0f;
+        float flash = fminf(1.0f, f.rise * 2.0f);
+        float x = f.power / m_fireP0;
+        float fl = (float)(0.5 * sin(6.2832 * 7.3 * t + f.phase) + 0.3 * sin(6.2832 * 11.9 * t + 2.1 * f.phase) +
+                           0.2 * sin(6.2832 * 17.7 * t + 3.7 * f.phase));
+        // (the strength grows as the square root of the power, the reach too: a burning car lights the street
+        // around it, a helicopter's explosion 25 units up still reaches the ground; at most 3x)
+        float k = m_fireK * fminf(sqrtf(x), 3.0f) * (1.0f + m_flicker * fl) *
+                  (m_fireDay + (1.0f - m_fireDay) * fmaxf(0.0f, m_night));
+        for (int i = 0; i < 3; i++) {
+            float base = kEmber[i] + (kFlame[i] - kEmber[i]) * heat;
+            col[i] = k * (base + (kFlash[i] - base) * flash);
+        }
+        *r = fminf(m_fireMaxR, fmaxf(4.0f, m_fireR * sqrtf(x)));
+        return k > 0.002f;
+    }
+    std::vector<FireFound> m_fireFound;
+    std::vector<Fire> m_fires;
+    int m_fireOn = 0;
+    // HULK_FIRE_LOG=1 (the fires every 30 frames) | 2:A:B (every frame A..B, with each fire's glows)
+    int m_fireLog = envInt("HULK_FIRE_LOG");
+    uint32_t m_frame = 0;
+    bool fireLogNow() const
+    {
+        static unsigned a = 0, b = ~0u;
+        static bool read = false;
+        if (!read) {
+            read = true;
+            if (const char* e = getenv("HULK_FIRE_LOG"))
+                sscanf(e, "%*d:%u:%u", &a, &b);
+        }
+        return m_fireLog >= 2 && m_frame >= a && m_frame <= b;
+    }
+    // HULK_FIRE=strength,dayShare,radius,maxRadius,power,flicker
+    float m_fireK = 2.0f, m_fireDay = 1.0f, m_fireR = 10.0f, m_fireMaxR = 36.0f, m_fireP0 = 30.0f, m_flicker = 0.18f;
+
     // ---- sources: a glow of the world pass (additive onto the frame, unlit, depth tested, fixed function)
     void source(const DrawPacket& p)
     {
@@ -315,8 +566,7 @@ class NightLightsPass final : public rm::Pass {
         // wsweep2: a health orb's sprite or mesh is the dynamic lights' (lighting.cpp, the orb's own colour and
         // radius); as a night light too it lit the street around it a second time, lime (its texture's mean) and over
         // 10-18 units (play3 f41000: the street and smoke beside the fire)
-        if (rm::orbTexture(p.stage[0].texture))
-            return;
+        // (wfire1: an orb's texture where an orb is: the yellow pickups' glow texture is also the fires' halos')
         const float* c = p.vertexConstants;
         float centre[3], size = 0, vcol[3] = {1, 1, 1};
         if (p.transient != kSinkNone) {
@@ -354,7 +604,7 @@ class NightLightsPass final : public rm::Pass {
             memcpy(vcol, s.col, sizeof vcol);
         }
         float d2 = centre[0] * centre[0] + centre[1] * centre[1] + centre[2] * centre[2];
-        if (size < 0.05f || size > m_maxSize || d2 > 200.0f * 200.0f)
+        if (size < 0.05f || size > m_maxSize || d2 > 200.0f * 200.0f || rm::orbAt(p.stage[0].texture, centre))
             return;
         // the colour: the texture's mean (premultiplied by its alpha) x the vertex colour x the texture factor where
         // the combiner reads it; a glow drawn src-alpha/one also scales by the vertex alpha (ignored: hue only)
@@ -887,6 +1137,7 @@ class NightLightsPass final : public rm::Pass {
             fflush(m_dump);
         }
         m_found.clear();
+        fireFrame();
         m_carSum += m_cars.size();
         m_cars.clear();
         // the street's height: the lowest building foot drawn, kept low for a while (windows.cpp's rule)
@@ -918,7 +1169,8 @@ class NightLightsPass final : public rm::Pass {
     {
         m_placed = true;
         m_count = 0;
-        if (!m_on || m_abOff || (m_night <= 0.01f && m_dayStrength <= 0.0f)) {
+        bool city = m_on && (m_night > 0.01f || m_dayStrength > 0.0f);
+        if (m_abOff || (!city && !(m_fireOn && !m_fires.empty()))) {
             m_u[0][0] = 0;
             return;
         }
@@ -957,8 +1209,29 @@ class NightLightsPass final : public rm::Pass {
             for (int i = 0; i < 3; i++)
                 c[i] = l > 1e-9f ? c[i] / l : 0.0f;
         };
+        // wfire1: the fires first (few, near the action, short-lived: they never wait for a slot)
+        if (m_fireOn) {
+            double t = interp_display_time();
+            for (const Fire& f : m_fires) {
+                if (n >= 1024)
+                    break;
+                float col[3], r;
+                if (!fireLight(f, t, col, &r))
+                    continue;
+                Pick k = {};
+                toCam(f.pos, k.cam);
+                memcpy(k.bc, k.cam, sizeof k.bc);
+                k.r = k.br = r;
+                k.kind = kPoint;
+                if (!inFrustum(k.bc, k.br))
+                    continue;
+                memcpy(k.col, col, sizeof col);
+                k.score = 1e6f + f.power;
+                picks[n++] = k;
+            }
+        }
         for (const Cached& e : m_cache) {
-            if (e.fade <= 0.0f || n >= 1024)
+            if (!city || e.fade <= 0.0f || n >= 1024)
                 continue;
             Pick k = {};
             toCam(e.pos, k.cam);
@@ -991,7 +1264,7 @@ class NightLightsPass final : public rm::Pass {
         // wlook4: headlights. The game draws tail light glows but none at the front: a car whose tail lights are on
         // gets a headlight opposite each, a warm white cone along the road ahead
         for (const Cached& e : m_cache) {
-            if (e.fade <= 0.0f || e.car != kTail || !e.hasFront || n >= 1024 || m_headK <= 0)
+            if (!city || e.fade <= 0.0f || e.car != kTail || !e.hasFront || n >= 1024 || m_headK <= 0)
                 continue;
             Pick k = {};
             toCam(e.front, k.cam);
@@ -1018,7 +1291,7 @@ class NightLightsPass final : public rm::Pass {
         // wlook4: the shop fronts near the camera (at the street), faded out with distance
         float camW[3], zero[3] = {0, 0, 0};
         toWorld(zero, camW);
-        if (m_shopK > 0) {
+        if (city && m_shopK > 0) {
             for (const auto& bt : m_built) {
                 const Built& B = bt.second;
                 for (const Shop& sh : B.shops) {

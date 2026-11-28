@@ -38,9 +38,10 @@ At a vertex both give the same colour; between vertices the per-pixel light is s
 characters, round specular highlights). Draws the game counts pixels of (occlusion queries), 2D and orthographic views
 and the other vertex programs (refraction, proximity, two-sided) keep the faithful programs.
 
-## Dynamic lights (Dynamic Lights: Off (Original) / Health Orbs)
+## Dynamic lights (Dynamic Lights: Off (Original) / Orbs and Fire)
 
-Health orbs become point lights for the draws around them:
+Health orbs and the other glowing pickups become point lights for the draws around them, and fires and explosions
+cast a fire-coloured light ("Fire" below; wfire1):
 
 - **Finding them** (identification): in the draw stream, no game state read. An orb is drawn as a pair, twice a frame
   (two passes): a camera-facing sprite (6 transient vertices, already in camera space) and then a 14-vertex mesh with
@@ -61,8 +62,13 @@ Health orbs become point lights for the draws around them:
 - **Colour and day** (wsweep2): the light is the faithful sprite's mint green (0.4 / 1 / 0.5; it was 0.45 / 1 / 0.3,
   which read lime on the sand and the city's greenish streets), at full strength at night and 0.3 of it by day
   (rm::nightAmount: the sun's baked light already fills the ground; play3 f10000 showed a lime pool 8 units wide).
-  The Night Lights skip the orbs' textures (rm::orbTexture): they took an orb's sprite for a glow and lit it a second
-  time, lime and over 10-18 units (f41000). `HULK_LIGHT_ORB=strength,radius,day,r,g,b` tunes them.
+  The Night Lights skip an orb's glow (rm::orbAt): they took an orb's sprite for a glow and lit it a second time, lime
+  and over 10-18 units (f41000). wfire1: by the texture *and* the place (within 2 units of an orb found this frame or
+  the last): play3's yellow pickups use the grey glow texture 1205 that every fire's halo sprite uses too, so the
+  texture alone (wsweep2's rule) kept all fire halos out of the lights. A pickup whose sprite has a tint of its own
+  (vertex colours, saturation over 0.35: the yellow pickups' 0.67 / 0.55 / 0.09) lights in that hue; untinted sprites
+  (the health orbs: a green texture, white vertices) keep the orbs' mint (they lit the yellow pickups mint before).
+  `HULK_LIGHT_ORB=strength,radius,day,r,g,b` tunes them.
 - **Order within a frame:** the world is drawn before the effects, so a frame's orbs are known only after the ground
   is drawn. The lights are kept in world space and applied the next presented frame: each frame's camera (the view
   matrix) is taken from the first static world draw, whose modelview is the view. One presented frame of latency in
@@ -78,6 +84,37 @@ Health orbs become point lights for the draws around them:
   `HULK_LIGHT_ORB=strength,radius,day,r,g,b` tunes the lights (development). `HULK_LIGHT_TRACE=a:b`: one line for each presented frame a..b (counted from the
   start): the camera, the draws that took the lights, the orbs found (camera space) and the lights applied
   (build/wpol1/scripts/lt.py, lt2.py count the frames where a light goes off and on again).
+
+
+## Fire (wfire1; part of Dynamic Lights)
+
+Fires and explosions light the world around them in a fire's colour, flickering, for as long as their glows last.
+The lights go into the Night Lights' tiled list (nightlights.cpp, kind 0 points, rm_city.sh), so every per-pixel
+program takes them (the baked world, characters, cars) and the soft particles' smoke (fs_px_soft.sc) and the
+atmosphere's mist are lit by them; they are placed whenever Dynamic Lights is on, with Night Lights on or off, by day
+and at night. No shader changed.
+
+- **Finding them** (draw stream only): the game draws fire as additive particles of the world pass (transient
+  camera-facing quads, fixed function, unlit, one / one): in play3 flame batches (texture 1156, 60-100 quads a draw,
+  vertex colour ~0.4 / 0.3 / 0.2), a halo sprite over each fire (1205, ~14 units, 1 / 0.81 / 0.66), fireball and
+  flash sprites (1186, 1 / 0.86 / 0.49), embers and sparks (1193, 9490, 1196, 1182). A glow's emitted light is, per
+  triangle, the texture's mean (premultiplied) x its vertex colours (x their alpha when blended src-alpha / one) x its
+  area. A draw is a fire's when that light's hue is warm: red the largest, green 0.3-0.92 of it, blue at most 0.7 of
+  it and not above green. The city's lamps (1 / 0.98 / 0.89), tail lights (red), the orbs (green) and the smoke's
+  big warm-grey blobs (1174, blue 0.73-0.8 of red) are not. Glows within 2 units plus half their extent are one fire;
+  its power is the sum (luminance), its place the power-weighted centre (`HULK_FIRE_LOG=2:A:B` prints each glow).
+- **Life:** a fire is matched to last frame's within 3 units plus half its extent; its power follows the glows' up
+  fast (0.6 a frame) and down a little slower (0.4), and once its glows are gone it falls by 0.55 a frame (gone in a
+  few frames: a flash lives as long as its sprites). A lone warm sprite of constant power seen for a second (a sodium
+  lamp's glow, not a fire) is left to the Night Lights (`steady` in the log).
+- **Its light:** the colour is a flame's (1 / 0.48 / 0.15), towards an ember's (1 / 0.30 / 0.07) as the power falls
+  below its recent peak and towards a flash's (1 / 0.68 / 0.38) while it rises: the glows' own hue (yellow-white) is
+  not the light's. Strength 2 x sqrt(power / 30), at most 3x, and radius 10 x sqrt(power / 30) (4..36 units): a
+  burning car (power ~70) lights the street 18 units around, a helicopter exploding 25 units up (~1,000) still
+  reaches the ground. A flicker of +-18% (three sines, 7-18 Hz, a phase per fire) runs on render time
+  (interp_display_time: the same picture at any display rate). Same by day and at night (`HULK_FIRE=strength,
+  dayShare,radius,maxRadius,power,flicker`). The fires come first in the list (never crowded out by lamps).
+- Render-only: no game state is read or written; lights are rebuilt from the stream every presented frame.
 
 ## Characters (Character Lighting: Original / Enhanced)
 

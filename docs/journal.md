@@ -4146,3 +4146,30 @@ queue shots, the player's settings, TAA, 1280x960):
   started at once, and the host's 6 s idle lobby poll cost ~7,500 unpaced frames: it now starts once the first guest
   is in and the refused peer's leave reached the lobby, and test peers poll every 700 ms (HULK_COOP_POLL_MS).
 - Older builds: the hello already refuses any other build id; kProto 2 -> 3 says why ("another co-op protocol").
+
+## 2026-11-28 wfire1: fire light; the orbs' exclusion by place
+
+- **A shared glow texture is not an identity.** wsweep2 kept the health orbs' glows out of the Night Lights by texture
+  (rm::orbTexture). play3's yellow pickups are an orb-shaped pair (sprite + 14-vertex mesh) on the grey glow texture
+  1205, which is also the halo sprite over every fire (vertex colour 1 / 0.81 / 0.66, ~14 units): once a pickup had
+  been seen, no fire halo lit anything, and the pickups themselves were lit in the health orbs' mint. Now rm::orbAt
+  needs the texture *and* an orb within 2 units (this frame's, or the last frame's in this frame's camera), and a
+  pickup whose sprite carries its own tint (vertex colour saturation > 0.35) lights in that hue.
+- **Fire light** (docs/lighting.md "Fire"): fires and explosions are additive particle draws of the world pass (flame
+  batches 1156, halos 1205, fireballs 1186, embers 1193/9490/1196). Their emitted light per triangle is the
+  texture's premultiplied mean x vertex colour (x alpha for src-alpha) x area; a warm hue makes a draw a fire's
+  (lamps are 1 / 0.98 / 0.89, tail lights red, orbs green, the smoke's warm-grey 1174 blobs have blue 0.73-0.8 of
+  red). Glows within reach are one fire; it is tracked across frames (power up 0.6, down 0.4, x0.55 a frame once its
+  glows are gone) and lights as a flame (1 / 0.48 / 0.15; flash and ember tints by its rise and fall), strength
+  2 x sqrt(P/30) (max 3x), radius 10 x sqrt(P/30) (4-36), flicker +-18% on render time, day and night alike. Lights
+  go into the Night Lights' tiled list (kind 0) whenever Dynamic Lights is on (now "Orbs and Fire"); no shader change.
+  Burning rooftop fires measure P 60-80, helicopter explosions up to ~1,700.
+- f41000's wet street under the fireball (1280x960 box 640,620-1000,760): G-R +11 -> +7 (faithful -5; fire alone
+  -10); the rest is the five health orbs around it (with orb strength 0: +2). Reflections, bloom and the grade only
+  amplify the street's hue; left as they are. Daytime: the crashed helicopter's fire at f7770 now pools orange on the
+  concrete (lower half G-R -2 -> -5), f6884's explosion warms the sand; explosions 170 units out (f7114) light
+  nothing near, as they should. Night f38280/f40560: G-R +5 -> -2, +9 -> +4.
+- Checks: play3 null records identical to HEAD's to 60,000 (112595, control 112579); HULK_RM_BIND_CHECK=1 with
+  HULK_HUD_RES=2 to 56,000 reports 0 unbound (112596); Metal shots 112591 (ctl vs cand), 112593 (faithful), 112594
+  (fire only), 112599. Cost (HULK_NIGHT_AB=30, 1280x960, play3 to 56,000, mac2/studio): fires alone (Night Lights
+  off) 0.11 ms GPU, render thread +0.00 (112598); the whole pass with the city lights 0.53 ms (112597).

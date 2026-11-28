@@ -1,5 +1,6 @@
 // The app's lighting passes (wlight1, docs/lighting.md): per-pixel lighting of the game's lit draws, and dynamic
-// lights from glowing pickups (health orbs) that light the draws around them, the baked world included.
+// lights from glowing pickups (health orbs) that light the draws around them, the baked world included (the fires'
+// light is nightlights.cpp's, wfire1).
 //
 // Both are runner passes (rm_pass.h): a draw keeps its packet, constants, textures and state; only its program is
 // swapped for a per-pixel one from run/app/shaders (tools/rm_shaders.py), whose fragment shader evaluates the lights the
@@ -154,7 +155,7 @@ class LightingPass final : public rm::Pass {
                    &m_orbColour[2]);
         if (s[rm::kLighting] != m_perPixel || s[rm::kDynLights] != m_dynMode)
             fprintf(stderr, "hulk-app: lighting %s, dynamic lights %s\n", s[rm::kLighting] ? "per-pixel" : "original",
-                    s[rm::kDynLights] ? "health orbs" : "off");
+                    s[rm::kDynLights] ? "orbs and fire" : "off");
         m_perPixel = s[rm::kLighting];
         m_dynMode = s[rm::kDynLights];
         if (s[rm::kCharLight] != m_char)
@@ -513,16 +514,39 @@ class LightingPass final : public rm::Pass {
         uint64_t sig;
         float pos[3];
     } m_mesh = {};                          // an unknown orb-like mesh drawn just before (its sprite may follow)
-    void learn(uint64_t sig);
-    void orb(const float pos[3], Light* l, uint32_t frame);
+    void learn(uint64_t sig, const float col[3]);
+    void orb(const float pos[3], Light* l, uint32_t frame, uint64_t sig);
+    void tintOfSprite(const DrawPacket& p, float col[3]);
+    struct Tint { float c[3]; };
+    std::unordered_map<uint64_t, Tint> m_orbTint;      // (an orb mesh whose sprite is tinted: its light's colour)
+    float m_spriteCol[3] = {-1.0f, -1.0f, -1.0f};
   public:
-    bool orbTexture(uint32_t t) const
+    // wfire1: an orb's texture drawn where an orb is (this frame's, or the last frame's in this frame's camera): the
+    // glow texture of play3's yellow pickups (1205) is also the fires' halos', which are not orbs
+    bool orbAt(uint32_t t, const float cam[3]) const
     {
         if (!m_dynMode || m_abOff)
             return false;
+        bool tex = false;
         for (uint64_t s : m_orbSigs)
-            if ((uint32_t)s == t)
+            tex |= (uint32_t)s == t;
+        if (!tex)
+            return false;
+        auto close = [&](const float* q) {
+            float dx = q[0] - cam[0], dy = q[1] - cam[1], dz = q[2] - cam[2];
+            return dx * dx + dy * dy + dz * dz < 2.0f * 2.0f;
+        };
+        for (const Light& f : m_found)
+            if (close(f.pos))
                 return true;
+        if (m_viewKnown)
+            for (const Light& w : m_world) {
+                float c[3];
+                for (int i = 0; i < 3; i++)
+                    c[i] = m_view[i][0] * w.pos[0] + m_view[i][1] * w.pos[1] + m_view[i][2] * w.pos[2] + m_view[i][3];
+                if (close(c))
+                    return true;
+            }
         return false;
     }
   private:
@@ -573,6 +597,8 @@ bool LightingPass::glow(const DrawPacket& p, Light* l)
                     p.state.blendOp == kBlendAdd && p.vertexProgram == 0 && !p.lighting && p.viewMode == 0;
     uint32_t sprite = m_sprite;
     m_sprite = kSinkNone;
+    float spriteCol[3];
+    memcpy(spriteCol, m_spriteCol, sizeof spriteCol);
     PendingMesh mesh = m_mesh;
     m_mesh.on = false;
     if (!additive)
@@ -581,9 +607,10 @@ bool LightingPass::glow(const DrawPacket& p, Light* l)
         if (p.vertexCount != 6)
             return false;
         m_sprite = p.stage[0].texture;
+        tintOfSprite(p, m_spriteCol);
         if (mesh.on && mesh.texture == p.stage[0].texture) {      // (the pair the other way round: mesh, sprite)
-            learn(mesh.sig);
-            orb(mesh.pos, l, p.frame);
+            learn(mesh.sig, m_spriteCol);
+            orb(mesh.pos, l, p.frame, mesh.sig);
             return true;
         }
         return false;
@@ -600,20 +627,43 @@ bool LightingPass::glow(const DrawPacket& p, Light* l)
             memcpy(m_mesh.pos, pos, sizeof pos);
             return false;
         }
-        learn(sig);
+        learn(sig, spriteCol);
     }
-    orb(pos, l, p.frame);
+    orb(pos, l, p.frame, sig);
     return true;
 }
 
-void LightingPass::learn(uint64_t sig)
+// wfire1: a pickup's sprite with a tint of its own (its vertex colours: play3's yellow pickups, the grey glow texture
+// 1205 that the fires' halos also use, vertex colour 0.67 / 0.55 / 0.09) lights in that hue; an untinted sprite (the
+// health orbs: a green texture, white vertices) in the orbs' colour (rgb < 0: none of its own)
+void LightingPass::tintOfSprite(const DrawPacket& p, float col[3])
+{
+    col[0] = col[1] = col[2] = -1.0f;
+    uint32_t n = 0;
+    const SinkVertex* v = rm::transientVertices(p, &n);
+    if (!v || n < p.vertexCount || !p.vertexCount)
+        return;
+    double c[3] = {0, 0, 0};
+    for (uint32_t i = 0; i < p.vertexCount; i++)
+        c[0] += (v[i].colour0 >> 16 & 255) / 255.0, c[1] += (v[i].colour0 >> 8 & 255) / 255.0,
+        c[2] += (v[i].colour0 & 255) / 255.0;
+    float mx = (float)fmax(c[0], fmax(c[1], c[2])), mn = (float)fmin(c[0], fmin(c[1], c[2]));
+    if (mx <= 0 || 1.0f - mn / mx < 0.35f)
+        return;
+    for (int k = 0; k < 3; k++)
+        col[k] = (float)c[k] / mx;
+}
+
+void LightingPass::learn(uint64_t sig, const float col[3])
 {
     if (m_orbSigs.size() < 64 && std::find(m_orbSigs.begin(), m_orbSigs.end(), sig) == m_orbSigs.end())
         m_orbSigs.push_back(sig);
+    if (col[0] >= 0.0f)
+        memcpy(m_orbTint[sig].c, col, sizeof(float) * 3);
 }
 
-// the orb's light: at the mesh's translation (camera space), the health orbs' green
-void LightingPass::orb(const float pos[3], Light* l, uint32_t frame)
+// the orb's light: at the mesh's translation (camera space), the health orbs' green (a tinted pickup: its own hue)
+void LightingPass::orb(const float pos[3], Light* l, uint32_t frame, uint64_t sig)
 {
     memcpy(l->pos, pos, sizeof l->pos);
     l->radius = m_dynRadius;
@@ -621,6 +671,9 @@ void LightingPass::orb(const float pos[3], Light* l, uint32_t frame)
     if (logOn() && logged < 40 && (frame % 50) == 0)
         logged++, fprintf(stderr, "hulk-app: lighting: orb f%u at %.2f %.2f %.2f\n", frame, pos[0], pos[1], pos[2]);
     l->colour[0] = m_orbColour[0], l->colour[1] = m_orbColour[1], l->colour[2] = m_orbColour[2], l->colour[3] = 1.0f;
+    auto it = m_orbTint.find(sig);
+    if (it != m_orbTint.end())
+        memcpy(l->colour, it->second.c, sizeof(float) * 3);
 }
 
 // whulk1: the characters' look (fs_px_stage.sh PX_CHAR, docs/lighting.md "Characters"). Every draw of the skin vertex
@@ -811,9 +864,9 @@ HULK_RM_REGISTER_PASS(LightDump);
 
 } // namespace
 
-bool rm::orbTexture(uint32_t sinkTexture)
+bool rm::orbAt(uint32_t sinkTexture, const float cam[3])
 {
-    return sinkTexture != kSinkNone && s_rmPass_LightingPass.orbTexture(sinkTexture);
+    return sinkTexture != kSinkNone && s_rmPass_LightingPass.orbAt(sinkTexture, cam);
 }
 
 // (rm_pass.h) wlinux2: a draw of ours submitted again by another pass: its samplers bound again. wvk1: on every

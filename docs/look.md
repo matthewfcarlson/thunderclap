@@ -75,6 +75,19 @@ anisotropy clean the streets' shimmer; draw distance and reduced fog open up the
     asphalt, HDR's bloom and the grade's vibrance on the greenish asphalt each add a share (all of the Night Lights,
     orbs, grade, atmosphere and reflections off: +6). A fire-coloured light for the explosions' glows (they are lit
     as warm white or yellow, 1 / 0.86 / 0.49) is the next step.
+  - *Fire light* (wfire1, docs/lighting.md "Fire"). Fires and explosions now cast their own light: a flame's orange-red
+    (1 / 0.48 / 0.15; hotter while a flash rises, redder as it dies), strength and reach following the glows' summed
+    power frame by frame, a flicker, gone a few frames after the glows; by day and at night, through the Night
+    Lights' list (Dynamic Lights: Orbs and Fire). Two roots of the f41000 green were found on the way: the orbs'
+    exclusion from the Night Lights was by texture alone, and the yellow pickups' glow texture (1205) is also every
+    fire's halo, so the fires' halos lit nothing; and those yellow pickups were lit mint like the health orbs. Now an
+    orb's glow is left out only where an orb is, and a tinted pickup lights in its own hue. f41000's wet street under
+    the fireball (box 640,620-1000,760 of 1280x960): green minus red +11 before, +7 now (faithful -5; fire alone, with
+    the Night Lights' lamps and the orbs at strength 0: -10). The rest is the five health orbs around the fire (orbs at
+    strength 0 with the same build: +2; their mint pool at night is the orbs' design). Reflections, bloom and the grade
+    were left as they are: they amplify the hue the lights put on the wet street (reflected fireball and orbs, bloom
+    of the same, vibrance on a weakly tinted surface) and showed no fault of their own. Daytime: the tutorial's helicopter explosions 21-36 units from the camera (f6884, f7770-7800) warm the sand
+    under them; the ones 170 units off (f7114) light nothing near the camera, as they should.
   - *The letterbox bars* (f38000, f50000; possibly the lead's "band along the bottom"). The reflections composited
     over the bars' rows: the game draws the bars into the scene before its effects, over ground the reflections'
     G-buffer still holds, so a mirrored city showed in the lower bar. fs_rm_ssrapply.sc now skips rows that are black
