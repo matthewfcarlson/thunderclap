@@ -28,7 +28,7 @@
 // HULK_NET_TEST=replay|baddisc|badpeer (tests: send the challenge request twice / answer the disc challenge wrongly /
 // say hello to the host with a wrong peer key),
 // HULK_COOP_HOST=1, HULK_COOP_JOIN=CODE (eight digits or the 7 typed characters; or @FILE: the code in a file, waited for), HULK_COOP_CODE_FILE=F (the host
-// writes its code there), HULK_COOP_DELAY=N, HULK_COOP_HASH_EVERY=N, HULK_COOP_SHIM=seed=S,delay=MS,jitter=MS,loss=PCT
+// writes its code there), HULK_COOP_DELAY=N, HULK_COOP_HASH_EVERY=N, HULK_COOP_POLL_MS=N, HULK_COOP_SHIM=seed=S,delay=MS,jitter=MS,loss=PCT
 // (impairment on every datagram this peer sends), HULK_COOP_RELAY=PORT (run a local TURN relay in this process:
 // tests), HULK_COOP_LOG=1|2, HULK_COOP_TMP=DIR.
 #include <ctype.h>
@@ -79,7 +79,8 @@ static uint8_t* M(u32 a) { return a ? hulk_run_memory() + a : nullptr; }
 namespace {
 
 // ------------------------------------------------------------------------------------------------ constants
-constexpr u32 kProto = 2;                 // (2: the hello and welcome carry MACs, wnet2)
+constexpr u32 kProto = 3;                 // (2: the hello and welcome carry MACs, wnet2; 3: SNAPACK's window, wcoop3b)
+constexpr u32 kAckBits = 256;            // chunks a SNAPACK's window reports
 constexpr u32 kRing = 8192;               // updates kept (sets, inputs, hashes)
 constexpr int kMaxGuests = 2;
 constexpr size_t kChunk = 1100;           // one datagram's share of the join's state
@@ -100,9 +101,12 @@ int g_log = -1;
 #define LOG(lvl, ...)                                         \
     do {                                                      \
         if (g_log < 0) g_log = env_int("HULK_COOP_LOG", 0);   \
-        if (g_log >= (lvl)) {                                 \
-            fprintf(stderr, "hulk: co-op: " __VA_ARGS__);     \
-            fputc('\n', stderr);                              \
+        if (g_log >= (lvl)) {     /* (one write a line) */    \
+            char line_[600];                                  \
+            int n_ = snprintf(line_, sizeof line_ - 1, "hulk: co-op: " __VA_ARGS__); \
+            n_ = n_ < 0 ? 0 : n_ > (int)sizeof line_ - 2 ? (int)sizeof line_ - 2 : n_; \
+            line_[n_] = '\n';                                 \
+            fwrite(line_, 1, n_ + 1, stderr);                 \
         }                                                     \
     } while (0)
 #define SAY(...) LOG(0, __VA_ARGS__)
@@ -139,9 +143,9 @@ struct Transfer {             // the join's state, sender's or receiver's side
     std::deque<u32> retx;                  // sender: chunks to send again
     u32 cum = 0, next_new = 0, in_flight = 0;
     double rate = 1000;                    // sender: bytes a millisecond (paced; adapted to the loss each round trip)
-    double credit = 0, last_tick = 0, epoch = 0;
-    u32 epoch_sent = 0, epoch_lost = 0;
-    u32 got = 0, since_ack = 0;            // receiver
+    double credit = 0, last_tick = 0, epoch = 0, loss_floor = 0;   // (loss_floor: the path's random loss, wcoop3b)
+    u32 epoch_sent = 0, epoch_lost = 0, epoch_acked = 0;
+    u32 got = 0, since_ack = 0, newest = 0; // receiver
     double last_ack = 0, started = 0;
     bool done = false;
 };
@@ -487,6 +491,24 @@ std::string welcome_mac(Peer* p, const std::string& nonce, bool ok) {
     return hmac_hex(p->key.data(), p->key.size(), "welcome|" + nonce + "|" + (ok ? "1" : "0"));
 }
 
+// guest: acknowledge the join's chunks (protocol 3): cum, then kAckBits chunks from base, base just below the newest
+void send_snapack(Peer* p) {
+    Transfer& x = p->xfer;
+    u32 base = x.newest >= kAckBits - 1 ? x.newest - (kAckBits - 1) : 0;
+    base = std::max(base, x.cum);
+    auto r = pkt(T_SNAPACK);
+    put32(r, x.id);
+    put32(r, x.cum);
+    put32(r, base);
+    uint8_t bits[kAckBits / 8] = {};
+    for (u32 b = 0; b < kAckBits && base + b < x.nchunks; b++)
+        if (x.acked[base + b]) bits[b / 8] |= 1 << (b % 8);
+    r.insert(r.end(), bits, bits + sizeof bits);
+    send_pkt(p, r);
+    x.since_ack = 0;
+    x.last_ack = now_ms();
+}
+
 void handle(Peer* p, const uint8_t* d, size_t n) {
     if (n < 2 || d[0] != kMagic) return;
     p->last_recv = now_ms();
@@ -549,23 +571,27 @@ void handle(Peer* p, const uint8_t* d, size_t n) {
             p->hello_at = now_ms();
             return;
         }
-        if (t == T_SNAPACK && n >= 8 + 32 && p->st == P_SENDING) {
+        if (t == T_SNAPACK && n >= 12 + kAckBits / 8 && p->st == P_SENDING) {
+            // (protocol 3, wcoop3b) id, every chunk below cum, and a window of kAckBits chunks from base, which the
+            // guest sets just below the newest chunk it got: every chunk it has is reported in many acknowledgements,
+            // however far past a hole. (Protocol 2's window followed cum: past a hole more than 256 chunks in flight
+            // could never be acknowledged, were sent again and again, counted as lost, and the rate fell to its floor.)
             Transfer& x = p->xfer;
             if (get32(q) != x.id) return;
-            u32 cum = std::min(get32(q + 4), x.nchunks);
-            u32 newly = 0;
+            u32 cum = std::min(get32(q + 4), x.nchunks), base = get32(q + 8);
             auto ack = [&](u32 c) {
                 if (x.acked[c]) return;
-                x.acked[c] = 1, newly++;
+                x.acked[c] = 1, x.epoch_acked++;
                 if (x.sent_at[c] != 0 && x.in_flight) x.in_flight--;
             };
             for (u32 c = x.cum; c < cum; c++) ack(c);
             x.cum = std::max(x.cum, cum);
-            for (u32 b = 0; b < 256; b++)
-                if (q[8 + b / 8] >> (b % 8) & 1) {
-                    u32 c = cum + 1 + b;
+            for (u32 b = 0; b < kAckBits; b++)
+                if (q[12 + b / 8] >> (b % 8) & 1) {
+                    u32 c = base + b;
                     if (c < x.nchunks) ack(c);
                 }
+            while (x.cum < x.nchunks && x.acked[x.cum]) x.cum++;
             if (x.cum >= x.nchunks && !x.done) {
                 x.done = true;
                 double ms = now_ms() - x.started;
@@ -645,24 +671,17 @@ void handle(Peer* p, const uint8_t* d, size_t n) {
         if (x.done || off % kChunk || off >= x.total) return;
         u32 c = off / kChunk;
         size_t len = std::min<size_t>(n - 12, x.total - off);
+        // (a chunk behind the newest, a resend or a reordered one, is acknowledged at once: it may fill the hole the
+        // sender's window waits on; in order, every 4th; the pump thread flushes a quiet tail)
+        bool behind = c < x.newest || x.acked[c];
         if (!x.acked[c]) {
             memcpy(x.data.data() + off, q + 12, len);
             x.acked[c] = 1;
             x.got++;
             while (x.cum < x.nchunks && x.acked[x.cum]) x.cum++;
         }
-        if (++x.since_ack >= 4 || x.cum == x.nchunks) {
-            auto r = pkt(T_SNAPACK);
-            put32(r, x.id);
-            put32(r, x.cum);
-            uint8_t bits[32] = {};
-            for (u32 b = 0; b < 256; b++)
-                if (x.cum + 1 + b < x.nchunks && x.acked[x.cum + 1 + b]) bits[b / 8] |= 1 << (b % 8);
-            r.insert(r.end(), bits, bits + 32);
-            send_pkt(p, r);
-            x.since_ack = 0;
-            x.last_ack = now_ms();
-        }
+        x.newest = std::max(x.newest, c);
+        if (++x.since_ack >= 4 || behind || x.cum == x.nchunks) send_snapack(p);
         if (x.cum == x.nchunks && !x.done) {
             x.done = true;
             double ms = now_ms() - x.started;
@@ -746,9 +765,9 @@ void send_inputs(Peer* h, bool force) {
 }
 
 // host: the join's state, paced (with S->mu). A rate, not a window: datagrams leave at `rate` bytes a millisecond,
-// at most two round trips' worth unacknowledged; each round trip the rate rises 25% while under 3% of the chunks were
-// lost, and falls 25% past 10% (random loss on a relay is not congestion: halving on every loss crawled at 0.1 MB/s
-// through 3% loss). A chunk unacknowledged after max(2.5 round trips, 150 ms) is sent again.
+// at most two round trips' worth unacknowledged; each epoch (below) the rate rises 25% while the loss is within 3% of
+// the path's own and falls 25% past 10% above it (random loss on a relay is not congestion: halving on every loss
+// crawled at 0.1 MB/s through 3% loss). A chunk unacknowledged after max(2.5 round trips, 150 ms) is sent again.
 void pump_transfer(Peer* p) {
     Transfer& x = p->xfer;
     if (p->st != P_SENDING || x.done) return;
@@ -764,16 +783,27 @@ void pump_transfer(Peer* p) {
         if (x.in_flight) x.in_flight--;
         x.epoch_lost++;
     }
-    if (now - x.epoch >= std::max(rtt, 100.0)) {
-        if (x.epoch_sent >= 16) {
-            double loss = (double)x.epoch_lost / x.epoch_sent;
-            if (loss > 0.10) x.rate *= 0.75;
-            else if (loss < 0.03) x.rate *= 1.25;
-            x.rate = std::min(std::max(x.rate, 50.0), 40000.0);
-            LOG(2, "transfer to slot %d: %.2f MB/s, loss %.1f%%, %u/%u acknowledged", p->slot, x.rate / 1000,
-                100 * loss, x.cum, x.nchunks);
+    // (wcoop3b) the loss is the share of the chunks settled in the epoch (acknowledged, or timed out) that timed out:
+    // never above 100%, whatever was sent when. An epoch lasts a round trip, longer until 48 chunks settled (at a low
+    // rate protocol 2's test, 16 sent, never held again and the rate stayed at its floor), at most 8 round trips.
+    // Random loss (a relay's, the shim's) is not congestion: the path's own loss is learnt (loss_floor, mostly from
+    // epochs that did not look congested) and the rate rises while the loss is within 3% of it, falls past 10% above it.
+    double ep = std::max(rtt, 100.0);
+    u32 settled = x.epoch_acked + x.epoch_lost;
+    if (now - x.epoch >= ep && (settled >= 48 || now - x.epoch >= 8 * ep)) {
+        double loss = settled ? (double)x.epoch_lost / settled : 0;
+        if (settled < 8) x.rate *= 1.25;                    // (too slow to tell)
+        else {
+            bool congested = loss > x.loss_floor + 0.10;
+            if (congested) x.rate *= 0.75;
+            else if (loss < x.loss_floor + 0.03) x.rate *= 1.25;
+            x.loss_floor += (congested ? 0.05 : 0.25) * (loss - x.loss_floor);
+            x.loss_floor = std::min(x.loss_floor, 0.20);
         }
-        x.epoch = now, x.epoch_sent = x.epoch_lost = 0;
+        x.rate = std::min(std::max(x.rate, 50.0), 40000.0);
+        LOG(2, "transfer to slot %d: %.2f MB/s, loss %.1f%% of %u (path %.1f%%), %u sent, %u/%u acknowledged", p->slot,
+            x.rate / 1000, 100 * loss, settled, 100 * x.loss_floor, x.epoch_sent, x.cum, x.nchunks);
+        x.epoch = now, x.epoch_sent = x.epoch_lost = x.epoch_acked = 0;
     }
     x.credit = std::min(x.credit + x.rate * (now - x.last_tick), x.rate * 4 + kChunk);
     x.last_tick = now;
@@ -854,6 +884,8 @@ void pump_main() {
                     }
                 }
                 if (S->session) send_inputs(p, false);
+                if (p->st == P_SENDING && !p->xfer.done && p->xfer.since_ack && now - p->xfer.last_ack > 20)
+                    send_snapack(p);                       // (a quiet tail: the last few chunks)
             }
         }
         S->cv.notify_all();
@@ -1105,7 +1137,8 @@ void signal_host() {
             if (S->peers[k] && S->peers[k]->st != P_GONE) post_side(S->peers[k]);
         if (now_ms() >= next_poll) {
             HttpReply pr = api("GET", room_path(), "", S->token);
-            next_poll = now_ms() + (connecting ? 700 : 6000);
+            static const int idle_ms = env_int("HULK_COOP_POLL_MS", 6000);   // (tests: an unpaced null run plays
+            next_poll = now_ms() + (connecting ? 700 : idle_ms);               // ~7,500 frames in 6 s; wcoop3b)
             Json pj;
             if (pr.status == 200 && json_parse(pr.body, pj)) {
                 std::lock_guard<std::mutex> lk(S->mu);

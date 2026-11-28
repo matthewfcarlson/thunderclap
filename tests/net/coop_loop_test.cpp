@@ -12,6 +12,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <vector>
+
 #include "game.h"
 
 static uint8_t g_mem[1 << 20];
@@ -86,9 +88,10 @@ int main(int argc, char** argv) {
             }
             FILE* f = fopen((const char*)g_mem + A_PATH, "wb");
             fwrite(&st, sizeof st, 1, f);
-            static uint8_t pad[4 << 20];            // (a few MB of state, as a game's would be)
-            for (size_t i = 0; i < sizeof pad; i++) pad[i] = (uint8_t)(i * 2654435761u >> 13 ^ st.h >> (i & 31));
-            fwrite(pad, sizeof pad, 1, f);
+            // (a few MB of state, as a game's would be; COOP_LOOP_MB=N for N MB: 28 sends about the game's 12 MB)
+            static std::vector<uint8_t> pad((size_t)(getenv("COOP_LOOP_MB") ? atoi(getenv("COOP_LOOP_MB")) : 4) << 20);
+            for (size_t i = 0; i < pad.size(); i++) pad[i] = (uint8_t)(i * 2654435761u >> 13 ^ st.h >> (i & 31));
+            fwrite(pad.data(), pad.size(), 1, f);
             fclose(f);
             strcpy((char*)g_mem + A_SETTINGS, "toy=1");
             memcpy(g_mem + A_PAD, local, 18);

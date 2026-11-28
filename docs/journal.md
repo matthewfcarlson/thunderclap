@@ -4121,3 +4121,28 @@ queue shots, the player's settings, TAA, 1280x960):
 - Harness note: `wasm_build_job.py test` ships the shared checkout's tools/wasm_build_run.py, never a workspace's: to
   test a harness change from a private workspace run that workspace's wasm_build_job.py with
   JOBQ_DIR=<checkout>/build/jobs JOBQ_NO_DAEMON=1 and a build/jobs symlink in the workspace (its prep reads locks there).
+
+## 2026-11-28 wcoop3/wcoop3b: three-peer joins under loss (snapshot transfer, harness)
+
+- Root cause: the join's selective acknowledgement (protocol 2) reported 256 chunks past the first missing one. The
+  rate grew past ~4 MB/s (~470 chunks a 112 ms round trip, ~950 in flight), so any lost chunk left everything beyond
+  the window unacknowledgeable: those chunks timed out, were sent again and again, and each epoch counted the timeouts
+  of the earlier, bigger epochs over its own sends ("loss 152.9%", up to 430%). The rate fell 25% an epoch to where an
+  epoch held fewer than 16 sends, after which it never adapted again (0.12 MB/s for 12.4 MB). Guests ran on alone to
+  their last frame before the state arrived. 3% loss was enough; the two-peer test passed only by recovering slowly.
+- Fix (protocol 3, netplay.cpp): the SNAPACK carries cum plus a 256-chunk window ending at the newest chunk received
+  (base on the wire), so every chunk held is reported in ~64 acknowledgements; chunks behind the newest are acknowledged
+  at once and the pump flushes a quiet tail. Loss = timed out / (timed out + acknowledged) in the epoch (<= 100%); an
+  epoch waits for 48 settled chunks (at most 8 round trips); the rate rises within 3% of the path's learnt random loss
+  and falls past 10% above it (8% random loss otherwise drifted the rate to its floor). Toy (tests/net/coop_loop.sh,
+  COOP_LOOP_MB=28 for the game's ~12 MB): HEAD FAIL at seed=7/40 ms/3% (stuck at 0.14 MB/s), fixed 2.3 s each guest;
+  seed=11/80 ms/8% 5-8 s.
+- Three more bugs the fixed transfer exposed: (1) coop.c's players_update looped k < coop_n(), so when slot 2 left while
+  slot 1 played on, his Hulk was never removed (the old test only ever had slot 1 leave); (2) the module's stderr is
+  unbuffered and its libc writes a line in 80-byte pieces, so netplay.cpp's lines landed inside game lines and the test
+  read torn events as differences: native.c's fd_write now writes stdout/stderr a whole line at a time, and netplay's LOG
+  one write a line; (3) harness: the second guest waited 20 s after the first was in (the main checkout's default; a
+  workspace's harness never ran before wtool1), raced the wrong-peer-key peer for its slot ("the room is full") when
+  started at once, and the host's 6 s idle lobby poll cost ~7,500 unpaced frames: it now starts once the first guest
+  is in and the refused peer's leave reached the lobby, and test peers poll every 700 ms (HULK_COOP_POLL_MS).
+- Older builds: the hello already refuses any other build id; kProto 2 -> 3 says why ("another co-op protocol").

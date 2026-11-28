@@ -536,6 +536,10 @@ static void players_update(float dt) {
     float p0[3];
     int have0 = actor_pos(mainch, p0);
     int n = coop_n();
+    /* (wcoop3b) a player above the highest one still wanted (slot 2 leaving while slot 1 plays on) is past n: the
+       loop below never saw him, and his Hulk stayed in the world */
+    for (int k = n; k < MAXP; k++)
+        if (g_co.p[k].ch || g_co.p[k].spawned) remove_player(k);
     for (int k = 1; k < n; k++) {
         player* p = &g_co.p[k];
         if (!want(k)) {                                         /* (wnet2) his player left the session: no Hulk */

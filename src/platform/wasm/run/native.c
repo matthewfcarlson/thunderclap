@@ -148,6 +148,16 @@ u32 W(clock_time_get)(wasi* w, u32 id, u64 precision, u32 out) {
     put64(out, (u64)ts.tv_sec * 1000000000ull + (u64)ts.tv_nsec);
     return 0;
 }
+/* (wcoop3b) the module's stdout and stderr go out a whole line a write: its libc prints an unbuffered stderr line in
+   pieces of 80 bytes, and the runner's threads' own lines (netplay.cpp's) landed inside one; the co-op test then read
+   a torn game event as a difference. A piece without its newline waits here (to the next newline, 1 KB, or exit). */
+static char line_buf[2][1024];
+static u32 line_len[2];
+static int line_flush(int k) {
+    int ok = !line_len[k] || write(k + 1, line_buf[k], line_len[k]) >= 0;
+    line_len[k] = 0;
+    return ok;
+}
 u32 W(fd_write)(wasi* w, u32 fd, u32 iovs, u32 n, u32 written) {
     (void)w;
     u32 total = 0;
@@ -155,8 +165,17 @@ u32 W(fd_write)(wasi* w, u32 fd, u32 iovs, u32 n, u32 written) {
         u32 p, len;
         memcpy(&p, mem(iovs + 8 * i), 4);
         memcpy(&len, mem(iovs + 8 * i + 4), 4);
-        if (len && write((int)fd, mem(p), len) < 0) return 8;     /* EBADF */
         total += len;
+        if (fd != 1 && fd != 2) {
+            if (len && write((int)fd, mem(p), len) < 0) return 8;     /* EBADF */
+            continue;
+        }
+        int k = (int)fd - 1;
+        const char* c = (const char*)mem(p);
+        for (u32 j = 0; j < len; j++) {
+            line_buf[k][line_len[k]++] = c[j];
+            if ((c[j] == '\n' || line_len[k] == sizeof line_buf[k]) && !line_flush(k)) return 8;
+        }
     }
     put32(written, total);
     return 0;
@@ -165,6 +184,7 @@ u32 W(fd_seek)(wasi* w, u32 fd, u64 off, u32 whence, u32 out) { (void)w, (void)f
 u32 W(fd_close)(wasi* w, u32 fd) { (void)w, (void)fd; return 0; }
 void W(proc_exit)(wasi* w, u32 code) {
     (void)w;
+    line_flush(0), line_flush(1);
     fflush(stdout);
 #ifdef HULK_APP
     hulk_app_quit((int)code);

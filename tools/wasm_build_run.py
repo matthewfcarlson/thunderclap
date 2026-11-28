@@ -597,7 +597,8 @@ def test_coop(t, exes, base, spec):
     the game; Online Co-op: Host, no developer setting: the extra Hulks follow the session's players) and 1-2 guests,
     each with a scripted pad of its own, that join it mid-game through net/worker/test/local_server.mjs on loopback with
     the handshake on (the app key, the disc challenge from this host's disc), every one with the null renderer, game
-    hashes every 300 frames. With 3 peers the second guest leaves 3,000 frames before the end (his Hulk must go), and
+    hashes every 300 frames. With 3 peers the second guest starts once the first is in the game (second_launch) and
+    leaves 3,000 frames before the end (his Hulk must go: by design, not a failure), and
     peers that must be refused run beside them (COOP_NEG: a wrong app key, a clock 10 minutes off, a replayed request,
     a wrong disc answer, a hello under a wrong peer key, which gives its slot back at once), each showing why in the Online
     Co-op row. Ok: every run reaches FRAMES, the guests joined, no DESYNC, every game hash a guest prints after its join
@@ -630,7 +631,7 @@ def test_coop(t, exes, base, spec):
         out = fresh(os.path.join(base, role))
         env0 = {"HULK_FRAMES": str(frames), "HULK_HASH_EVERY": str(every), "HULK_INPUT": START_SCRIPT,
                 "HULK_NET_WORKER": "http://127.0.0.1:%d" % port, "HULK_COOP_TMP": fresh(os.path.join(out, "tmp")),
-                "HULK_COOP_LOG": "2"}
+                "HULK_COOP_LOG": "2", "HULK_COOP_POLL_MS": "700"}
         env0.update(hs_env)
         env0.update(extra)
         env0.update(t.get("env", {}))
@@ -648,6 +649,46 @@ def test_coop(t, exes, base, spec):
             return "timeout"
 
     deadline = time.time() + t.get("timeout", 3600)
+
+    def latest(out, rx):
+        try:
+            m = rx.findall(open(os.path.join(out, "stdout.txt"), errors="replace").read())
+        except OSError:
+            return None
+        return int(m[-1]) if m else None
+
+    def second_launch(procs):
+        """(wcoop3, wcoop3b) when the second guest starts. The null renderer runs unpaced (~1,250 frames/s), so a
+        wall-clock delay from the first guest's launch (the old 20 s) put him after the host's last frame in a short run
+        (coop:16000:3: the host had quit, `no such room`). He starts once the first guest is in the game, SECOND_JOIN_S
+        seconds later when given, and once the refused wrong-key peer gave its slot back. (Waiting further, until a quarter of the way to leave_at, joined him after leave_at
+        without a shim: his boot and the host's lobby poll take thousands of unpaced frames; every peer polls every
+        HULK_COOP_POLL_MS=700 here, not the app's 6 s.)"""
+        hp, hout = procs["host"]
+        gp, gout = procs["guest1"]
+        j1 = None
+        while time.time() < deadline and hp.poll() is None and gp.poll() is None:
+            j1 = latest(gout, re.compile(r"in the host's game from frame (\d+)"))
+            if j1 is not None:
+                break
+            time.sleep(0.2)
+        if j1 is None:
+            return
+        # (the wrong-peer-key peer holds a slot until its refusal's leave reaches the lobby: before it, the room is
+        # full; the old 20 s hid that)
+        if "badpeer" in negs:
+            while time.time() < deadline and hp.poll() is None:
+                try:
+                    if "/leave 200" in open(os.path.join(base, "server.log"), errors="replace").read():
+                        break
+                except OSError:
+                    pass
+                if negs["badpeer"][0].poll() is not None:
+                    break
+                time.sleep(0.2)
+        if t.get("second") is not None:
+            time.sleep(t["second"])
+
     try:
         for k in range(t["peers"]):
             role = "host" if k == 0 else "guest%d" % k
@@ -668,13 +709,16 @@ def test_coop(t, exes, base, spec):
                     # Mode's Join Online Game (wjoin2: two downs past the greyed Continue Game with no save, A)
                     extra = dict(HULK_COOP_TYPE="@" + code, HULK_INPUT="300-305:10,450-455:2,520-525:2,590-595:0/1" +
                                  extra["HULK_INPUT"][len(START_SCRIPT):])
+            if k == 2:
+                second_launch(procs)
             procs[role] = launch(role, extra, leave_at if k == 2 and leave_at else t["frames"])
             if k == 0 and t["peers"] >= 3:
                 # (the wrong peer key joins a slot, is refused by the host's hello check and gives the slot back at
                 # once; the others never get a slot)
                 for n in ("badkey", "stale", "replay", "baddisc", "badpeer"):
                     negs[n] = launch("neg-" + n, dict(COOP_NEG[n][0], HULK_COOP_JOIN="@" + code), 8000)
-            time.sleep(3 if k == 0 else t["second"])
+            if k == 0:
+                time.sleep(3)
         for role, (p, out) in procs.items():
             rc = wait(p, deadline)
             txt = open(os.path.join(out, "stdout.txt"), errors="replace").read()
@@ -726,8 +770,15 @@ def test_coop(t, exes, base, spec):
         r["game_events"] = {"host": len(hev2), "same": hev2 == gev2, "sample": gev2[:4], "hulk_spawned": spawned}
         r.update(compared=len(common), first=common[0] if common else None, last=common[-1] if common else None,
                  differing=diff[:5])
-        ok = ok and len(common) >= 10 and not diff and not r["desync"] and r["joined_frame"] is not None \
+        good = len(common) >= 10 and not diff and not r["desync"] and r["joined_frame"] is not None \
             and hev2 == gev2 and spawned
+        if not good:
+            # (wcoop3) why, in one line: the usual one was a guest started after the host had quit
+            r["why"] = ("never joined: " + (r["coop"][-1][-120:] if r["coop"] else "no co-op line")
+                        if r["joined_frame"] is None else "%d hashes compared (10 needed)" % len(common)
+                        if len(common) < 10 else "differing hashes" if diff else "DESYNC" if r["desync"]
+                        else "game events differ" if hev2 != gev2 else "Hulk not spawned")
+        ok = ok and good
     if leave_at and "host" in res:
         gone = [l for l in hev if "player %s removed" % res.get("guest2", {}).get("slot") in l]
         res["host"]["leaver_removed"] = gone[:1]

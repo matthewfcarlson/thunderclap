@@ -1139,8 +1139,15 @@ refuses another build or another game. At its next frame end (every fiber suspen
 blocks (`ff_arena_scrub`: nothing reads a free block, the arena zeroes what it hands out; the snapshot compresses
 better and host and guest hold the same bytes), writes the playthrough snapshot (sched.c `ff_snap_write`), and the
 runner packs it with the host's save folder (T, U, Z; not port_settings.txt) and its settings, compresses it (zlib
-level 1) and streams it: paced by rate, 1.1 KB chunks, selective acknowledgements, the rate up 25% a round trip under
-3% loss and down 25% past 10% (random loss on a relay is not congestion). The guest writes the saves into a throwaway
+level 1) and streams it: paced by rate, 1.1 KB chunks, selective acknowledgements, the rate up 25% an epoch while the
+loss is within 3% of the path's own and down 25% past 10% above it (random loss on a relay is not congestion). The
+acknowledgement (protocol 3, wcoop3b) carries every chunk below the first missing one plus a 256-chunk window that ends at
+the newest chunk the guest got, so each chunk it holds is reported in many acknowledgements however far past a hole it
+is; the loss is the share of the epoch's settled chunks (acknowledged or timed out) that timed out, and the path's own
+loss is learnt from the epochs that did not look congested. (Protocol 2's window followed the first missing chunk:
+once more than 256 chunks were in flight, a hole left everything past the window unacknowledgeable; it was sent again
+and again, counted as lost, "loss" went past 100%, and the rate sank to its floor, where an epoch of 16 sends never came
+again: the 12 MB join crawled at 0.1 MB/s and a second guest's never finished under 3% loss.) The guest writes the saves into a throwaway
 folder under its temp directory (removed when it quits), takes the host's settings for the session (never saved:
 the menus are game state too, and follow the host's presses), and puts the state back at one of its own frame ends
 (`ff_snap_read`; `ff_gfx_foreign_restore` first: another process's stamps say nothing about this runner's GPU
@@ -1194,7 +1201,8 @@ the session).
 key), `HULK_COOP_CODE_FILE=F` (the host writes its code there), `HULK_COOP_JOIN=@F` (a guest reads it,
 waiting), `HULK_COOP_SHIM=seed=S,delay=MS,jitter=MS,loss=PCT` (a seeded impairment on every datagram this peer sends),
 `HULK_COOP_RELAY=PORT` + `HULK_COOP_RELAY_ONLY=1` (a local TURN relay in this process; only relayed candidates),
-`HULK_COOP_LOG=1|2|3`, `HULK_COOP_TMP=DIR`, `HULK_COOP_HASH_EVERY=N`, `HULK_COOP_DELAY=N`.
+`HULK_COOP_LOG=1|2|3`, `HULK_COOP_TMP=DIR`, `HULK_COOP_HASH_EVERY=N`, `HULK_COOP_DELAY=N`, `HULK_COOP_POLL_MS=N`
+(the host's idle lobby poll, 6,000; the coop test uses 700).
 
 **Tests.**
 
@@ -1211,8 +1219,9 @@ waiting), `HULK_COOP_SHIM=seed=S,delay=MS,jitter=MS,loss=PCT` (a seeded impairme
   with HULK_INPUT; no developer setting since wnet2) and one or two guests with scripted pads of their own joining it
   on loopback, through the local lobby with the handshake on (the candidate's compiled-in app key, or a fresh one; a
   spot table sampled from the host's disc); every guest's game hashes from its join on must equal the host's at the
-  same frames, no DESYNC, each guest's Hulk spawned. With 3 peers the second guest leaves 3,000 frames before the end
-  (his Hulk must be removed) and refused peers run beside them (wrong app key, clock off, replayed request, wrong disc
+  same frames, no DESYNC, each guest's Hulk spawned. With 3 peers the second guest starts once the first is in the game
+  (SECOND_JOIN_S seconds later when given; wcoop3: a fixed 20 s from the first's launch came after a short run's end)
+  and leaves 3,000 frames before the end (his Hulk must be removed) and refused peers run beside them (wrong app key, clock off, replayed request, wrong disc
   answer, wrong peer key), each showing its status in the Online Co-op row. Results below.
 
 ### 18.1 The handshake (wnet2, 2026-11-24)

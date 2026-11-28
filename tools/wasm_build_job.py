@@ -613,7 +613,7 @@ def parse_tests(specs, test_env, timeout):
         elif kind == "coop":
             # (wnet1) the app as a co-op host and 1-2 guests joining it mid-game through a local lobby (null
             # renderer, HULK_INPUT): their game hashes must agree from the join on
-            t.update(frames=nums[0], peers=nums[1] if len(nums) > 1 else 2, second=nums[2] if len(nums) > 2 else 20)
+            t.update(frames=nums[0], peers=nums[1] if len(nums) > 1 else 2, second=nums[2] if len(nums) > 2 else None)
             if not 2 <= t["peers"] <= 3:
                 sys.exit("--test %s: PEERS is 2 or 3" % sp)
         else:
