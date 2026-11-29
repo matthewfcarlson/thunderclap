@@ -20,7 +20,14 @@ repo root with `build/venv/bin/python`.
 - Retired tools were removed (2026-11-18, clean1; last commit with them 945b0e1ab: tools/legacy/, the farm-era tools,
   migrate_data/name_unify/rn_plan/rn_transform/rename_ids, experiments/; 2026-11-29, wclean1; last commit with them
   3d2db694d: clone_matches, clone_equivalent, fix_relocs, format_matches, rn_map and the tools/native_*.py aliases of the
-  wine_* tools). The per-function sources `matches/` and `equivalent/`
+  wine_* tools; 2026-11-29, wclean2; last commit with them 259ef1d11: the native link tools (native_mac/elf/unbound/bind/
+  pddi/local_data/linux_sdl, native64, macho_retarget, linux_sysroot), tests/native_host (but native_float_test),
+  tests/android (but wasm_apk_replay.sh), tests/linux, docs/native-{android,build,linux,mac,unbound-plan}.md and the Moved
+  stubs; the Wine multiplayer prototypes (lockstep_test, rollback_test, netshim); the Lua/seam inventories (lua_inventory/
+  bindings/regs, seam_inventory, reach, narrow_scan, lint_floats, docs/seams.md, docs/lua-bindings.csv)). Kept because live
+  code uses them: native_replay.py (wasm replays), native_float.py (wasm float passes), native_android_sdl.py (the Android
+  app's SDL3), the native_{ffmpeg,fs,gfx,host,link,sdl,shim}.py Wine aliases, layout64.py, and tools/front64.py (the x64
+  gate's native front ends, moved out of native_mac/native_elf). The per-function sources `matches/` and `equivalent/`
   were removed at merge-once (d) (2026-11-13; last commit with them f98940cf5, `git show f98940cf5:matches/0x....cpp`).
 - `include/gen/`: the RTTI class headers, hand-maintained source since gen1 (2026-11-13; no longer generated). Edit
   them like `src/`; `tools/gen_headers.py --probe` checks every class's vftables, slots, base descriptors and sizeof
@@ -74,12 +81,16 @@ python tools/wasm_port.py compile [--only TU] && ... link && ... aot   # tree TU
 python tools/wasm_app.py build | bundle --out build/<lane>/Hulk.app   # the macOS app
 python tools/wasm_build_job.py submit|test|fetch ...   # queue builds and tests (## Compute)
 python tools/native_replay.py run --exe EXE --frames N | check RUN.ckref --frames N   # play3 records vs build/ckpt/play3.ckref
-# shelved (D221)
-python tools/native_mac.py compile|link          # arm64 macOS; tools/native_elf.py --target linux-x64|android-arm64 for ELF
-python tools/native_unbound.py classify --dir build/native-mac   # the native link's unbound names by class
+python tools/front64.py ...                      # the native front ends the x64 gate's syntax pass uses
 ```
 
 ## Proof rules
+
+`hash --proven` needs every mode's report of the block in the same call; a mode the baseline doesn't list still needs a
+fresh run when its view moved. tree_tu wants 3,000 *compared* inputs (bool_ub / timeout inputs don't count): give such
+blocks shards and a bigger `--time-budget`. Don't change a block's clang (or MSVC) code unless both modes will be
+re-proven: the baseline is keyed by code hash, so an unproven mode whose code moved breaks materialize; for an MSVC-only
+failure use `#if defined(_MSC_VER) && !defined(__clang__)` (wprove1).
 
 Full bar (while the light landing bar, below, is in force, changed equivalent blocks may instead take `unproven-accept`):
 an edited `matches` block must still MATCH with relocations ok. An `equivalent` block carries the hashes of its proven
@@ -936,6 +947,18 @@ fields against these before writing `sizeof(::Gen)`.
   the snapshot; no protocol bump). Replays advance SIM->clock one field a present (free play two): replay weather runs at
   half speed. Knobs `HULK_WEATHER_SHOT=S,...` (shots by game clock: the same frame on every peer), `HULK_COOP_TEST_VIEW=k`
   (a guest follows Hulk k); `HULK_WEATHER_LOG=1`'s `weather: at T s` lines are the grid's exact state.
+  Missile Defense (wmiss1, gfx/combat.c, docs/combat.md): `missile_defense` (Gameplay, remastered-only, default On,
+  changes_game/SIM_KEYS). Clap = AnimationLinkedAction 0x13e070 (clap anim hash at track +0x18) then WorldConeDamageAction
+  0x143df0 (the cone track runs in ~45 hulk.fig nodes, not only the clap); missiles in its wave get owner +0x44 = the Hulk
+  and life 0 in ProjectileMissile::vfunc_4 0x19e910 (combat.c's hook, then traversal.c's). Air recovery (StatAction
+  0x12f9b0, `action_air_recovery`) sets the invulnerable +0x110 / invincible +0x1b18 timers to 1.25 s. Punch-back arc
+  0x3b580 (+0x1b58 count, +0x1b5c radians, +0x1b60 ref): x1.5, last drop held as long again (0.15-0.6 s); the original
+  deflects only body hits and play3's missiles burst at his feet, so a missile within 5 units of his chest inside the arc
+  is sent back too. A host call of a hooked address (ff_call_this 0x3b580) comes back through its own hook: flag it.
+  Missile damage lands in the target's own update (queued hit): compare health per update. Developer rows in a replay need
+  `developer=1` pinned (HULK_DEV is ignored in replays). Knobs `HULK_COMBAT_LOG=1|2`, `HULK_COMBAT_FROM=F`,
+  `HULK_COMBAT_TEST_CLAP=P[:F0[:F1]]`, `HULK_COMBAT_TEST_PUNCH=P[:F0[:F1]]`, `HULK_COMBAT=near,range,speed,cosHalf,time,
+  recover,extra,arc`.
   Rain cover (wpol2, run/app/raincover.cpp): a persistent top-down room depth map, 512^2 over 256 units, each room drawn in
   once when first seen (re-centred past 64 units); `rmRainOpen` (rm_cover.sh, s_rmCover stage 7) stops streaks, splashes,
   ground darkening and puddles under a room surface 0.7+ units above. Knobs `HULK_COVER=0`, `HULK_COVER_LOG`,
