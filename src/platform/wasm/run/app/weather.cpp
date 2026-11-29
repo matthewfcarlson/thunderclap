@@ -53,6 +53,7 @@
 #include "nightlights.h"
 #include "pddi/bgfx_bridge.h"
 #include "rm_pass.h"
+#include "raincover.h"
 #include "rm_post.h"
 #include "ssr.h"
 
@@ -447,6 +448,7 @@ class WeatherPass final : public rm::Pass {
             bindDummy(1);
         }
         rm::uniform("u_rmWet", &u[0][0], 9);
+        rm::rainCoverBind();                                          // (wpol2: the ground under cover stays dry)
         rm::quad(v, prog, BGFX_STATE_WRITE_RGB | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_SRC_ALPHA));
         m_wetRuns++;
     }
@@ -524,6 +526,7 @@ class WeatherPass final : public rm::Pass {
         }
         rm::texture(3, m_strip.tex, point);
         rm::uniform("u_rmRain", &u[0][0], 11);
+        rm::rainCoverBind();                                          // (wpol2: no rain under cover)
         if (!lamps || !rm::nightLightsBindPost(5))
             noLights();
         rm::quad(v, prog, BGFX_STATE_WRITE_RGB | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_SRC_ALPHA));

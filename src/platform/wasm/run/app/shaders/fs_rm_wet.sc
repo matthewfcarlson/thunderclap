@@ -12,8 +12,10 @@ $input v_texcoord0
 //   u_rmWet[7]     rgb the overcast's grey light (added), w the walls' darkening when wet
 //   u_rmWet[8]     x the view depth where the wet look has faded into the fog, y the puddles' darkening, z the
 //                  overcast's dimming (scene x z)
+// wpol2: the ground under cover stays dry (rm_cover.sh: a room above the point); walls keep their wind-driven wet.
 #include <bgfx_shader.sh>
 #include "rm_weather.sh"
+#include "rm_cover.sh"
 
 SAMPLER2D(s_rmTex0, 0);         // the G-buffer's depth
 SAMPLER2D(s_rmTex1, 1);         // the G-buffer
@@ -52,10 +54,15 @@ void main()
                 float pd = wxPuddle(xz, u_rmWet[6].y);
                 float damp = wxDamp(xz, u_rmWet[6].y);
                 dark = wet * mix(u_rmWet[6].w, u_rmWet[8].y, max(pd, damp * 0.5));
+                dark *= rmRainOpen(vec3(xz.x, dot(c, u_rmWet[4]), xz.y));
             } else {
                 dark = wet * u_rmWet[7].w;
             }
             k *= 1.0 - dark;
+            if (u_rmCover[0].w > 1.5 && cls > 0.5 && cls < 1.5) {   // (HULK_COVER_SHOW=1: ground under cover, red)
+                vec4 c = vec4(p, 1.0);
+                add.r += 0.6 * (1.0 - rmRainOpen(vec3(dot(c, u_rmWet[3]), dot(c, u_rmWet[4]), dot(c, u_rmWet[5]))));
+            }
         }
     }
     gl_FragColor = vec4(add, saturate(k));

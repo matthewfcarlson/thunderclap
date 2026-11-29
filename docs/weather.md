@@ -74,8 +74,38 @@ fs_rm_ssrmask.sc), and gfx/weather.c (the location, in the module).
   sky in two). Letterbox rows (black across three blitted columns of the scene) take no rain.
 - **Sun behind clouds**: `rm::weatherSun()` (1 .. 0.35 with the overcast) scales the sun shadows' darkening
   (shadows.cpp) and the light shafts (rays.cpp).
-- Not done: rain stopping under overhangs, droplets on the Hulk, the sky dome's own clouds (atmosphere.cpp belongs to
+- Not done: droplets on the Hulk, the sky dome's own clouds (atmosphere.cpp belongs to
   wfix1's sky work).
+
+## Cover (wpol2)
+
+Rain stops under overhangs, bridges and awnings, and the ground under them stays dry. run/app/raincover.cpp keeps a
+top-down depth map of the world's rooms around the camera (512 x 512 D16 over 256 x 256 units: half a unit a
+texel; orthographic from straight above, depth the height below the map's top, 200 units over its centre, 400 deep):
+each texel holds the highest room surface over it. shaders/rm_cover.sh `rmRainOpen(world point)` is 0 where a room
+surface lies more than 0.7 units above the point (kerbs, slopes and steps are not cover), 1 open, filtered over a texel
+(s_rmCover, stage 7, a compare sampler); off the map, open.
+- The rain's streaks (each streak's point on its cylinder) and splashes (fs_rm_rain.sc), the ground's darkening and its
+  puddles in the wet look (fs_rm_wet.sc) and the puddles, their ripples and the wet ground's stronger, smoother
+  reflection in the G-buffer (fs_rm_ssrmask.sc: under cover the ground takes its dry strength and roughness,
+  `u_rmSsrDry`) take it. Walls keep their (wind-driven) wetness, and the mist and the overcast are everywhere.
+- The rooms are static and in world space, so the map persists. A room draw (an unlit opaque fixed-function draw of the
+  world pass whose modelview is the view, shader kind <= 2) is drawn into it once, the first time it is seen, with its
+  own constants (vs_rm_cast_ff + fs_rm_covercast, no textures: a railing's holes are cover too). Every room draw seen
+  is kept (packet and constants) while its buffers live; when the camera is more than 64 units (or 60 in height) from
+  the map's centre the map is centred again (on a 16-unit grid), cleared, and the kept rooms are drawn back in, 256 a
+  frame, whether they are on screen or not. In steady play nothing is drawn, and the map's view is set up only in a
+  frame that draws into it (an empty view touched every frame cost ~0.3 ms of GPU on studio). A buffer written in
+  consecutive frames is dynamic and never kept (it was drawn into the map again every frame).
+- The program pairs vs_rm_cast_ff with fs_rm_covercast, whose inputs repeat vs_rm_cast_ff's outputs: bgfx refuses to
+  link a program whose fragment inputs differ from its vertex outputs (rm::program returns kNoHandle).
+- The sun's shadow atlas is no stand-in: play3's sun is ~54 degrees up, so an overpass's shadow lies 0.73 x its height
+  away from what it covers. Trees (vertex program 6), glass canopies (blended) and props do not cover.
+- Only while the weather shows (rain or wetness); off with the Weather row. `HULK_COVER=0` turns it off,
+  `HULK_COVER_LOG=1` logs the rooms kept, drawn and the centre every 300 presents (and each recentre),
+  `HULK_COVER_AB=N` times the lookups in turns (the map is kept up in both), `-N` the whole pass (an upper bound:
+  each on turn first draws in what the off turn missed); `HULK_COVER_SHOW=1` paints the ground under cover red (the
+  wet look, fs_rm_wet.sc).
 
 ## Knobs
 

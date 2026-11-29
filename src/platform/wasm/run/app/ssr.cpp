@@ -36,6 +36,7 @@
 #include "rm_post.h"
 #include "reuse.h"
 #include "water.h"
+#include "raincover.h"
 #include "weather.h"
 
 using namespace hulk::pddi;
@@ -136,13 +137,14 @@ class SsrPass final : public rm::Pass {
             m_fogLum += 0.3f * p.frag[1][0] + 0.59f * p.frag[1][1] + 0.11f * p.frag[1][2], m_fogN++;
         // wrain1: the weather's wetness (0 unless it is wet: weather.cpp)
         float wet = rm::weatherWantsGbuffer() ? rm::weather().wet : 0.0f;
-        float wetU[4] = {0, 0, 0, 0};
+        float wetU[4] = {0, 0, 0, 0}, dry[4] = {0, 0, 0, 0};
         if (!glow) {
             if (world) {
                 mat[0] = p.shaderKind == 2 ? m_building : 0.0f;
                 mat[3] = p.shaderKind == 2 ? 3.0f : 0.0f;          // (the glass by stage 0's alpha)
                 mat[1] = m_night ? 0.1f : 0.3f;
                 mat[2] = m_night ? m_wetNight : m_wetDay;
+                dry[0] = mat[2], dry[1] = mat[1];                   // (wpol2: under cover, the ground stays dry)
                 if (wet > 0) {                                      // (soaked ground: stronger and smoother)
                     mat[2] = fmaxf(mat[2], m_wetNight * (0.15f + 0.55f * wet));
                     mat[1] = mat[1] + (0.08f - mat[1]) * wet;
@@ -201,6 +203,8 @@ class SsrPass final : public rm::Pass {
             rm::windBind(p);
         rm::uniform("u_rmSsrWet", wetU);
         rm::uniform("u_rmSsrWorld", &m_world[0][0], 5);
+        rm::uniform("u_rmSsrDry", dry);
+        rm::rainCoverBind();
         rm::sinkDraw(q, "reflections G-buffer");
         m_draws++, m_frameDraws++;
         m_reflective += mat[0] > 0 || mat[2] > 0;

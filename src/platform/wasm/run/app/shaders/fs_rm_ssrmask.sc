@@ -12,12 +12,15 @@ $input v_pxbase, v_pxspec, v_fog, v_texcoord0, v_texcoord1, v_texcoord2, v_texco
 //   u_rmSsrWet  (wrain1, weather.cpp) x the wetness of a room's surfaces (0: dry, or not a room), y the rain (0 .. 1),
 //               z the display clock (seconds), w the puddles' spread (0 .. 1)
 //   u_rmSsrWorld [0..2] camera space -> world (rows; w the translation), [3] / [4] the world's x / z axis in camera space
+//   u_rmSsrDry  (wpol2) x, y the ground's strength and roughness were it dry: under cover (rm_cover.sh) the weather's
+//               wet ground and puddles give way to them
 // Output (RGBA16F): xy the normal (octahedral), z the strength (0: not reflective), w the Fresnel class + roughness / 2
 // (class 0 glass and stone F0 0.04, 1 wet ground, 2 metal-like; the composite's u_rmSsr4.zw / 0.5). wrain1: w + 4 on a
 // room's surfaces while the weather is wet (the wet look's mask, fs_rm_wet.sc; the composite reads the class mod 4).
 #include <bgfx_shader.sh>
 #include "rm_grass.sh"
 #include "rm_weather.sh"
+#include "rm_cover.sh"
 
 SAMPLER2D(s_pddiTex0, 0);
 uniform vec4 u_pddiFrag[16];
@@ -25,6 +28,7 @@ uniform vec4 u_rmSsrMat;
 uniform vec4 u_rmSsrUp;
 uniform vec4 u_rmSsrWet;
 uniform vec4 u_rmSsrWorld[5];
+uniform vec4 u_rmSsrDry;
 
 vec2 octEncode(vec3 n)
 {
@@ -86,7 +90,10 @@ void main()
         if (u_rmSsrWet.x > 0.0) {
             vec4 c = vec4(pos, 1.0);
             vec2 xz = vec2(dot(c, u_rmSsrWorld[0]), dot(c, u_rmSsrWorld[2]));
-            float pd = wxPuddle(xz, u_rmSsrWet.w) * (1.0 - green);
+            float open_ = rmRainOpen(vec3(xz.x, dot(c, u_rmSsrWorld[1]), xz.y));
+            strength = mix(u_rmSsrDry.x, strength, open_);
+            rough = mix(u_rmSsrDry.y, rough, open_);
+            float pd = wxPuddle(xz, u_rmSsrWet.w) * (1.0 - green) * open_;
             strength = mix(strength, 1.0, pd);
             rough = mix(rough, 0.02, pd);
             if (pd > 0.0 && u_rmSsrWet.y > 0.0) {

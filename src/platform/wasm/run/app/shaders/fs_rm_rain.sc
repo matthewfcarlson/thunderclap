@@ -18,8 +18,10 @@ $input v_texcoord0
 //                   splashes' strength, w the mist's strength
 //   u_rmRain[9]     rgb the flash's colour, w the city lights' share in the streaks
 //   u_rmRain[10]    rgb the overcast's grey light on the sky (added), w the sky's dimming
+// wpol2: no streaks or splashes under cover (rm_cover.sh: a room above the point, the cover map at stage 7).
 #include <bgfx_shader.sh>
 #include "rm_weather.sh"
+#include "rm_cover.sh"
 
 SAMPLER2D(s_rmTex0, 0);         // the scene's depth
 SAMPLER2D(s_rmTex1, 1);         // the G-buffer's depth
@@ -104,6 +106,9 @@ void main()
             if (a < 0.002)
                 continue;
             vec3 pc = p1 * zc;
+            a *= rmRainOpen(toWorldDir(pc) + camW);
+            if (a < 0.002)
+                continue;
             vec3 lit = amb;
             if (u_rmRain[9].w > 0.0)
                 lit += cityLight(pc, -normalize(pc), fc) * u_rmRain[9].w;
@@ -128,7 +133,7 @@ void main()
         if (g.w >= 4.0 && gcls > 0.5 && gcls < 1.5 && abs(gz - zs) < 0.03 * zs + 0.05) {
             float fade = (1.0 - smoothstep(0.03, 0.08, px)) * (1.0 - smoothstep(18.0, 30.0, zs));
             if (fade > 0.0) {
-                float s = wxSplash(xz, t, rain) * fade;
+                float s = wxSplash(xz, t, rain) * fade * rmRainOpen(vec3(xz.x, dot(c, u_rmRain[4]), xz.y));
                 vec3 lit = amb * 1.5;
                 if (s > 0.01 && u_rmRain[9].w > 0.0)
                     lit += cityLight(c.xyz, normalize(-c.xyz), fc) * u_rmRain[9].w;
