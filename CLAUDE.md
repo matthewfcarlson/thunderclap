@@ -964,8 +964,7 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   "complete" counts only at load time. Protected buildings take no damage and are restored at their mission's start;
   buildings beside spawns, checkpoints and mission markers never collapse; a collapse waits while a non-Hulk character is in
   or on the building. `dev_break=2` (Missions Too) turns protection off; `HULK_BREAK_MISSIONS=0|1`, `HULK_BREAK_SHOW=2`.
-  Never call game code from a per-update hook check (`ff_call_this` writes the dead stack; a call gated by a host static
-  desynced co-op peers): read the game's tables. Natural-damage replays leave the recording's path: judge missions by
+  Never call game code from a per-update hook check (`ff_call_this` writes the game's dead stack): read the game's tables. Natural-damage replays leave the recording's path: judge missions by
   protection, restore and determinism checks, not recorded completion.
   Picture's camera (wcam1, gfx/camera.c, docs/photo-mode.md, docs/look.md 8): the frame's render function 0x001c3e10 is
   hooked; write the camera into the logic view 0x004e231c on entry and put it back on return when the matrix and FOV are
@@ -1025,6 +1024,13 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   `HULK_COOP_MISPREDICT=N`). Null-renderer co-op runs are unpaced and stall at the window: judge feel with a Metal co-op
   run (`--test-env HULK_GFX_RENDERER=metal HULK_GFX_HIDDEN=1 SDL_MAC_BACKGROUND_APP=1 HULK_MOVIES=0
   HULK_COOP_POLL_MS=40000`, a GPU host).
+  Every rollback keyframe holds the next frame's set already applied (a frame end applies set F+1 before its switch;
+  `rollback()` applies set K+1 again). The first guest's snapshot is the session's first keyframe, so it takes its set
+  through `apply_set` (G, pads, the guest's port in `SIM->pads_in`); setting only G's words put port 1 in a frame earlier in
+  a resimulation than in the first pass, and a misprediction within 5 frames of the join desynced (wdesync1, ebb5a3d9d;
+  latent since wroll3, exposed by wnet3's partial sets). Co-op tests join at frame 1,800 on every host
+  (`HULK_COOP_JOIN_AT`; `--test-env HULK_COOP_JOIN_AT=0` leaves it to timing): a co-op failure on one host only is first a
+  join-frame question; pin the join at that host's frame on another host before suspecting host state.
   Join package (wjoin3, docs/multiplayer.md 18.2): zstd -3 (`HKS1`; run/zstd_dec.c carries the compressor,
   `hulk_zstd_pack` / `hulk_zstd_unpack`; the co-op code needs no libz). ~90% of a join's bytes are the arena and the dl
   heaps' chunks in use; zero pages, dead stack and free chunks already pack to nothing, and long windows or higher levels
