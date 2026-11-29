@@ -208,6 +208,7 @@ void hulk_wasm_density_pre_update(void);
 void hulk_wasm_break_update(int kind, float dt);             /* breakable.c (wbreak1) */
 void hulk_wasm_debris_update(float dt);
 void hulk_wasm_camera_pre_update(void);
+void hulk_wasm_combat_update(int kind, float dt);           /* combat.c (wmiss1) */
 void ffh_hulk_app_update_sim(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     hulk_wasm_camera_pre_update();             /* camera.c (wcam1): last update's shaken cameras forgotten */
     hulk_wasm_coop_pre_update();               /* coop.c (wcoop1): the local view's camera back first */
@@ -220,6 +221,7 @@ void ffh_hulk_app_update_sim(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     hulk_wasm_rumble_update(ARG(0) ? (int)*(int32_t*)PTR(ARG(0)) : 0, ARGF(1));      /* rumble.c (wrumble1) */
     hulk_wasm_break_update(ARG(0) ? (int)*(int32_t*)PTR(ARG(0)) : 0, ARGF(1));       /* breakable.c (wbreak1) */
     hulk_wasm_debris_update(ARGF(1));                                                /* debris.c (wpol2) */
+    hulk_wasm_combat_update(ARG(0) ? (int)*(int32_t*)PTR(ARG(0)) : 0, ARGF(1));      /* combat.c (wmiss1) */
     if (g_on) update();
 }
 

@@ -4618,3 +4618,24 @@ queue shots, the player's settings, TAA, 1280x960):
   the main menu's tabs (Options first) right, A opens Story Mode (New Game first, then Continue Game), Continue needs an A
   at the next screen and one at press-start. A queue test reads a shipped save with `--files SRC=wbseed/...` and
   `HULK_SAVE_DIR=../../../../wbseed` (the run's cwd is wb-out/tests/NAME/run).
+
+## 2026-11-29 wmiss1: Missile Defense (remastered row), and why punch-back missed
+
+- Gameplay Options > Missile Defense (`missile_defense`, Off / On with the game's strings, remastered-only, default On,
+  changes_game / SIM_KEYS; gfx/combat.c, docs/combat.md). Three assists, each through the game's own mechanism: the
+  Sonic Clap detonates missiles in a wave in front of the Hulk (a missile's owner +0x44 set to the Hulk, life 0: the
+  original's update explodes it, its blast passing over him); an air recovery (StatTrack `action_air_recovery`,
+  StatAction::vfunc_3 0x0012f9b0) sets the character's invulnerable (+0x110) and invincible (+0x1b18) timers to 1.25 s,
+  the CInvulnerableTrack's own linger timers that 0x00040970 counts down; the punch-back arc (0x0003b580: count +0x1b58,
+  arc +0x1b5c in radians, ref +0x1b60) is 1.5x wider and its last drop held back as long again (0.15-0.6 s).
+- Finding: the original punch-back (move_84 Missile Punchback, 0x2b9) only sends back a missile that strikes the Hulk's
+  body (ProjectileMissile::vfunc_4's actor hit with 0x0003b4f0's arc). In play3 every missile that hurt him went off
+  0-2 units from his feet with his arc up and facing it: with the arc held up the whole tank fight and the move forced,
+  the original sent back 6. So the row also sends back a missile passing within 5 units of his chest inside the arc
+  (22 sent back, hits 24 -> 10).
+- The cone track (WorldConeDamageAction) runs in ~45 hulk.fig nodes (charged releases, landings), not only the clap:
+  the clap is told by its animation hash (AnimationLinkedAction::vfunc_3 0x0013e070, track +0x18/+0x1c).
+- A hook that calls its own hooked address (ff_call_this to 0x0003b580 from the update) comes back through the hook:
+  flag it (combat.c g_dropping) or it holds itself forever (the first build's arc never dropped).
+- Missile hits land in the target's own update (the hit is queued to its hit runner): compare health per update, not
+  around the missile's update. Developer rows in a replay need `developer=1` pinned (HULK_DEV is ignored there).

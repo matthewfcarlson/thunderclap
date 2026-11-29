@@ -840,7 +840,7 @@ GFX_APP_HOOKS = {0x000df9e0: "ffh_hulk_app_fe_callback", 0x000f8e70: "ffh_hulk_a
                  # the developer forces (traversal.c, wdev1): the fight script's unlockable condition, the manager's
                  # purchase read, the save's capture (real bits) and the missile update (deflection)
                  0x0012f110: "ffh_hulk_app_unlock_cond", 0x00092940: "ffh_hulk_app_unlock_on",
-                 0x0008b560: "ffh_hulk_app_save_capture", 0x0019e910: "ffh_hulk_app_missile",
+                 0x0008b560: "ffh_hulk_app_save_capture",
                  # the wall fling and air control (traversal.c, wtrav2): WallJumpAction / WallExitAction begin,
                  # CJumpAction / FallAction per frame
                  0x00140650: "ffh_hulk_app_wall_jump", 0x0013f1d0: "ffh_hulk_app_wall_exit",
@@ -896,7 +896,15 @@ GFX_APP_HOOKS = {0x000df9e0: "ffh_hulk_app_fe_callback", 0x000f8e70: "ffh_hulk_a
                  # the picture's camera (src/platform/wasm/gfx/camera.c, wcam1): the frame's render function (the world,
                  # its display lists, the letterbox; a vftable slot), drawn with the Field of View, Camera Shake and
                  # Photo Mode's camera in the logic view and the view put back after it
-                 0x001c3e10: "ffh_hulk_app_render_frame"}
+                 0x001c3e10: "ffh_hulk_app_render_frame",
+                 # Missile Defense (src/platform/wasm/gfx/combat.c, wmiss1): the missile update (the clap's detonation,
+                 # then traversal.c's ffh_hulk_app_missile: the developer forces' deflection), the Sonic Clap's cone
+                 # WorldConeDamageAction::vfunc_5, the character's shield arc 0x0003b580 (the punch-back window; every
+                 # caller in another TU), StatAction::vfunc_3 (the air recovery's stat) and AnimationLinkedAction::vfunc_3
+                 # (the clap's animation: which cone is a clap's); vftable calls but the shield
+                 0x0019e910: "ffh_hulk_app_combat_missile", 0x00143df0: "ffh_hulk_app_clap_cone",
+                 0x0003b580: "ffh_hulk_app_shield", 0x0012f9b0: "ffh_hulk_app_stat",
+                 0x0013e070: "ffh_hulk_app_anim_linked"}
 # site hooks of the app (a call inside its own TU, which an entry hook misses): Brief Move Prompts
 # (src/platform/wasm/gfx/hud_prompt.c, wprompt1): HUDOverlay::vfunc_4's call of the button hint's draw FUN_000cf740
 GFX_APP_SITE_HOOKS = {(0x000d05f0, 0x000cf740): "ffh_hulk_app_hud_prompt"}

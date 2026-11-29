@@ -89,6 +89,7 @@ static void apply_light_shafts(int value) { hulk_wasm_quality_apply(32, value); 
 static void apply_hdr_out(int value) { hulk_wasm_quality_apply(33, value); }        /* (wedr1: run/app/edr.cpp) */
 static void apply_motion_blur(int value) { hulk_wasm_quality_apply(34, value); }    /* (wblur1: run/app/mblur.cpp) */
 void hulk_wasm_break_apply(int value);                                  /* breakable.c (wbreak1) */
+void hulk_wasm_combat_apply(int value);                                 /* combat.c: Missile Defense (wmiss1) */
 /* (wbreak5) Breakable Buildings: the player's row `breakable` (Off / On) and its developer twin `dev_break` (Off / On /
  * Missions Too) set one value: the developer row when it is not Off (developer mode only; outside it it is Off), else
  * the player's row. The player's row never lets missions break their own buildings. */
@@ -381,6 +382,11 @@ static port_setting k_settings[] = {
      * (cleared at the front end, never saved: the user, 11-29). Choices are the game's On / Off (fe_options.c) */
     {"breakable", "Breakable Buildings (Experimental)", PS_SCREEN_GAMEPLAY, PS_ONOFF, 2, {0, 1}, {"Off", "On"}, 0, 0, 1,
      apply_break},
+    /* (wmiss1; combat.c, docs/combat.md) the Sonic Clap detonates the missiles in its wave, an air recovery gives
+     * 1.25 s of the game's own invulnerability, the punch-back (Missile Punchback) window stays open about twice as
+     * long with a wider arc. Changes the game: per session. Choices are the game's On / Off (fe_options.c) */
+    {"missile_defense", "Missile Defense", PS_SCREEN_GAMEPLAY, PS_ONOFF, 2, {0, 1}, {"Off", "On"}, 0, 1, 1,
+     hulk_wasm_combat_apply},
     /* (wrumble1, D257c; rumble.c, run/app/rumble.cpp, docs/rumble.md) Original: the game's own two motors; Enhanced
      * layers shaped effects for hits, smashes, landings, throws, blasts and damage (and trigger rumble / DualSense
      * resistance where the pad has them). Feel only: not per session, and each player's own (hulk_settings_line leaves
@@ -718,7 +724,7 @@ void hulk_settings_load(void) {
 static int changes_game(const port_setting* s) {
     static const char* keys[] = {"aspect", "hud_frame", "draw_distance", "tutorial_skip", "remaster_moves", "developer",
                                  "text_spacing", "comic_skins", "coop_skin", "density", "military", "fov",
-                                 "shake", "breakable"};
+                                 "shake", "breakable", "missile_defense"};
     for (unsigned k = 0; k < sizeof keys / sizeof keys[0]; k++)
         if (!strcmp(s->key, keys[k])) return 1;
     return is_developer(s);
