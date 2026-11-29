@@ -4485,3 +4485,33 @@ queue shots, the player's settings, TAA, 1280x960):
 - HULK_AUDIO_CHECK=1 reports 2-byte mirror/model position offsets on two looping 16-bit voices from frame ~901 of a
   rolltest, on HEAD too (113235): an existing rounding in the mirror's set_position / cursor, not investigated here.
 
+## 2026-11-29 wpol2: polish of debris, grass pushers and rain under cover
+
+- gfx_quality words: 0x10f is wweather2's clock and 0x110 wbreak1's block, so the debris' word is 0x111.
+
+- Debris stands still while the game's time does (docs/destruction.md "Extra debris"). The display clock runs in the
+  pause menu, so gfx/debris.c now flags an UpdateSimulation with dt > 0 (tutorial_skip.c's 0x00088c30 hook) and sends
+  `gfx_quality` 0x111 at a change; the runner steps chunks and dust only while it is 1. wweather2's 0x10f (SIM->clock)
+  is no stand-in: the virtual clock moves in the pause menu too. play3 shows 85 stand/move changes in 56,600 frames
+  (loads, mission screens). Pause runs (wdebris1's input + START at 2336): from 2345 to 2450 under the pause menu the
+  control's picture changes on 0.39% of pixels (> 8 levels: the dust; 1.67% with HULK_DEBRIS=2,1,1.6,1,1), the
+  candidate's on none (113044; final build 113255).
+- Debris casts sun shadows: chunks (not dust) into the atlas's objects' row of each cascade (`rm::shadowCasters`,
+  vs_rm_debriscast); chunks' own lookup now takes the cascade's slope-scaled bias (its old normal offset and depth bias
+  read unset constants, 0: harmless while chunks were not in the atlas). With winterp2's in-between reuse a moving
+  caster goes in at every present. Cost below the A/B noise (studio, 1280x960, play3 to 30,000, 72 chunks on average:
+  candidate -0.07 ms, control +0.07 ms; 113100). Shots 113099 (build/wpol2/crops/debris-shadow-*.png).
+- Grass is pushed by the skinned characters (lowest bone's height, first bone's x, z; the Hulk 1.7 units, others 1) and
+  car-sized lit objects (half their length), nearest four; vertex program 6 (trees, fences) no longer pushes
+  (docs/grass.md). Shots 113042 (crops/grass-29410.png: the turf around the Hulk's feet leans away).
+- Rain under cover (docs/weather.md "Cover"): a persistent top-down depth map of the rooms around the camera (512^2
+  D16 over 256 units), each room draw drawn in once and the kept rooms drawn back after a recentre. Two lessons: bgfx
+  refuses a program whose fragment inputs differ from its vertex outputs (rm::program gave kNoHandle for
+  vs_rm_cast_ff + a v_pxpos-only fragment shader: the first build drew nothing); and an empty view touched every frame
+  cost ~0.3 ms of GPU on studio (whole-pass A/B 0.38 ms -> 0.09 ms once the view is set up only in frames that draw;
+  lookups alone 0.07 ms; 113157/113158/113182). `HULK_COVER_SHOW=1` paints covered ground red; in play3 and play4's
+  shots walls read as under their roofs and streets as open, but no shot has covered ground in view (113168, 113181),
+  so the darkening / splash / puddle change itself is not pictured on a real overhang yet.
+- play3:60000 null records identical to HEAD controls (113041, 113210; final app 113250 vs control 113251: 113254);
+  HULK_RM_BIND_CHECK=1 HULK_HUD_RES=2 with rain forced: 0 unbound (113045, 113211); 60 fps shots against a control:
+  records identical (113212).
