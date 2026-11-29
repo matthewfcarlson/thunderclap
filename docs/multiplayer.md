@@ -12,7 +12,7 @@ that was not traced end to end, the text says **guess**.
 Inputs: [remaster.md](remaster.md) section 6.1 (C0-C2), [wine-replay.md](wine-replay.md), [wine-build.md](wine-build.md)
 ("Replay speed and optimised objects (opt1)"), [native-float64.md](native-float64.md), [soft-x87.md](soft-x87.md),
 [wine-float.md](wine-float.md), [native-android.md](native-android.md), [subsystems.md](subsystems.md),
-[shipping.md](shipping.md), [lua-scripts.md](lua-scripts.md), `docs/lua-bindings.csv`, `src/platform/sdl/`.
+[shipping.md](shipping.md), [lua-scripts.md](lua-scripts.md), `docs/lua-bindings.csv` (removed 2026-11-29, last in 259ef1d11), `src/platform/sdl/`.
 
 ## Decisions (the user, 2026-10-26, 2026-11-09 and 2026-11-10)
 
@@ -581,7 +581,7 @@ A Hulk whose health reaches zero is **down**, not dead to the world:
 
 **Constraint:** the Lua scripts are game content from the player's disc. We never commit, ship or distribute them, or
 diffs or patches derived from them, and this document does not describe their logic. Counts come from
-`docs/lua-bindings.csv` (749 bindings, 479 used by scripts) and aggregate scans; no script text is reproduced.
+`docs/lua-bindings.csv` (749 bindings, 479 used by scripts; removed 2026-11-29, last in 259ef1d11) and aggregate scans; no script text is reproduced.
 
 ### 9.1 How much of the API refers to "the player"
 

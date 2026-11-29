@@ -87,7 +87,7 @@ the original has 1.0). Level 3's float tolerance passes such a source on every i
 constant's bits; the Wine build would carry the wrong value. A double constant of exactly the float's value is
 not a difference. Write the original's value with 9 significant digits (`0.0174532924f`).
 
-`tools/lint_floats.py` is the static companion (all of `matches/` and `equivalent/`, no inputs needed): it takes the
+`tools/lint_floats.py` (removed 2026-11-29, last in 259ef1d11: it read the retired `matches/` and `equivalent/`) was the static companion: it took the
 constants each original function loads (float/double memory operands in the data sections, immediates that are float
 bit patterns) and lists every float literal in the source that is within 1e-3 of one without being bit-exact, with the
 spelling that is (`build/cl2/floats.json`). `fconst` only sees a function when its checker run happens; `matches/`
@@ -1037,7 +1037,7 @@ Each input runs the original bytes and our linked object, each in a fresh 32-bit
   a copy to another register or a return to its own caller: `Program.callers_read_full_eax`), the return is compared as
   int, in both modes. Over the tree it fires on one source, 0x001b05a0 (char; its caller 0x001b2560 does `cmp eax, 1`).
   Cases `0x001b05a0_retwiden[_wrong,_off]`. Virtual functions have no direct call sites; `tools/narrow_scan.py retjoin`
-  covers them by comparing the original's return idiom with MSVC's from our source.
+  (removed 2026-11-29, last in 259ef1d11) covered them by comparing the original's return idiom with MSVC's from our source.
 - (round 27, x64-8) **C-linkage functions take their types from our declaration** (`EQUIV_OFF=cdeclret`, `convcname`). An
   `extern "C"` symbol (`_name`, `_name@N`, `@name@N`) carries no types, so the function under test's return kind came from
   Ghidra's decompile (`build/farm/ghidra_c`, which mac2 lacks: there a C-linkage void function's eax was compared, "(return

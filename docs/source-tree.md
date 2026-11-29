@@ -14,7 +14,6 @@ build/venv/bin/python tools/gen_tree.py          # build/tree/{src,include}/ fro
 build/venv/bin/python tools/build_tree.py --rounds 16  # generate, compile, fall back, re-verify (~25 min warm, ~45 min cold)
 build/venv/bin/python tools/build_tree.py --equiv 300   # also run equiv.py on 300 equivalent/ functions
 build/venv/bin/python tools/build_tree.py --only src/game/global/CAction.cpp  # one TU, current tree
-build/venv/bin/python tools/seam_inventory.py    # docs/seams.md: what game/engine call in platform/xbox (~30 s)
 build/venv/bin/python tools/reconcile_stubs.py [--apply]   # clone names in matches/ + equivalent/ (re-verify what it changes)
 build/venv/bin/python tools/data_inventory.py && build/venv/bin/python tools/data_gen.py   # data inventory + data TUs (docs/data.md)
 ```
@@ -182,7 +181,7 @@ How (`tools/infer_splits.py` step 7, details in [splits.md](splits.md#layers)):
   plus the 6 game leaks of platform-boundary.md are the layer leaks: shim functions before `game` + `engine`
   can build without the XDK.
 
-**Seam interface**: [seams.md](seams.md) (`tools/seam_inventory.py`). Portable code reaches platform/xbox through
+**Seam interface** (docs/seams.md and `tools/seam_inventory.py`, removed 2026-11-29, last in 259ef1d11; the counts are its last run). Portable code reaches platform/xbox through
 53 virtual slots (453 typed call sites; mostly `pddiRenderContext` 24 slots / 302 sites, `pddiDisplay`,
 `pddiDevice`, `core::IControllerSystem`), 74 direct entry points (radcore thread/critical-section functions,
 controller and Bink helpers, the radsound HAL's plain functions, `d3dCreateDevice`) and 18 leak functions.

@@ -21,7 +21,7 @@ Objects per directory: `hulkfight/` 610, `global/` 586, `pure3d/` 181, `unknown/
 
 ## Layers
 
-Each object has a `layer` ([shipping.md §1](shipping.md#1-the-source-tree-roadmap-steps-2-and-4)); `tools/gen_tree.py` writes it to `src/<layer>/<dir>/<File>.cpp`. Seam interface: [seams.md](seams.md).
+Each object has a `layer` ([shipping.md §1](shipping.md#1-the-source-tree-roadmap-steps-2-and-4)); `tools/gen_tree.py` writes it to `src/<layer>/<dir>/<File>.cpp`. Seam interface: docs/seams.md (removed 2026-11-29, last in 259ef1d11).
 
 | layer | objects | functions | bytes |
 |---|---|---|---|
@@ -44,7 +44,7 @@ How (method step 7 in `tools/infer_splits.py`):
   functions), or when its platform-calling functions outvote its portable classes and hold at least 20% of its
   bytes; an object without votes in a seam range that only talks to platform/xbox objects follows them.
   Everything else in the engine region is `engine`; its remaining platform calls are layer leaks
-  ([seams.md](seams.md#layer-leaks)).
+  (docs/seams.md "Layer leaks", removed 2026-11-29, last in 259ef1d11).
 - **library**: the XDK/CRT/Bink spans, as before. `.text$yc` initializers (`game-init`) are `game`.
 
 Borderline objects (9):

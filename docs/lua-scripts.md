@@ -9,18 +9,13 @@ intermediate JSON live under `build/lua/` (gitignored); regenerate them with the
 | Tool | Purpose |
 |---|---|
 | `tools/luac_list.py` | Bytecode reader/lister for this game's format (`luac -l` style listing, `--check`, `--stats`, `--out`) |
-| `tools/lua_bindings.py` | Call-target / global inventory over all scripts (bytecode, `.fig`-embedded bytecode, text) -> `build/lua/calls.json` |
-| `tools/lua_regs.py` | Recovers the C++ binding table from the XBE (name -> C function) -> `build/lua/regs.json` (needs `build/venv/bin/python`, capstone) |
-| `tools/lua_inventory.py` | Cross-references the two and `matches/`/`equivalent/`; writes `docs/lua-bindings.csv` |
+| `tools/lua_bindings.py`, `tools/lua_regs.py`, `tools/lua_inventory.py` | The call-target inventory, the XBE's binding table and their cross-reference (`docs/lua-bindings.csv`): removed 2026-11-29, last in 259ef1d11 (`git checkout 259ef1d11 -- tools/lua_bindings.py tools/lua_regs.py tools/lua_inventory.py docs/lua-bindings.csv`) |
 
 ```
 python3 tools/luac_list.py --check build/rcf          # parse everything, verify no leftover bytes
 python3 tools/luac_list.py build/rcf/misc/init.lua    # listing to stdout
 python3 tools/luac_list.py --out build/lua/lst build/rcf   # listings for all (58 MB)
 python3 tools/luac_list.py --stats build/rcf          # opcode histogram
-python3 tools/lua_bindings.py                         # build/lua/calls.json
-build/venv/bin/python tools/lua_regs.py               # build/lua/regs.json
-python3 tools/lua_inventory.py --csv docs/lua-bindings.csv
 ```
 
 ## Bytecode format
@@ -84,7 +79,7 @@ inlined (`tools/equiv_gen/inlined_regs.py`), or through ~179 small `Registry::Re
 (`tools/equiv_gen/reg_helper.py`). When the Lua state is recreated (`FUN_001d3da0`, see below) the registry is
 walked and every binding re-pushed.
 
-`tools/lua_regs.py` finds every registration site in `.text` (name string + function pointer) and reports
+`tools/lua_regs.py` (removed 2026-11-29, last in 259ef1d11) found every registration site in `.text` (name string + function pointer) and reports
 **749 bound names** (746 through the registry + 3 created directly in `ScriptHandler::CreateState`:
 `debug` = 0x001d2000, `cdebug` = 0x001d2020, and the `Vector` type setup 0x001d07b0). Cross-check:
 CSPManager 0x001e7470 = 66, CUnlockablesManager 0x00094fb0 = 15, CCameraManager 0x0009dd20 = 62
@@ -95,7 +90,7 @@ coroutine 0x434e68, debug 0x434710, extra base functions 0x4cd3f8) opened from t
 Status legend: *matches* = `matches/0x<addr>.cpp` exists; *equivalent* = `equivalent/0x<addr>.cpp` exists;
 *unverified* = neither. "C function" is the function pointer stored in the binding (the real implementation, not
 the registration glue). The full per-name table (749 rows: name, C address, registrar, call count, scripts,
-statuses, top script groups) is `docs/lua-bindings.csv`.
+statuses, top script groups) was `docs/lua-bindings.csv` (removed 2026-11-29, last in 259ef1d11).
 
 ### Headline numbers
 
@@ -255,7 +250,7 @@ nil-call error, so they are either unreachable or in the sound sources that are 
 
 270 names. By prefix: `am_` 105, `cm_` 17, `sm_` 17, `spm_` 17, `hud_` 13, `snd_` 13, `amb_` 11, `tvm_` 9, `fe_` 8, `rm_` 7, `sta_` 7, `stm_` 7, `gfm_` 4, `phy_` 4, `debug_` 3, `em_` 3, `path_` 3, `sh_` 3, `um_` 3, `wsm_` 3, `(none)_` 2, `char_` 2, `dbg_` 2, `hcm_` 2, `ctm_` 1, `ctrl_` 1, `exp_` 1, `fmvm_` 1, `wm_` 1. Mostly `am_` (actor manager) and camera/scenario/SP
 helpers that the shipped content does not use; they are still available to new scripts. The full list is the
-rows with `calls = 0` in `docs/lua-bindings.csv`.
+rows with `calls = 0` in `docs/lua-bindings.csv` (removed 2026-11-29, last in 259ef1d11).
 
 ### Standard-library functions the scripts use
 

@@ -11,7 +11,7 @@ Section 14 is sky1: fog, haze and sky against the original ([section 14](#14-sky
 Section 15 is d3: the backend split into a shared pddi front end and a draw sink, bgfx being the first sink ([section 15](#15-d3-the-front-end-and-the-draw-sink-2026-10-25)).
 Section 16 is gfx1: the Wine build's frames against the original's at the same replay frames, the remaining differences ranked, and the MIPFILTER NONE fix ([section 16](#16-gfx1-frame-by-frame-against-the-original-ranked-differences-2026-11-05)).
 The small prototypes and the scripts that produced the planning numbers were under `build/gfx-proto/` (not tracked). Inputs: [platform-boundary.md](platform-boundary.md),
-[seams.md](seams.md), [web-port.md](web-port.md), [wine-build.md](wine-build.md), [subsystems.md](subsystems.md),
+seams.md (removed 2026-11-29, last in 259ef1d11), [web-port.md](web-port.md), [wine-build.md](wine-build.md), [subsystems.md](subsystems.md),
 [formats/p3d.md](formats/p3d.md), [texture-packs.md](texture-packs.md), `src/platform/sdl/xdk/`,
 `build/native/shim-inventory.json`, `build/rtti.json`, `build/port/platform_calls.json`, `build/port/seams.json`,
 `config/splits.json`, the generated tree (`build/tree/src/platform/xbox/pure3d/`) and the player's own data
@@ -42,7 +42,7 @@ the XDK. Measured with `build/gfx-proto/inventory.py`:
   93 D3D state words (434 references), none is reached from a `game` or `engine` object. The two XDK calls in the
   engine's `pddiBaseContext.cpp` are `QueryPerformanceCounter` (timing, not graphics).
 - **Portable code reaches the backend through 46 virtual slots (425 typed call sites, a lower bound) and 22 direct
-  entry points (34 sites)** ([seams.md](seams.md#render)): `d3dCreateDevice` (0x31ba60) from `pure3d::InitPlatform`,
+  entry points (34 sites)** (seams.md's render seam, removed 2026-11-29, last in 259ef1d11): `d3dCreateDevice` (0x31ba60) from `pure3d::InitPlatform`,
   two device helpers (0x31bae0 8 sites, 0x31bac0 4), the shader factories and a few framebuffer-effect entry points.
 - The **shader factory table** (`FUN_00328130`, 16 names: `error`, `simple`, `lightweight`, `lightmap`,
   `environment`, `projtex`, `pointsprite`, `layered`, `layeredlmap`, `toon2`, `toon`, `refract`, `spheremap`,

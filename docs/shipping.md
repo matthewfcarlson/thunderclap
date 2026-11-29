@@ -71,7 +71,7 @@ include/seams/        the seam interfaces both platform directories implement
   `library`); `tools/gen_tree.py` places files by layer. Done 2026-10-15: link order splits game from engine
   cleanly (`fight` and `physics` are linked with Radical's libraries, so they are `engine`), and
   `platform/xbox` is 32 objects, 824 functions ([splits.md](splits.md#layers)). What the portable layers call
-  in it, per seam: [seams.md](seams.md).
+  in it, per seam: docs/seams.md (removed 2026-11-29, last in 259ef1d11).
 
 **First scaffold** (a good one-agent task):
 1. `tools/infer_splits.py` → function-to-file map, committed.

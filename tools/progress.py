@@ -67,7 +67,7 @@ def main():
         open(p, "w").write(s)
         import progress_map
         progress_map.main([os.path.join(ROOT, "docs/progress-map.svg")], kinds=kinds)
-        csv = os.path.join(ROOT, "docs/game-functions.csv")    # read by tech_debt.py, reach.py, progress_map --functions
+        csv = os.path.join(ROOT, "docs/game-functions.csv")    # read by tech_debt.py, progress_map --functions
         dirty = subprocess.run(["git", "diff", "--quiet", "--", csv], cwd=ROOT).returncode != 0
         if dirty:
             print("docs/game-functions.csv has uncommitted changes: not rewritten")

@@ -1066,7 +1066,7 @@ def write_md(inf, objs):
     L.append("Objects per directory: " + ", ".join("`%s/` %d" % (d, c) for d, c in dirs.most_common()) + ".\n")
     L.append("## Layers\n")
     L.append("Each object has a `layer` ([shipping.md §1](shipping.md#1-the-source-tree-roadmap-steps-2-and-4)); "
-             "`tools/gen_tree.py` writes it to `src/<layer>/<dir>/<File>.cpp`. Seam interface: [seams.md](seams.md).\n")
+             "`tools/gen_tree.py` writes it to `src/<layer>/<dir>/<File>.cpp`. Seam interface: docs/seams.md (removed 2026-11-29, last in 259ef1d11).\n")
     L.append("| layer | objects | functions | bytes |\n|---|---|---|---|")
     by_layer = collections.defaultdict(list)
     for o in objs:
@@ -1091,7 +1091,7 @@ def write_md(inf, objs):
   functions), or when its platform-calling functions outvote its portable classes and hold at least %d%% of its
   bytes; an object without votes in a seam range that only talks to platform/xbox objects follows them.
   Everything else in the engine region is `engine`; its remaining platform calls are layer leaks
-  ([seams.md](seams.md#layer-leaks)).
+  (docs/seams.md "Layer leaks", removed 2026-11-29, last in 259ef1d11).
 - **library**: the XDK/CRT/Bink spans, as before. `.text$yc` initializers (`game-init`) are `game`.
 """ % int(PLATFORM_MIN_BYTES * 100))
     bl = [o for o in objs if o.get("borderline")]

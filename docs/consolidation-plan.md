@@ -78,7 +78,7 @@ Examples: `Obj_1d1e0` = `CAction` (high, self-vptr: the function stores CAction'
 **Field names**: none renamed. The evidence a field name needs (an accessor or setter name, a debug string, a script
 binding name) isn't in the tree: build/functions.csv has RTTI-derived names only, config/data.json carries no string
 text, and the stubs' own field names are invented per source. Fields keep `f_XX` (include/gen/) or the source's
-names; the Lua binding table (`docs/lua-bindings.csv`) is the place to look for accessor names later.
+names; the Lua binding table (`docs/lua-bindings.csv`, removed 2026-11-29, last in 259ef1d11) is the place to look for accessor names later.
 
 Files: `build/rn1/rename-map.json` (entries with evidence, notes, touched sources), `rename-map.tsv` (high/medium/low
 rows: stub, source, real class, confidence, on include/gen, evidence, note, touched sources),

@@ -990,7 +990,7 @@ extern "C" void __cdecl hybrid_check_cookie_cdecl(unsigned int cookie)
 // tools/drawlog_diff.py compares two logs.
 #define DRAWLOG_RING 4096
 #define DRAWLOG_TEX 1024
-#define DL_CONTEXT 0x0052C2A8          // Pure3D's context global (docs/seams.md: device 0x52c2a0, display, context)
+#define DL_CONTEXT 0x0052C2A8          // Pure3D's context global (device 0x52c2a0, display, context)
 #define DL_SHADER 0x005555BC           // the shader last activated (0x327d20 stores it; its +0xc is its id)
 
 struct DrawRec {                       // 24 words

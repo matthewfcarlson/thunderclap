@@ -158,7 +158,7 @@ SDL_gpu or bgfx over Metal/Vulkan/D3D12 ([shipping.md](shipping.md), [platform-b
 |---|---|
 | **SDL_gpu** | SDL3's Emscripten README ([docs/README-emscripten.md](https://raw.githubusercontent.com/libsdl-org/SDL/main/docs/README-emscripten.md)) covers windows, input, audio, GLES2/3 via WebGL and does not mention SDL_gpu. A forum thread ([SDL3 GPU in browser](https://discourse.libsdl.org/t/can-sdl3-gpu-functions-shader-be-compiled-to-wasm/59691)) reported no WebGPU/WebGL backend. **Unverified for 2026**: check SDL's current tree before deciding. Treat SDL_gpu as native-only. |
 | **bgfx** | Lists WebGL 1/2 and Emscripten, and WebGPU "Dawn Native only" ([overview](https://bkaradzic.github.io/bgfx/overview.html)); BSD-2 license. The only one of the two with a documented web target, so **the same backend can serve native and web if we pick bgfx**. Shaders compile offline with `shaderc` to GLSL ES / SPIR-V / MSL / HLSL from one source. |
-| Own WebGL2 path under `pddi` | The OpenCE route. The `pddi` seam is thin enough (46 virtual methods called from portable code, 22 direct entry points: [seams.md](seams.md)) that a small second backend is plausible. Costs a second shader set. |
+| Own WebGL2 path under `pddi` | The OpenCE route. The `pddi` seam is thin enough (46 virtual methods called from portable code, 22 direct entry points: docs/seams.md, removed 2026-11-29, last in 259ef1d11) that a small second backend is plausible. Costs a second shader set. |
 | WebGPU | Limited availability per [MDN](https://developer.mozilla.org/en-US/docs/Web/API/WebGPU_API); secure context only. A reasonable second target, not the first. |
 
 **Recommendation:** make the backend choice for *native* first, with web as a tiebreaker in bgfx's favour. If SDL_gpu
