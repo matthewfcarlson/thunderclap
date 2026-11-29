@@ -34,7 +34,7 @@ player's XBE at `isos/extracted/default.xbe`. Pure Python; nothing to install.
   our hand-written shaders, which have the status of an `equivalent/` source: our code, written against the
   game's behaviour.
 - The addresses of the 17 programs come from our verified source of the registry that names them
-  (`FUN_00329430`, [equivalent/0x00329430.cpp](../equivalent/0x00329430.cpp)).
+  (`FUN_00329430`, its block in [src/platform/xbox/pure3d/d3dSimpleShader.cpp](../src/platform/xbox/pure3d/d3dSimpleShader.cpp)).
 
 ## Format notes
 

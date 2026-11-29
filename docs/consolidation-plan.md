@@ -1,5 +1,9 @@
 # Class consolidation and renames (rn1)
 
+> **Historical (rn1, 2026-10).** The rename work this plans was done or retired with the per-function sources
+> (merge-once, [merge-once.md](merge-once.md)); its tools (rn_map, rn_plan, rn_transform, rename_ids, name_unify) are
+> removed. Class layouts are now kept in include/gen ([headers.md](headers.md)).
+
 Plan for moving the sources' stub classes onto the game's real classes: which stub is which class (a rename map
 with evidence), how each stub fits its include/gen/ class, why the tree's functions are still wrapped, and the
 rewrite batches that remove those reasons, in order of risk and size. Background: [source-tree.md](source-tree.md)

@@ -61,7 +61,7 @@ Every game function gets compilable C++ at one of three levels:
 - Test plan ([task 10](tasks/10-hybrid-test-plan.md)): deterministic input replays compared checkpoint by checkpoint against the original, automatic bisection to the guilty function, and real captured inputs fed back to `tools/equiv.py`. The same suite later checks the native builds.
 - The hybrid ISO is an internal test vehicle, never a release: players can already run the original in xemu. Only the native port (step 8) ships.
 
-### 6. Wine build, then native builds *(in progress)*
+### 6. Wine build, then native builds *(Wine build done; 64-bit native shelved 2026-11-22, D221; the wasm32 build took its place)*
 Status 2026-11-11: the Wine build is the development and verification build: it plays into the first mission ([wine-play.md](wine-play.md)) and every change to shared code is proven by a control/proof pair replaying play3 to frame 60,000 ([compute.md](compute.md#wine-builds)). The 64-bit builds (steps 2-3 below) compile every tree and data TU and link for arm64 macOS, x86-64 Linux and arm64 Android with about 22,100 names still stubbed per target; start-up is being brought up batch by batch ([native-build.md](native-build.md), [native-unbound-plan.md](native-unbound-plan.md), [native-mac.md](native-mac.md)). Earlier status, 2026-10-21: the tree compiles and strict-links under clang as an i686 image that runs under Wine through start-up, the boot movies, the front end and the first level, on the SDL3 platform layer (`src/platform/sdl/`) and the pddi/bgfx backend. The hybrid's recorded session replays natively with checkpoints matching the original's through frame 840 at the last write-up (deterministic with lockstep drive I/O; replays run as queue jobs on three machines), and the renderer draws the sky and scene, still unlike the original's frames. Not yet playable. x87-to-SSE/NEON float drift is studied in [wine-float.md](wine-float.md); the 64-bit probe is in wine-build.md. See [wine-build.md](wine-build.md), [wine-float.md](wine-float.md), [graphics-backend.md](graphics-backend.md), [wine-movies.md](wine-movies.md), [wine-audio-input.md](wine-audio-input.md), [wine-files-saves.md](wine-files-saves.md), [wine-replay.md](wine-replay.md).
 
 1. **x86-32 host build first** (Linux or Windows, clang): same pointer size and calling conventions as the Xbox, so the only new variable is the platform layer. Shim XAPI/kernel, implement the `pddi`, input, audio and movie backends. The radcore file shim reads loose files from `mods/` before the RCFs. Prior art for the input and audio backends: [jsrf-recomp](platform-boundary.md#prior-art-for-the-backends-jsrf-recomp-reviewed-2026-10-12).
@@ -69,7 +69,7 @@ Status 2026-11-11: the Wine build is the development and verification build: it 
 3. **x86-64 (SteamOS), arm64 (macOS) and arm64 (Android handhelds)** builds. Watch x87 → SSE/NEON float differences in physics and animation; replays from step 5 catch drift.
 
 ### 7. Make it better
-Mostly ordinary code changes once step 6 lands.
+*In the apps' remastered mode since 2026-11 (widescreen, 60/120 fps display, renderer options, texture packs, co-op; [wasm-port.md](wasm-port.md) "The macOS app").* The original list:
 - Widescreen (projection and HUD layout), FOV slider, camera options.
 - Unlocked frame rate: needs the game loop and timestep code (physics and animation are usually tied to frame time).
 - Native high resolution, MSAA, anisotropic filtering, draw distance and LOD bias.
@@ -77,6 +77,7 @@ Mostly ordinary code changes once step 6 lands.
 - Assets: `.rcf` and `.p3d` tools are done ([task 03](tasks/03-rcf-tool.md), [task 04](tasks/04-p3d-reader.md)). HD texture packs go through texture replacement by hash in the renderer (`mods/textures/<hash>.png`, as in Dolphin); models need a `.p3d` writer and a Blender export path. See [shipping.md §5](shipping.md#5-modding-textures-models-levels-roadmap-steps-6-and-7).
 
 ### 8. Ship
+*The apps are built under build/, unsigned and never published (user, D190); the items below are the plan.*
 - Code only, never game data. On first run the app asks for the player's ISO or folder, checks the XBE hash, and extracts the data locally.
 - macOS: an arm64 `.app`, signed and notarized (Developer ID) to avoid Gatekeeper warnings.
 - Linux / Steam Deck: an AppImage or Flatpak; "Add to Steam" for Game Mode, with SDL input so Steam Input works. Windows is not a supported target (decided 2026-10-24); the 32-bit Wine build stays as a development and verification vehicle.

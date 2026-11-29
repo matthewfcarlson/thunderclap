@@ -3,7 +3,7 @@
 Concrete paths, tools, bars and history behind the general rules in SKILL.md, matching.md, codegen-pitfalls.md and
 tooling-design.md. **CLAUDE.md is authoritative** for layout, commands, builds and proofs, compute and hard rules; read
 it first. This file adds the operational lessons and says where the generic advice no longer fits this repo. Run
-everything from the repo root with `build/venv/bin/python` (written `$J` below). Updated 2026-11-11 for the merge-once flip.
+everything from the repo root with `build/venv/bin/python` (written `$J` below). Updated 2026-11-11 for the merge-once flip; status lines 2026-11-29.
 
 ## Where the project is
 
@@ -12,9 +12,10 @@ everything from the repo root with `build/venv/bin/python` (written `$J` below).
   `tools/progress.py --readme`). Engine: Radical's Pure3D/radcore (RTTI namespaces `pure3d`, `choreo2`, `fight`,
   `physics`, `audio`, ...), Lua 5.1 game scripts, RCF archives. A leaked source of another game on this engine exists:
   never look at it (CLAUDE.md, `docs/prior-art.md`).
-- **Phase: the port.** Matching at scale is over. Current work is the 64-bit native builds (x86-64 SteamOS, arm64
-  macOS, arm64 Android handhelds; Windows is not a target), with the Wine build (32-bit clang image under Wine) as the
-  development and verification build. The remaster's multiplayer is designed but **paused** (`docs/multiplayer.md`).
+- **Phase: the port.** Matching at scale is over. The port is the wasm32 build run through wasm2c in the macOS, Linux
+  and Android apps (`docs/wasm-port.md`; faithful and remastered modes, online co-op in `docs/multiplayer.md`), with
+  the Wine build (32-bit clang image under Wine) as the development and verification build. The 64-bit native builds
+  are shelved (D221, 2026-11-22); Windows is not a target.
 - Plan: `docs/roadmap.md`; findings log: `docs/journal.md` (the coordinator usually owns it); history behind the generic
   advice is in the journal (e.g. 2026-10-08 aligned diff, 10-11 "research once, apply many" and the vptr-sink recipes,
   10-12 the permuter's 0/70 on residue).
@@ -33,8 +34,8 @@ repo got here, not how it works now (`docs/merge-once.md`):
   object; an equivalent block adds ` @<hex> @w<hex>`, the hashes of its proven MSVC and clang code), its notes (`// STATUS:`, provenance) and its `// equiv-map:` / `equiv-conv:` / `equiv-dead:`
   directives, which are read from that block only. MSVC's numbered `$L` labels (funclets, catch blocks) renumber on any
   header edit, so they are pinned as `$L#k@owner` (the k-th `$L` label of the owning function).
-- **Edit the block in its TU.** `matches/` and `equivalent/` are frozen at F: never add or edit files there; removing
-  them awaits the user's OK. Tree headers: `include/common.h`, `include/tree_prelude.h`, `include/{game,engine,platform/xbox}/`;
+- **Edit the block in its TU.** `matches/` and `equivalent/` were removed on 2026-11-13 (merge-once (d); last commit
+  with them f98940cf5). Tree headers: `include/common.h`, `include/tree_prelude.h`, `include/{game,engine,platform/xbox}/`;
   `include/gen/`, `include/decls/`, `include/compat/` as before.
 - Find a function's TU: `grep -rl "^// 0x00013940 " src/game src/engine src/platform/xbox` (the block line). `tools/packet.py show 0xADDR` still gives
   the asm, Ghidra hint and referenced data.
@@ -69,11 +70,12 @@ $J tests/equiv/regress.py --jobq --name ME               # after ANY change to t
 - An edited `matches` block: still MATCH, relocations ok. An edited `equivalent` block: if `tree_tu.py check` says its
   code is unchanged (`code ok/ok`: the recorded code hashes, docs/merge-once.md "Code hashes"; renames to the same
   addresses and `$L` renumbering keep them) nothing is re-run; if it says `code_changed`, a fresh promotable run at 3,000
-  inputs (no level-2 conflicts, >= 75% branch coverage, >= 50 completed), plus `--wine` (promotions gate it at 600
-  inputs, `tools/wine_gate.py`), then `tree_tu.py hash TU --proven MSVC.json WINE.json` records the new hashes (only
+  inputs (no level-2 conflicts, >= 75% branch coverage, >= 50 completed), plus `--wine` at 3,000 compared inputs
+  (600 before D38, `tools/wine_gate.py`), then `tree_tu.py hash TU --proven MSVC.json WINE.json` records the new hashes (only
   from runs of the code as it is now; never edit a hash by hand). Plus `--x64` where the 64-bit build compiles the TU. A 64-bit fix changes the source,
   never the 32-bit proof: re-check both sides. Update the block's `// STATUS:` line with the run that proved it.
-- Slow functions need `--time-budget`/`--steps` and a matching queue `--limit`. Never shard one proof by seed range.
+- Slow functions need `--time-budget`/`--steps` and a matching queue `--limit`. Shard a slow proof only with
+  `equiv.py --shard K/N` and merge every shard through `hash --proven` (D155c, CLAUDE.md); never by seed range.
 - Checker rules are switchable (`EQUIV_OFF=rule,...`, `EQ64_OFF=...`, replay `REPLAY_OFF`); dev copies live as untracked
   `tools/equiv_<round>.py`. Never edit `tools/equiv*.py` or `tests/equiv/` outside a checker-round task. Writable-global
   sweep, `fconst`, `initbytes`, `argcall` and later rules exist because wrong sources passed: read the round notes in
@@ -114,16 +116,15 @@ CLAUDE.md "Builds and proofs" is the rule; the details are in `docs/compute.md` 
   and stamped with their sources' hash. `$J tools/input_guard.py status [--workspace DIR] [--live ...]` shows what submit
   would decide (rebuild if clean, refuse if dirty); the host ends a stale job with exit 3. Private copies via
   `--data-src` / `--sdl-src`; a control and its proof take the same ones. `--allow-stale` is not a fix.
-- **Native 64-bit**: `$J tools/native_mac.py compile|link` (arm64 macOS), `$J tools/native_elf.py compile|link --target
+- **Native 64-bit** (shelved, D221; no native lanes unless the user restarts them): `$J tools/native_mac.py compile|link` (arm64 macOS), `$J tools/native_elf.py compile|link --target
   linux-x64|android-arm64`; snapshot via `HULK_CLANG_PROBE_DIR`. The link refuses a compile report with a failed tree or
   data TU (`--allow-compile-failures` is for diagnosis only). Unbound names (~22k per target): `$J tools/native_unbound.py
   classify --dir build/native-mac`; fix them in source by root cause (renames at the definition or in shared headers,
   real types at callers), never by a link-time redirect of local vftables to the game's (`docs/native-unbound-plan.md`).
   Batches log under their own heading in `docs/native-build.md`; `tools/equiv64.py batch LIST OUT` checks a batch at 64 bits.
-- Per-function rewrite tools (`fix_relocs`, `format_matches`,
-  `clone_matches`/`clone_equivalent`, `ptr1`, `ptr_fields`, `tech_debt`) were written for
-  `matches/`/`equivalent/` and are not all retargeted to TU blocks: read a tool before running it, and never let one
-  write into the frozen directories.
+- Per-function rewrite tools (`ptr1`, `ptr_fields`, `tech_debt`; `fix_relocs`, `format_matches` and
+  `clone_matches`/`clone_equivalent` were removed 2026-11-29) were written for `matches/`/`equivalent/` and are not all
+  retargeted to TU blocks: read a tool before running it.
 
 ## Compute
 
@@ -132,7 +133,7 @@ CLAUDE.md "Compute" and `docs/compute.md` are the rules. Lessons:
 - `tools/jobq.py submit|wait|result|status|cancel|submit-many`; equivalence batches `tools/jobq_equiv.py LIST OUT.jsonl
   --name ME -- --inputs 3000` (LIST lines `0xADDR path`, which may be a TU; reruns resume). Jobs run on a `git archive`
   of committed `tools include tests config src` plus your overlay: `--dirty` or `--files` ships uncommitted TUs and
-  headers. The hosts' `matches/`/`equivalent/` are stale symlinks to their own checkouts.
+  headers.
 - Remote hosts (mac2, mac1, studio) take the work; the laptop takes only `wine-gfx`. `xemu` runs on mac2 and studio,
   one at a time each. Host config is the untracked `build/jobs/hosts.json`.
 - Inside `sh -c '...'` job strings write `build/venv/bin/python`, not `python` (exit 127).
@@ -168,7 +169,7 @@ CLAUDE.md "Compute" and `docs/compute.md` are the rules. Lessons:
   are now TUs and headers, not addresses. Use a private workspace and lineage per agent for builds, and delete your own
   large scratch under `build/<agent>/` at hand-back.
 - Don't touch unless it is your task: `tools/equiv*.py`, `tests/equiv/*`, `docs/journal.md`, `docs/game-functions.csv`,
-  `farm/tiers-*`, anything in another agent's `files.txt`/`claimed.txt`; never `matches/`/`equivalent/`. Untracked
+  anything in another agent's `files.txt`/`claimed.txt`. Untracked
   files of other sessions stay untouched and uncommitted.
 - Commit explicit paths only: `F=(a b); git commit -m MSG -- "${F[@]}"` (zsh: `F=(${(f)"$(cat build/AGENT/files.txt)"})`);
   check the staged diff holds only your hunks (`git diff --cached --stat`). Partial hunks of a shared file: build a
