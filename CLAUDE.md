@@ -350,6 +350,15 @@ fields against these before writing `sizeof(::Gen)`.
   contracts (HULK_PRE_/POST_), the data inventory or Wine link tools, which still take a pair; no x64 gate is required
   (run the gate when it helps find layout bugs). Checker and tool changes still need regress and the reviewer lane
   (rev5). The rest of this section is the full bar, which applies again when the mode ends.
+- **Remastered credit** (wcredit1, gfx/credits.c, docs/wasm-port.md "The remastered credit"): the "Remastered by" name
+  comes only from the gitignored root `credits.local.json` (`{"remastered_by": "..."}`, ASCII <= 40; `HULK_CREDITS_CONFIG`
+  for tests) -> `wasm_app.py` -> masked `app-gen/hulk_credits_config.h` (all three apps) -> runner import `plat_credit`;
+  `wasm_build_job submit --credits FILE|none` ships it as wbrun/credits.json. An entry hook on the credits' draw 0x001baab0
+  rewrites the 661-entry table 0x004c3c18 only while it draws (three spare gaps make room), remastered sessions only, never
+  in replays; no string-table entries. Never write the name in a tracked file, commit message or log; tests use "Example
+  Name". Scripted path to the credits: START, B, right, A, two downs, A (`HULK_MOVIES=0`). A job submitted with a private
+  workspace's own copy of `wasm_build_job.py` fails in job prep (it looks for `<ws>/build/jobs/nb-sync-<host>.lock`):
+  before a new ship option lands, ship the file with the checkout's tool and `--files SRC=wbrun/NAME`.
 - **Wine build** (dev/verification): `tools/wine_build_job.py submit/wait/compare` runs tree materialize, clang probe, Wine
   link and an optional replay as one queue job (`docs/compute.md` "Wine builds", `docs/wine-build.md`). It reads the
   committed tree (the only source since merge-once (d); a control of an older commit must be submitted with that
