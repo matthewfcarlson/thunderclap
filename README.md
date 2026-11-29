@@ -84,7 +84,7 @@ Each row links to the design note that explains how it works, what it costs and 
 | Texture packs | Higher-resolution textures from community packs you supply | [`texture-packs.md`](docs/texture-packs.md) |
 
 <!-- media: police-street.png (faithful | remastered: lighting, window interiors, reflections) -->
-<!-- media: rain-street.mp4 (faithful | remastered in the rain, 4 s) -->
+<!-- media: rain-street.mp4 (faithful | remastered in the rain, night street, 4 s) -->
 <!-- media: harbour-water.png (faithful | remastered) -->
 <!-- media: widescreen-desert.png (the remaster at 16:9) -->
 
@@ -100,7 +100,7 @@ Each row links to the design note that explains how it works, what it costs and 
 | Tutorial skip | A marked spot at the start of each tutorial mission finishes it | [`wasm-port.md`](docs/wasm-port.md#tutorial-skip-wskip1) |
 
 <!-- media: fight-debris.mp4 (faithful | remastered: a street fight with fire, debris and dust, 4 s) -->
-<!-- media: building-collapse.mp4 (faithful | remastered with Breakable Buildings, 4 s) -->
+<!-- media: building-collapse.mp4 (the remaster with Breakable Buildings, 4 s; no faithful twin: the option changes the game) -->
 
 ### Feel and comfort
 
