@@ -767,6 +767,7 @@ extern "C" void hulk_app_lens_state(uint32_t state);      // run/app/lens.cpp
 extern "C" void hulk_app_lens_subject(uint32_t axis, uint32_t bits);
 extern "C" void hulk_app_debris_word(uint32_t i, uint32_t word);   // run/app/debris.cpp
 extern "C" void hulk_app_weather_location(uint32_t word);  // run/app/weather.cpp
+extern "C" void hulk_app_weather_clock(uint32_t ms);
 void w2c_hulk_gfx_quality(struct w2c_hulk*, u32 what, u32 value)
 {
     if (what == 0x100)                      // (fe_options.c, wmenu2: the menus' scroll arrows, not a settings row)
@@ -779,6 +780,8 @@ void w2c_hulk_gfx_quality(struct w2c_hulk*, u32 what, u32 value)
         return hulk_app_debris_word(what - 0x105, value);
     if (what == 0x10e)                      // (weather.c, wrain1: the location for the weather, not a settings row)
         return hulk_app_weather_location(value);
+    if (what == 0x10f)                      // (weather.c, wweather2: the game's clock for the weather's schedule)
+        return hulk_app_weather_clock(value);
     rm::setQuality(what, (int32_t)value);
 }
 // the Texture Pack setting (port_settings.c texture_pack; texpack.cpp): the installed packs, the chosen one

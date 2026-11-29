@@ -4419,3 +4419,25 @@ queue shots, the player's settings, TAA, 1280x960):
 - Cost (studio, 1280x960, raining everywhere with HULK_WEATHER_ANY=1, HULK_WEATHER_AB=30 over play3 to 30,000): 0.23 ms
   GPU with Reflections Low (112957), 0.24 ms with Reflections Off (the G-buffer for the mask; 112964); render thread
   +0.02 / +0.15 ms.
+
+## 2026-11-28 wweather2: the same weather on every co-op peer
+
+- The schedule's clock is now the game's virtual clock (SIM->clock, gfx/weather.c word 0x10f), followed between
+  updates by the display clock; the state is stepped on a quarter-second grid of it from a point where it is known
+  exactly (two dry slots' 430th second, or two slots back under Always Rain), so it is a function of (seed, location,
+  setting, clock); the host's seed rides in the join package (`HKW1` after the snapshot; no protocol bump). Free play
+  paces SIM->clock to real time (two fields a gameplay update); a replay advances it one field a present, so in replays
+  the weather runs at half the display's speed and the model's time leads the game's by ~0.3 s at 30 fps (the display
+  pull's steady error; 0.2 / 0.08 s at 60 / 120): harmless, and 0 in free play.
+- Co-op (Metal, coop:9000:2, HULK_COOP_MISPREDICT=7, Always Rain, unpinned seeds, the guest's view on the host's Hulk;
+  113036): the guest drew its own seed 0b1a9de5, took the host's b4a26412 at the join (frame 1365), and from there both
+  peers' grid lines (`weather: at T s`) are identical; shots at game clock 240 and 280 s are byte-identical on both
+  peers, rain streaks included, through ~800 / ~290 rollbacks; the model's clock equals the game's on both (10.0 s per
+  300 presents, no jumps).
+- Rollback round trip (Metal HULK_ROLLTEST=2200:2800, 113035): `rolltest: identical`; after the restore the weather
+  went back with the clock (grid restarted at 244.9 s) and printed the first pass's values (the test's "FAILED" is
+  only its frame count: a rolltest run stops at B).
+- 30 / 60 / 120 fps (HULK_DISPLAY_FPS, Metal play3 to 14,000, 113032 / 113033 / 113034): the grid's lines and the
+  state at the game-clock shot are identical at every rate. HULK_RM_BIND_CHECK=1 HULK_HUD_RES=2: 0 unbound (113032).
+- play3:60000 null against a HEAD control (113031 vs 113020): records identical. coop_loop.sh (3 peers) PASS with its
+  new check that every guest takes the host's seed.

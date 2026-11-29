@@ -14,18 +14,39 @@ fs_rm_ssrmask.sc), and gfx/weather.c (the location, in the module).
   (gfx_quality what 0x10e, caught in app.cpp like lens.c's 0x101..0x104): a 24-bit FNV-1a of the name and a class. Open
   skies (downtown in every light, the outskirts, the church, the crossroads, the dam, Banner's cabin) may rain; the
   desert tutorial, the proving ground and the interiors and facilities never do, nor does the front end (no World).
-- **When.** Occasional cuts the display clock into 4-minute slots; a slot rains when a hash of the session's seed, the
+- **When.** Occasional cuts the clock into 4-minute slots; a slot rains when a hash of the session's seed, the
   location and the slot says so (about one in three), at its own strength (0.4 .. 1). Always Rain rains in every slot
-  (0.55 .. 1). The seed is host-local, drawn at launch (`HULK_WEATHER_SEED` pins it), so the weather differs between
-  sessions and between co-op peers: it is never game state, so nothing needs to agree. The clouds gather ~50 s before a
-  rainy slot (overcast ramps over ~40 s); the rain follows them in and out over ~25 s.
+  (0.55 .. 1). The seed is drawn at launch (`HULK_WEATHER_SEED` pins it), so the weather differs between sessions; a
+  co-op guest takes its host's (below). The clouds gather ~50 s before a rainy slot (overcast ramps over ~40 s); the
+  rain follows them in and out over ~25 s.
+- **The clock** (wweather2) is the game's virtual clock, `SIM->clock` (the 733 MHz counter the game's
+  QueryPerformanceCounter reads, paced to real time in free play), which gfx/weather.c sends at each present as
+  gfx_quality word 0x10f (its milliseconds, low 32 bits; the runner unwraps it by the signed difference). It is game
+  state the runner only reads: every co-op peer has the same value at the same frame, a rollback's resimulated frames
+  present nothing (a present always sees the frontier's clock), and a restore puts it back with the game. Between the
+  game's updates the model's time follows the display clock (`interp_display_time()`), pulled 5% a present toward the
+  game's and set to it when they differ by more than a second (a join, a restore, a load's jump), so 60/120 fps move
+  smoothly and take the same weather at a game frame as 30. Without the word (no world yet) the display clock alone.
+- **The state is a function of the clock.** The model steps on a quarter-second grid of the clock with exact float
+  steps only (+, *, fmin, fmax: x86-64 and arm64 agree), from a grid point where its state is known exactly: Occasional
+  starts at the 430th second of the latest pair of dry slots (by then any earlier rain has ramped out in 25 s and the
+  puddles dried in 400 s: all zero; searched back up to 40 slots), Always Rain two slots back from zero (every run
+  saturates within 360 s: wet, puddles and overcast 1, the rain at its slot's strength). A new location, setting or
+  seed, a restore or a jump of over an hour starts it again there, and between grid points the state is interpolated.
+  So a peer that joins late, a run after a restore and a run that has played all along show the same rain, wetness,
+  puddles and clouds at the same frame, and a location loaded mid-rain is already wet.
+- **Co-op** (wweather2, docs/multiplayer.md §24): the Weather row travels with the host's settings; the host's seed
+  travels in the join package (an `HKW1` block after the snapshot, read only when present: no protocol change); the
+  location and the clock are game state. Peers' weather agrees at a frame whatever their display rates or join times.
+  The rain's streak animation runs on the same time, so even the streaks fall in step (within the display clock's
+  pull, a few ms).
 - **Wetness** builds while it rains (~90 s of heavy rain soaks the streets) and dries over ~4 minutes; the puddles
-  spread after it (~150 s) and go slower still (~400 s). A newly loaded location starts in its slot's weather, already
-  wet if it is raining.
+  spread after it (~150 s) and go slower still (~400 s).
 - **Lightning** in heavy rain (> 0.65): a rare, subtle flash of two pulses, mostly on the sky.
-- The model advances once a presented frame by the display clock (`interp_display_time()`): a restore, a pause or a
-  60/120 fps display neither repeats nor skips time, and nothing doubles after a rollback (the state is the runner's, no
-  draw writes module memory, and resimulated frames present nothing).
+- The model advances once a presented frame (above): a pause or a hitch over 0.25 s of display time adds nothing, a
+  60/120 fps display neither repeats nor skips time, nothing doubles after a rollback (no draw writes module memory,
+  and resimulated frames present nothing), and a restore (`HULK_ROLLTEST`, a ring restore) takes the weather back to
+  the restored frame's, as the game's picture goes back.
 
 ## How it looks
 
@@ -60,7 +81,11 @@ fs_rm_ssrmask.sc), and gfx/weather.c (the location, in the module).
 
 `HULK_WEATHER=RAIN:WET[:PUDDLES]` forces the state wherever it may rain, whatever the row (tests: `1:1` raining and
 soaked, `0:0.7` drying); `HULK_WEATHER_ANY=1` rains anywhere (the desert too); `HULK_WEATHER_SEED=N`;
-`HULK_WEATHER_LOG=1` (the module's location lines, the runner's state every 300 frames);
+`HULK_WEATHER_LOG=1` (the module's location lines, the runner's state every 300 frames, each grid restart, and the
+grid's exact state every 30 s of the clock: `weather: at T s: ...`, the same on every peer);
+`HULK_WEATHER_SHOT=S,...` (tests: a screenshot `weather-S.tga` in `HULK_GFX_SHOT_DIR` at the first present whose game
+clock reaches S seconds, the same frame on every co-op peer, with a log line of the state); `HULK_COOP_TEST_VIEW=k`
+(netplay.c, tests: a guest follows Hulk k, so two peers' shots show one place);
 `HULK_WEATHER_LOOK=ground,walls,puddles,streaks,splashes,mist,cityShare,overcast`; `HULK_WEATHER_AB=N` (cost turns).
 
 ## Verification

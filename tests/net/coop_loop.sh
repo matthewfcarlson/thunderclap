@@ -96,4 +96,10 @@ cat "$OUT"/peer*.out
 grep -h 'co-op' "$OUT"/peer*.err | sort | uniq -c | sort -rn | head -40
 N=$(cut -d' ' -f6,8 "$OUT"/peer*.out | sort -u | wc -l | tr -d ' ')
 G=$(cat "$OUT"/peer*.out | wc -l | tr -d ' ')
-if [ "$G" = "$PEERS" ] && [ "$N" = 1 ] && [ "$NEGOK" = 1 ] && ! grep -q DESYNC "$OUT"/peer*.err; then echo "coop_loop: PASS ($PEERS peers agree)"; else echo "coop_loop: FAIL"; exit 1; fi
+# (wweather2) every guest took the host's weather seed from the join package
+WOK=1
+for e in "$OUT"/peer[12].err; do
+  [ -f "$e" ] || continue
+  if grep -q "weather seed 5eed0000 from the host" "$e"; then :; else echo "no host weather seed in $e"; WOK=0; fi
+done
+if [ "$G" = "$PEERS" ] && [ "$N" = 1 ] && [ "$WOK" = 1 ] && [ "$NEGOK" = 1 ] && ! grep -q DESYNC "$OUT"/peer*.err; then echo "coop_loop: PASS ($PEERS peers agree)"; else echo "coop_loop: FAIL"; exit 1; fi

@@ -1868,3 +1868,27 @@ once, which real players rarely do). In the unpaced null-renderer runs at 80 ms 
 ahead, so depth is the window's whatever arrives when, and the second correction only adds rollbacks (+8-16% frames
 played again there). Without MISPREDICT the scripted pads change rarely and the counts are the same either way
 (10-15 rollbacks a peer per run). All hashes equal and no DESYNC in every run.
+
+## 24. The same weather on every peer (wweather2, 2026-11-28)
+
+The app's Weather (wrain1, docs/weather.md) is picture only, but co-op players should see the same rain. Its schedule
+depends on four things, and each now reaches every peer:
+
+- **The Weather row**: a port setting, so it travels with the host's settings line (section 18).
+- **The location**: game state (gfx/weather.c reads it at each present).
+- **The clock**: the game's virtual clock `SIM->clock` (gfx/weather.c sends it as gfx_quality word 0x10f at each
+  present). It is game state, so every peer has the same at the same frame; a rollback's resimulated frames present
+  nothing, so a present always sees the frontier's clock (no doubled or skipped time); free play paces it to real time
+  (two fields a gameplay update). The model's time follows it, smoothed between updates by the display clock (a 5%
+  pull a present, set outright past a second's difference).
+- **The seed**: drawn at the host's launch. make_package appends an `HKW1` block (the magic and the seed, 8 bytes)
+  after the snapshot; open_package reads it only when present (an older package still opens: the guest keeps its own
+  seed), and the guest takes it when it restores the state (`hulk_app_weather_session_seed`). No protocol change (peers
+  must share the build anyway). A later guest gets the same seed.
+
+The model's state (rain, wetness, puddles, clouds) is stepped on a quarter-second grid of that clock from a point
+where it is known exactly (docs/weather.md), so a guest that joins late gets the host's state at once, not after
+minutes of converging. Nothing of it is game state: not in the snapshot's game regions, the ring, the game hash or
+`ff_probe_digest`. Test knobs: `HULK_WEATHER_SHOT=S,...` (a shot at the first present whose game clock reaches S: the
+same frame on every peer) and `HULK_COOP_TEST_VIEW=k` (a guest's picture follows Hulk k). coop_loop.sh checks that
+every guest of the toy takes the host's seed.

@@ -12,7 +12,11 @@
  *
  * The name is CWorldStreamManager's (CGame's +0x28, CGame the World's +0x54: FUN_000862a0) char[32] at +4, the
  * location's folder name (`downtown_night`, `outskirts_day`, `desert_tutorial_dusk`: docs/playthrough.md).
- * HULK_WEATHER_LOG=1 logs it. */
+ * HULK_WEATHER_LOG=1 logs it.
+ *
+ * (wweather2) The schedule's clock is the game's virtual clock, SIM->clock (game state: every co-op peer has the same
+ * at a frame, and a restore puts it back), sent at each present as word 0x10f: its milliseconds, low 32 bits (the
+ * runner unwraps it by the signed difference). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -53,3 +57,5 @@ uint32_t hulk_wasm_weather_location(void) {
     }
     return v;
 }
+
+uint32_t hulk_wasm_weather_clock(void) { return (uint32_t)(SIM->clock / (HULK_TSC_HZ / 1000)); }

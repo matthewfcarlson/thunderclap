@@ -3,18 +3,25 @@
 // The game has no weather: rain, wet streets and puddles are the runner's, picture only. Nothing here reads or writes
 // the module's memory, and nothing of it is game state: a restore (rollback) or a display rate changes nothing.
 //
-// The model (frame(), once a presented frame, on the display clock interp_display_time()):
+// The model (frame(), once a presented frame):
 // - Where: the location's name, which gfx/weather.c reads in the module and sends at each present (gfx_quality what
 //   0x10e: a 24-bit hash and a class). Open-sky locations (the city in every light, the outskirts, the church, the
 //   crossroads, the dam, Banner's cabin) may rain; the desert, the proving ground and every interior or facility never
 //   do, nor does the front end (no world).
+// - The clock (wweather2): the game's virtual clock (SIM->clock, sent by gfx/weather.c as word 0x10f), followed
+//   between the game's updates by the display clock (interp_display_time) so 60/120 fps move smoothly. It is game
+//   state the runner only reads: every co-op peer has the same at a frame, a rollback's resimulated frames present
+//   nothing (the clock at a present is the frontier's), and a restore takes the weather back with the game.
 // - When: Occasional splits the clock into 4-minute slots; a slot rains when a hash of (the session's seed, the
-//   location, the slot) says so (about one in three), at its own strength. The seed is host-local, drawn at launch
-//   (HULK_WEATHER_SEED pins it): two sessions see different weather, which is fine since none of it is game state.
-//   Always Rain keeps every slot raining, its strength varying. The clouds come in before the rain (overcast ramps
-//   over ~40 s), the rain ramps in and out over ~25 s.
+//   location, the slot) says so (about one in three), at its own strength. The seed is drawn at launch
+//   (HULK_WEATHER_SEED pins it); a co-op guest takes its host's from the join package (netplay.cpp). Always Rain keeps
+//   every slot raining, its strength varying. The clouds come in before the rain (overcast ramps over ~40 s), the
+//   rain ramps in and out over ~25 s.
 // - Wetness builds while it rains (about 90 s of heavy rain to soak) and dries over ~4 minutes; the puddles follow,
-//   slower to spread and slower to go. A new location starts in its slot's weather, already wet if it is raining.
+//   slower to spread and slower to go.
+// - The state is stepped on a quarter-second grid of the clock from a grid point where it is known exactly (anchor():
+//   a new location, a restore or a join starts there), so it is a function of (seed, location, setting, clock): two
+//   peers, or a run and its restore, show the same weather at the same game frame, whenever each began.
 // - Lightning: in heavy rain a rare, subtle flash (two pulses), from hashed one-second slots.
 // HULK_WEATHER=RAIN:WET[:PUDDLES] forces the state (tests: `1:1` raining and soaked, `0:0.7` drying) wherever it may
 // rain; HULK_WEATHER_ANY=1 lets it rain anywhere (the desert too); HULK_WEATHER_LOG=1 logs the location and state.
@@ -69,6 +76,25 @@ uint32_t mix32(uint32_t x)
 }
 float unit(uint32_t x) { return (float)(mix32(x) >> 8) / 16777216.0f; }
 float approach(float v, float target, float rate) { return v < target ? fminf(target, v + rate) : fmaxf(target, v - rate); }
+
+// the model's state (wweather2: on the shared clock's grid)
+struct Model {
+    float rain = 0, wet = 0, puddles = 0, overcast = 0;
+};
+
+// the session's seed (wweather2): drawn at launch (HULK_WEATHER_SEED pins it); in co-op a guest takes its host's,
+// which netplay.cpp carries in the join package (hulk_app_weather_session_seed)
+uint32_t s_seed;
+bool s_seedSet;
+uint32_t weatherSeed()
+{
+    if (!s_seedSet) {
+        const char* e = getenv("HULK_WEATHER_SEED");
+        s_seed = e ? (uint32_t)strtoul(e, nullptr, 0) : mix32((uint32_t)time(nullptr) ^ 0x5eedu);
+        s_seedSet = true;
+    }
+    return s_seed;
+}
 
 class WeatherPass;
 WeatherPass* s_pass;
@@ -131,7 +157,6 @@ class WeatherPass final : public rm::Pass {
         if (word == m_loc)
             return;
         m_loc = word;
-        m_newLocation = true;
         if (envInt("HULK_WEATHER_LOG") > 0)
             fprintf(stderr, "hulk-app: weather: location %06x class %u\n", word >> 8, word & 3);
     }
@@ -146,16 +171,76 @@ class WeatherPass final : public rm::Pass {
     // the slot's rain (0: dry) for Occasional / Always Rain
     float slotRain(int64_t slot) const
     {
-        uint32_t k = (uint32_t)slot * 0x9e3779b9u ^ m_seed ^ (m_loc >> 8) * 0x85ebca6bu;
+        uint32_t k = (uint32_t)slot * 0x9e3779b9u ^ s_seed ^ (m_loc >> 8) * 0x85ebca6bu;
         if (m_mode == 2)
             return 0.55f + 0.45f * unit(k + 1);
         return unit(k) < 0.34f ? 0.4f + 0.6f * unit(k + 1) : 0.0f;
     }
+    // (wweather2) the model on a grid of kTick seconds of the shared clock: the state at grid index k + 1 from k's,
+    // the slot's targets taken at k's time. Only exact float steps (+, *, fmin, fmax): every peer computes the same.
+    static constexpr double kTick = 0.25, kSlot = 240.0;
+    void advance(Model& m, int64_t k) const
+    {
+        const float dt = (float)kTick;
+        double t = (double)k * kTick;
+        int64_t slot = (int64_t)floor(t / kSlot);
+        float target = slotRain(slot), next = slotRain(slot + 1);
+        double into = t - (double)slot * kSlot;
+        // the clouds gather ahead of a rainy slot and break up after it
+        float cloud = target > 0 ? 1.0f : (into > 190.0 && next > 0) ? 1.0f : 0.0f;
+        m.overcast = approach(m.overcast, cloud, dt / 40.0f);
+        float rt = m.overcast > 0.7f ? target : 0.0f;
+        m.rain = approach(m.rain, rt, dt / 25.0f);
+        if (m.rain > 0.05f)
+            m.wet = fminf(1.0f, m.wet + dt * m.rain / 90.0f);
+        else
+            m.wet = fmaxf(0.0f, m.wet - dt / 240.0f);
+        float pt = m.rain > 0.3f ? m.wet : fminf(m.puddles, m.wet);
+        m.puddles = m.puddles < pt ? fminf(pt, m.puddles + dt / 150.0f) : fmaxf(pt, m.puddles - dt / 400.0f);
+    }
+    // where the model starts again (a new location, mode or seed, a restore, a long jump): a grid index whose state
+    // is known exactly, so a peer that starts later (a joining guest) or again (a restore) reaches the same state as
+    // one that has run all along. Occasional: the end of two dry slots' first 430 s (by then any earlier rain has
+    // ramped out in 25 s and the puddles dried in 400 s: all zero); Always Rain: two slots back from zero (in under
+    // 360 s every run saturates: wet and puddles 1, overcast 1, the rain at its slot's strength).
+    int64_t anchor(double t) const
+    {
+        int64_t cur = (int64_t)floor(t / kSlot);
+        if (m_mode == 2)
+            return (int64_t)((double)(cur - 2) * kSlot / kTick);
+        int64_t smax = (int64_t)floor((t - 190.0) / kSlot) - 1;
+        for (int64_t s = smax; s > smax - 40; s--)
+            if (slotRain(s) == 0 && slotRain(s + 1) == 0)
+                return (int64_t)(((double)(s + 1) * kSlot + 190.0) / kTick);
+        return (int64_t)((double)(smax - 40) * kSlot / kTick);   // (about 2.7 hours of rain: near enough)
+    }
+    // the shared clock (wweather2): the game's virtual clock (SIM->clock, gfx/weather.c's word 0x10f: game state, the
+    // same on every co-op peer at a frame, restored with a snapshot), followed between the game's updates by the
+    // display clock so the model moves smoothly at 60/120 fps; without the word, the display clock alone
+    double sharedClock(double display)
+    {
+        double dd = m_lastD < 0 ? 0.0 : display - m_lastD;
+        m_lastD = display;
+        if (!(dd > 0.0 && dd < 0.25))
+            dd = 0.0;                                             // (a pause or a hitch: no time passes)
+        if (!m_haveGame)
+            return m_t = display;
+        double s = (double)m_gameMs / 1000.0;
+        if (!m_tInit) {
+            m_tInit = true;
+            return m_t = s;
+        }
+        m_t += dd;
+        double err = s - m_t;
+        if (fabs(err) > 1.0)
+            m_t = s;                                              // (a join, a restore, a load's jump)
+        else
+            m_t += err * 0.05;                                    // (the updates' steps against the display's)
+        return m_t;
+    }
     void step()
     {
         if (!m_seeded) {
-            const char* e = getenv("HULK_WEATHER_SEED");
-            m_seed = e ? (uint32_t)strtoul(e, nullptr, 0) : mix32((uint32_t)time(nullptr) ^ 0x5eedu);
             if (const char* f = getenv("HULK_WEATHER")) {
                 float r = 0, w = 0, pd = -1;
                 if (sscanf(f, "%f:%f:%f", &r, &w, &pd) >= 1) {
@@ -167,63 +252,112 @@ class WeatherPass final : public rm::Pass {
             }
             m_seeded = true;
         }
-        double t = interp_display_time();
-        double dtd = m_lastT < 0 ? 0.0 : t - m_lastT;
-        m_lastT = t;
-        float dt = (float)(dtd > 0.0 && dtd < 0.25 ? dtd : 0.0);   // (a restore or a pause: no time passes)
+        weatherSeed();
+        double t = sharedClock(interp_display_time());
         m_w.time = fmod(t, 3600.0);
-        m_clock += dt;
+        if (m_w.time < 0)
+            m_w.time += 3600.0;
         bool on = (m_mode || m_forced) && eligible();
         if (!on) {
             m_w.rain = m_w.wet = m_w.puddles = m_w.overcast = m_w.flash = 0;
-            m_newLocation = false;
+            m_gridOk = false;
             return;
         }
         if (m_forced) {
             m_w.rain = m_fRain, m_w.wet = m_fWet, m_w.puddles = m_fPuddles;
             m_w.overcast = fmaxf(m_fRain > 0 ? 1.0f : 0.0f, m_fWet * 0.5f);
         } else {
-            int64_t slot = (int64_t)floor(m_clock / 240.0);
-            float target = slotRain(slot), next = slotRain(slot + 1);
-            double into = m_clock - slot * 240.0;
-            // the clouds gather ahead of a rainy slot and break up after it
-            float cloud = target > 0 ? 1.0f : (into > 190.0 && next > 0) ? 1.0f : 0.0f;
-            if (m_newLocation) {
-                m_w.rain = target;
-                m_w.overcast = cloud;
-                m_w.wet = target > 0 ? 0.8f : 0.0f;
-                m_w.puddles = m_w.wet * 0.8f;
+            int64_t kt = (int64_t)floor(t / kTick);
+            uint32_t key = s_seed ^ m_loc * 0x9e3779b9u ^ (uint32_t)m_mode * 0x85ebca6bu;
+            if (!m_gridOk || key != m_gridKey || kt < m_k - 8 || kt > m_k + (int64_t)(3600.0 / kTick)) {
+                int64_t a = anchor(t);
+                if (envInt("HULK_WEATHER_LOG") > 0)
+                    fprintf(stderr, "hulk-app: weather: from %.0f s (clock %.1f s, seed %08x, location %06x)\n",
+                            (double)a * kTick, t, s_seed, m_loc >> 8);
+                m_k = a, m_m = Model{}, m_gridOk = true, m_gridKey = key;
             }
-            m_w.overcast = approach(m_w.overcast, cloud, dt / 40.0f);
-            float rt = m_w.overcast > 0.7f ? target : 0.0f;
-            m_w.rain = approach(m_w.rain, rt, dt / 25.0f);
-            if (m_w.rain > 0.05f)
-                m_w.wet = fminf(1.0f, m_w.wet + dt * m_w.rain / 90.0f);
-            else
-                m_w.wet = fmaxf(0.0f, m_w.wet - dt / 240.0f);
-            float pt = m_w.rain > 0.3f ? m_w.wet : fminf(m_w.puddles, m_w.wet);
-            m_w.puddles = m_w.puddles < pt ? fminf(pt, m_w.puddles + dt / 150.0f) : fmaxf(pt, m_w.puddles - dt / 400.0f);
+            bool log = envInt("HULK_WEATHER_LOG") > 0;
+            while (m_k < kt) {
+                advance(m_m, m_k++);
+                if (log && m_k % (int64_t)(30.0 / kTick) == 0 && m_k > kt - 8)   // (the grid's state: every peer's same)
+                    fprintf(stderr, "hulk-app: weather: at %.0f s: rain %.4f wet %.4f puddles %.4f overcast %.4f "
+                            "(seed %08x)\n", (double)m_k * kTick, m_m.rain, m_m.wet, m_m.puddles, m_m.overcast, s_seed);
+            }
+            // between grid points: toward the next one
+            Model n = m_m;
+            advance(n, m_k);
+            float f = (float)fmin(fmax((t - (double)m_k * kTick) / kTick, 0.0), 1.0);
+            m_w.rain = m_m.rain + (n.rain - m_m.rain) * f;
+            m_w.wet = m_m.wet + (n.wet - m_m.wet) * f;
+            m_w.puddles = m_m.puddles + (n.puddles - m_m.puddles) * f;
+            m_w.overcast = m_m.overcast + (n.overcast - m_m.overcast) * f;
         }
-        m_newLocation = false;
         // lightning: one-second slots in heavy rain, ~1 in 45; two quick pulses
         m_w.flash = 0;
         if (m_w.rain > 0.65f) {
-            double sec = floor(m_clock);
-            uint32_t k = (uint32_t)(int64_t)sec * 0x27d4eb2du ^ m_seed ^ 0xf1a5u;
+            double sec = floor(t);
+            uint32_t k = (uint32_t)(int64_t)sec * 0x27d4eb2du ^ s_seed ^ 0xf1a5u;
             if (unit(k) < 1.0f / 45.0f) {
-                float a = (float)(m_clock - sec);
+                float a = (float)(t - sec);
                 float f = expf(-powf((a - 0.10f) / 0.04f, 2.0f)) + 0.7f * expf(-powf((a - 0.32f) / 0.07f, 2.0f));
                 m_w.flash = fminf(1.0f, f) * (0.6f + 0.4f * unit(k + 7)) * (m_w.rain - 0.6f) * 2.5f;
             }
         }
+        shotMaybe();
         if (envInt("HULK_WEATHER_LOG") > 0 && ++m_logFrames >= 300) {
             m_logFrames = 0;
-            fprintf(stderr, "hulk-app: weather: rain %.2f wet %.2f puddles %.2f overcast %.2f (clock %.0f s, %u wet / "
-                    "%u rain runs)\n", m_w.rain, m_w.wet, m_w.puddles, m_w.overcast, m_clock, m_wetRuns, m_rainRuns);
+            fprintf(stderr, "hulk-app: weather: rain %.2f wet %.2f puddles %.2f overcast %.2f (clock %.1f s, game %.1f s, "
+                    "%u wet / %u rain runs)\n", m_w.rain, m_w.wet, m_w.puddles, m_w.overcast, t,
+                    m_haveGame ? (double)m_gameMs / 1000.0 : -1.0, m_wetRuns, m_rainRuns);
             m_wetRuns = m_rainRuns = 0;
         }
     }
+    // HULK_WEATHER_SHOT=S,... (tests, wweather2): a screenshot at the first present whose game clock (word 0x10f,
+    // the same game frame on every co-op peer) reaches S seconds, as weather-S.tga in HULK_GFX_SHOT_DIR
+    void shotMaybe()
+    {
+        static int n = -1;
+        static double at[16];
+        if (n < 0) {
+            n = 0;
+            const char* e = getenv("HULK_WEATHER_SHOT");
+            while (e && *e && n < 16) {
+                char* q;
+                at[n] = strtod(e, &q);
+                if (q == e)
+                    break;
+                n++;
+                e = *q == ',' ? q + 1 : q;
+            }
+        }
+        if (!m_haveGame)
+            return;
+        double g = (double)m_gameMs / 1000.0;
+        for (int i = 0; i < n; i++)
+            if (at[i] >= 0 && g >= at[i]) {
+                const char* d = getenv("HULK_GFX_SHOT_DIR");
+                char path[1100];
+                snprintf(path, sizeof path, "%s/weather-%.0f.tga", d && *d ? d : ".", at[i]);
+                hulk_gfx_sink_request_screenshot(path);
+                fprintf(stderr, "hulk-app: weather: shot %s (game clock %.3f s): rain %.3f wet %.3f puddles %.3f "
+                        "overcast %.3f\n", path, g, m_w.rain, m_w.wet, m_w.puddles, m_w.overcast);
+                at[i] = -1;
+            }
+    }
 
+  public:
+    // gfx/weather.c's game clock word (ms of SIM->clock, low 32 bits): unwrapped by its signed difference
+    void gameClock(uint32_t ms)
+    {
+        if (!m_haveGame)
+            m_gameMs = ms;
+        else
+            m_gameMs += (int32_t)(ms - m_gameLo);
+        m_gameLo = ms;
+        m_haveGame = true;
+    }
+
+  private:
     // ---- the passes
     void effect(uint16_t pass)
     {
@@ -438,10 +572,18 @@ class WeatherPass final : public rm::Pass {
     }
 
     int m_mode = 0;
-    bool m_seeded = false, m_forced = false, m_newLocation = false;
+    bool m_seeded = false, m_forced = false;
     float m_fRain = 0, m_fWet = 0, m_fPuddles = 0;
-    uint32_t m_seed = 0, m_loc = 0;
-    double m_lastT = -1, m_clock = 0;
+    uint32_t m_loc = 0;
+    // (wweather2) the shared clock and the model's grid
+    double m_lastD = -1, m_t = 0;
+    bool m_haveGame = false, m_tInit = false;
+    int64_t m_gameMs = 0;
+    uint32_t m_gameLo = 0;
+    Model m_m;
+    int64_t m_k = 0;
+    bool m_gridOk = false;
+    uint32_t m_gridKey = 0;
     rm::Weather m_w = {};
     rm::Target m_strip;
     float m_kGround = 0.32f, m_kWalls = 0.12f, m_kPuddle = 0.55f, m_kStreak = 1.0f, m_kSplash = 0.8f, m_kMist = 0.06f,
@@ -472,4 +614,19 @@ extern "C" void hulk_app_weather_location(uint32_t word)
 {
     if (s_pass)
         s_pass->location(word);
+}
+// gfx/weather.c's game clock word (app.cpp: gfx_quality what 0x10f; wweather2)
+extern "C" void hulk_app_weather_clock(uint32_t ms)
+{
+    if (s_pass)
+        s_pass->gameClock(ms);
+}
+// co-op (wweather2, netplay.cpp): the host hands its seed to a joining guest in the join package
+extern "C" uint32_t hulk_app_weather_seed(void) { return weatherSeed(); }
+extern "C" void hulk_app_weather_session_seed(uint32_t seed)
+{
+    weatherSeed();
+    if (seed != s_seed)
+        fprintf(stderr, "hulk-app: weather: the co-op host's seed %08x (was %08x)\n", seed, s_seed);
+    s_seed = seed;
 }

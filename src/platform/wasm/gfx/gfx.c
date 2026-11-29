@@ -489,6 +489,7 @@ int hulk_wasm_lens_subject(float out[3]);
 void hulk_wasm_debris_flush(void);
 /* the location's word for the runner's weather (weather.c, wrain1; picture only) */
 uint32_t hulk_wasm_weather_location(void);
+uint32_t hulk_wasm_weather_clock(void);
 uint64_t hulk_gfx_resim_presents, hulk_gfx_resim_paces, hulk_gfx_resim_draws;   /* (netplay.c's statistics) */
 void hulk_gfx_sink_present(const void* p) {
     if (ff_ring_resim()) {
@@ -503,6 +504,7 @@ void hulk_gfx_sink_present(const void* p) {
     static uint32_t wloc;
     uint32_t wl = hulk_wasm_weather_location();
     if (wl != wloc) gi_quality(0x10eu, (int32_t)(wloc = wl));       /* (app.cpp: not an rm::Quality row) */
+    gi_quality(0x10fu, (int32_t)hulk_wasm_weather_clock());         /* (wweather2: the weather's clock, likewise) */
     static uint32_t subject[3];
     float sp[3] = {0, 0, 0};
     if (l & 1) hulk_wasm_lens_subject(sp);                          /* (the letterbox is up: a cutscene's subject) */

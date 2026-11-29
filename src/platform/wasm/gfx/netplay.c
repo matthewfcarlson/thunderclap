@@ -570,7 +570,12 @@ void ff_coop_switch(void) {
             ff_gfx_foreign_restore();
             ok = ff_snap_read(g_path);
             if (ok && ff_audio_restored) ff_audio_restored();
-            if (ok) hulk_wasm_coop_set_local_view(slot);       /* (this instance's picture: its own Hulk) */
+            if (ok) {                                   /* (this instance's picture: its own Hulk) */
+                /* (wweather2, tests: HULK_COOP_TEST_VIEW=k follows Hulk k instead, so two peers' shots show one place;
+                 * picture only, as the local view always is) */
+                const char* tv = getenv("HULK_COOP_TEST_VIEW");
+                hulk_wasm_coop_set_local_view(tv && *tv ? atoi(tv) : slot);
+            }
         }
         fprintf(stderr, "hulk: co-op: the host's state %s at frame %u\n", ok ? "restored" : "NOT restored", SIM->frame);
         gi_net_guest_ready(ok, SIM->frame + 1);

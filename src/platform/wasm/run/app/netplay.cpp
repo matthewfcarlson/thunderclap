@@ -84,6 +84,8 @@ static const unsigned char kNetBakedUrl[1] = {0}, kNetBakedKey[1] = {0};
 using namespace coopnet;
 
 extern "C" uint8_t* hulk_run_memory(void);    // run/native.c
+extern "C" uint32_t hulk_app_weather_seed(void);                  // run/app/weather.cpp (wweather2)
+extern "C" void hulk_app_weather_session_seed(uint32_t seed);
 static uint8_t* M(u32 a) { return a ? hulk_run_memory() + a : nullptr; }
 
 namespace {
@@ -269,6 +271,8 @@ struct State {
     std::string dir;                       // this run's co-op folder
     std::string guest_save, guest_snap, guest_settings;
     u32 guest_start = 0;
+    bool guest_weather = false;            // (wweather2) the package carried the host's weather seed
+    u32 guest_weather_seed = 0;
     bool desync = false;
     bool relay_only = false;               // HULK_COOP_RELAY_ONLY=1 (tests): only relayed candidates
     u32 hashes_ok = 0;
@@ -474,6 +478,10 @@ bool make_package(const std::string& snap_path, u32 start, const std::string& se
     if (!read_file(snap_path, snap)) return false;
     put32(raw, (u32)snap.size());
     raw.insert(raw.end(), snap.begin(), snap.end());
+    // (wweather2) the weather's seed: the guest's picture rains when the host's does (weather.cpp; picture only, never
+    // game state). After the snapshot, so a package without it still opens (the guest keeps its own seed)
+    raw.insert(raw.end(), {'H', 'K', 'W', '1'});
+    put32(raw, hulk_app_weather_seed());
     if (const char* d = getenv("HULK_SNAPSTAT")) {      // (wjoin3, measurements: the package and the module's map)
         std::string b = std::string(d) + "/join-" + std::to_string(start);
         std::vector<uint8_t> m;
@@ -551,7 +559,11 @@ bool open_package(const std::vector<uint8_t>& in) {
     p += 4;
     if (!need(ss)) return false;
     S->guest_snap = S->dir + "/join.snap";
-    return write_file(S->guest_snap, p, ss);
+    if (!write_file(S->guest_snap, p, ss)) return false;
+    p += ss;
+    S->guest_weather = need(8) && !memcmp(p, "HKW1", 4);          // (wweather2: the host's weather seed)
+    if (S->guest_weather) S->guest_weather_seed = get32(p + 4);
+    return true;
 }
 
 // ------------------------------------------------------------------------------------------------ the protocol
@@ -2071,6 +2083,7 @@ u32 w2c_hulk_net_guest_snap(struct w2c_hulk*, u32 path, u32 cap, u32 save, u32 c
     memcpy(M(path), S->guest_snap.c_str(), S->guest_snap.size() + 1);
     memcpy(M(save), S->guest_save.c_str(), S->guest_save.size() + 1);
     memcpy(M(settings), S->guest_settings.c_str(), S->guest_settings.size() + 1);
+    if (S->guest_weather) hulk_app_weather_session_seed(S->guest_weather_seed);   // (wweather2: picture only)
     return (u32)S->my_slot;     // (the guest's Hulk: its local view)
 }
 

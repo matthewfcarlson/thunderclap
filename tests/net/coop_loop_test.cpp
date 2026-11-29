@@ -29,6 +29,12 @@ extern "C" int64_t hdisc_pread(int fd, void* p, size_t n, uint64_t off) { return
 extern "C" uint64_t hdisc_size(int) { return 0; }   // (the XBE hash: every peer's identity alike)
 extern "C" void hdisc_close(int fd) { close(fd); }
 extern "C" const char* hulk_app_default_dir(void) { return ""; }     // (start.cpp's, in the app)
+// weather.cpp's seed (wweather2): each peer its own; a guest must take the host's from the join package
+static int g_peer;
+extern "C" uint32_t hulk_app_weather_seed(void) { return 0x5eed0000u + (uint32_t)g_peer; }
+extern "C" void hulk_app_weather_session_seed(uint32_t seed) {
+    fprintf(stderr, "coop_loop %d: weather seed %08x from the host\n", g_peer, seed);
+}
 
 enum : u32 { A_LOCAL = 0x100, A_SET = 0x200, A_PATH = 0x1000, A_SAVE = 0x2000, A_SETTINGS = 0x3000, A_PAD = 0x4000 };
 
@@ -55,6 +61,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     int peer = atoi(argv[1]);
+    g_peer = peer;
     unsigned frames = (unsigned)atoi(argv[2]);
     int ms = argc > 3 ? atoi(argv[3]) : 2;
     Toy st = {0xcbf29ce484222325ull, 0, 0, 0, {}};
