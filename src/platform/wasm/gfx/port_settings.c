@@ -581,11 +581,11 @@ void hulk_settings_load(void) {
         snprintf(path, sizeof path, "%s/port_settings.txt", settings_dir());
         int32_t f = hio_open(path, HIO_READ);
         if (f < 0) {
-            /* (wperf3) the first run (no file yet): a handheld platform starts from its preset; macOS from Desktop,
-             * the remastered defaults. A file, however old, is the player's and is never overridden. */
+            /* (wperf3) the first run (no file yet): a handheld platform starts from its preset (Linux Handheld Quality: the
+             * ROG Xbox Ally X runs even Desktop at 60 in play3's night city, D256); macOS from Desktop, the remastered defaults. A file, however old, is the player's and is never overridden. */
             const char* pk = getenv("HULK_PLAT_KIND");     /* (tests: 0 macOS, 1 Linux, 2 Android) */
             uint32_t kind = pk && *pk ? (uint32_t)atoi(pk) : hulk_wasm_plat_kind();
-            int pi = preset_index(), d = kind == 1 ? PRESET_PERFORMANCE : kind == 2 ? PRESET_BATTERY : PRESET_DESKTOP;
+            int pi = preset_index(), d = kind == 1 ? PRESET_QUALITY : kind == 2 ? PRESET_BATTERY : PRESET_DESKTOP;
             if (pi >= 0) {
                 g_user[pi] = d;
                 preset_set(d);

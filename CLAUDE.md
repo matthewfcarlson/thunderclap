@@ -793,7 +793,7 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   samplers (faithful outputs byte-identical).
   Quality Preset (wperf3, D255, docs/performance.md 3.1): `quality_preset` sets port_settings.c `k_presets`' rows
   (Desktop = the remastered defaults); a hand change shows Custom. Only a first run (no file) takes the platform default
-  (import `plat_kind`: Linux Handheld Performance, Android Handheld Battery, macOS Desktop; `HULK_PLAT_KIND` in tests with
+  (import `plat_kind`: Linux Handheld Quality (D256, Ally X measurement), Android Handheld Battery, macOS Desktop; `HULK_PLAT_KIND` in tests with
   `HULK_SETTINGS_FILE=1`). A new performance-relevant row decides its preset values in `k_presets`; pinning
   `quality_preset=N` in HULK_SETTINGS pins its rows. Estimates: build/wperf3/model.py.
   HDR Output (wedr1, D255, `rm::kHdrOutput` = 33, run/app/edr.cpp, docs/hdr-shadows.md "HDR output"): Off / On (EDR) / Auto

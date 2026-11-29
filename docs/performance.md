@@ -171,7 +171,14 @@ that is ~15-18 ms per 33 ms, i.e. near the 60 FPS limit. Performance therefore k
 draws low or off (one shadow cascade, no reflections G-buffer). Runs on the devices replace these estimates (Linux's
 bgfx has no GPU timers: whole-run frame times with `HULK_GFX_STATS`'s CPU split).
 
-**First run.** With no settings file yet, Linux (the SteamOS / Bazzite handhelds) starts from Handheld Performance and
+**Measured on a ROG Xbox Ally X** (Z2 Extreme, Bazzite, Vulkan, headless gamescope 1920x1200, play3 night city
+15,000-17,400, no frame cap; lead, 11-28, build 14cb211): game updates a second Battery 208-236, Performance 63-81 (two
+presents each), Quality 79-97, Desktop 40-49 (two presents each), Desktop + far field the same. Every preset beats its
+target; at 60 fps the largest CPU share is interp (Performance 5.9, Desktop 11.4 ms an update). Khronos validation and
+the bind check: clean.
+
+**First run.** With no settings file yet, Linux (the SteamOS / Bazzite handhelds) starts from Handheld Quality (was
+Handheld Performance until the Ally X measurement) and
 Android from Handheld Battery (Mali-class GPUs); macOS from Desktop, which is the remastered defaults. The platform is
 the runner's (`plat_kind` import: app.cpp); `HULK_PLAT_KIND=0|1|2` stands in for it in tests (with
 `HULK_SETTINGS_FILE=1`, a scripted run reads and writes its file). A settings file, however old, is never overridden:
