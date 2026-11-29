@@ -946,6 +946,16 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   it lies in the footprint). Damage lives in a 256-entry table keyed by (location, building); 20 room slots hold room copies
   (16.7 MB of hulk_game_state worst case, zero pages until used). The proving ground has no buildings. play3 is in
   downtown_night 13,315..33,213 (church hub at 13,565 and ~30,000). Knobs `HULK_BREAK_FROM/NATURAL/HITS/SHOW`.
+  Stage 2c/2d/2f (wbreak3, docs/destructible-buildings.md 10): run/app/break_view.h hands the damaged buildings to every
+  pass that draws what a building holds (far field, decals, Night Lights, the shadows' kept far map); a new consumer decides
+  once per `rm::breakSerial()`, never per present. breakable.cpp's cut skips the game's decal draws (66-vertex, blended, no
+  depth writes: swapping a decal's buffer left `s_rmDecalDepth` unbound). To hide a game draw from `late()`, keep the passes'
+  bookkeeping and mask its writes (`writeMask = 0`). Props on a broken part: the CSPManager is the World's +0x0c, loaded
+  props at +0x1e620, count +0x1e820; break one with `FUN_001d6ec0(big, 0, 1)` (the next update fires transition 13) or send
+  it to its chain's end with `FUN_001d6770`; leave +0x194 (indestructible) and +0x148 (carried) props alone. Tuning `bk_tune`
+  / `HULK_BREAK_TUNE` (play3's world-hit scales: punches 0.5-1.4, landings 1-2, thrown props 0.5-2). Test knobs
+  `HULK_BREAK_MANY=F:D0:D1:N[:C[:A]]`, `HULK_BREAK_WALL=F,...`, `HULK_BREAK_PROPS=0`. A Desktop-preset replay pins
+  `density=0`, or the path leaves play3 at ~2,160.
   Picture's camera (wcam1, gfx/camera.c, docs/photo-mode.md, docs/look.md 8): the frame's render function 0x001c3e10 is
   hooked; write the camera into the logic view 0x004e231c on entry and put it back on return when the matrix and FOV are
   still yours (the view's derived values are recomputed during the render: a whole-0x7c compare never matches). The render
