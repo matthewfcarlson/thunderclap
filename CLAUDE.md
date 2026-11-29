@@ -829,6 +829,9 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   A runner pass's own world-space draws lit by the key light alone are too bright at night (the night key is a street rig;
   the city's light is baked into vertex colours): damp key and ambient by `rm::nightAmount` and scale by the rooms' baked
   light. Knobs `HULK_DEBRIS_LOG=1|2|3`, `HULK_DEBRIS=count,speed,size,life,dust`, `HULK_DEBRIS_AB=N`.
+  Debris moves only while the game's time does (wpol2): gfx/debris.c sends 0x111 at a change, set by an UpdateSimulation
+  with dt > 0 (SIM->clock is no pause signal: the virtual clock runs in the pause menu). With Shadows on, chunks cast into
+  the objects' row through `rm::shadowCasters` at every present.
   Sky depth and the half-pixel (wfix1): the game's small blended sky layers after the dome and before the first room
   (the sun's disc and glow, ~50-150 units out) write depth; atmosphere.cpp drops those writes when Atmosphere or Lens Flare
   is on (a blended dome around the camera keeps its depth), which the passes testing sky by depth (> 600) rely on
@@ -861,7 +864,8 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   texture is leafy (>= 10% alpha-tested holes, green or a red crown; sampled at upload). The desert's sagebrush is vp0 in
   world-space buffers of many bushes (no foot): it only rustles. Blasts come from lens.cpp's heavy-shake level
   (`rm::lensImpact`) at the Hulk's skin draw. Knobs `HULK_WIND=bend,flutter,dirDeg,blast,leafSat`, `HULK_WIND_LOG=1..3`,
-  `HULK_WIND_AB=N`. grass.cpp's pushers take vp6 origins (trees and fences, not characters).
+  `HULK_WIND_AB=N`. grass.cpp's pushers are skinned draws (lowest bone; Hulk 1.7, others 1) and car-sized lit objects;
+  vp6 pushes nothing (wpol2).
   Weather (wrain1, D255 item 8, `rm::kWeather` = 37, run/app/weather.cpp, docs/weather.md): picture-only rain, wetness and
   puddles from a runner model on `interp_display_time()` (dt clamped: a restore passes no time), keyed to the location and a
   host-local session seed (`HULK_WEATHER_SEED`). gfx/weather.c sends the location (CGame = World +0x54, its +0x28
@@ -872,7 +876,8 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   overcast sky at the first effect; a pass adding over the scene skips letterbox rows by blitting scene columns (it cannot
   read its own target). Puddles and ripples are keyed to world x/z (shaders/rm_weather.sh); `rm::weatherSun()` dims sun
   shadows and light shafts. Test with `HULK_WEATHER=RAIN:WET[:PUDDLES]` (`1:1` soaked, `0:0.6` drying; `HULK_WEATHER_ANY=1`
-  anywhere), `HULK_WEATHER_LOG=1`, `HULK_WEATHER_AB=N`. gfx_quality words 0x100..0x10f are taken: check app.cpp's ranges.
+  anywhere), `HULK_WEATHER_LOG=1`, `HULK_WEATHER_AB=N`. gfx_quality words 0x100..0x111 and 0x120..0x124 are taken (0x10f the weather's clock, 0x110 wbreak1's block, 0x111 debris'
+  time-moves flag): check app.cpp's ranges.
   Co-op weather (wweather2, docs/multiplayer.md §24): the schedule's clock is SIM->clock (gfx/weather.c word 0x10f),
   followed between updates by the display clock, and the state is stepped on a 0.25 s grid from an exact anchor (two dry
   slots' 430th second; Always Rain two slots back), so it is a function of (seed, location, row, clock): late joiners,
@@ -880,6 +885,13 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   the snapshot; no protocol bump). Replays advance SIM->clock one field a present (free play two): replay weather runs at
   half speed. Knobs `HULK_WEATHER_SHOT=S,...` (shots by game clock: the same frame on every peer), `HULK_COOP_TEST_VIEW=k`
   (a guest follows Hulk k); `HULK_WEATHER_LOG=1`'s `weather: at T s` lines are the grid's exact state.
+  Rain cover (wpol2, run/app/raincover.cpp): a persistent top-down room depth map, 512^2 over 256 units, each room drawn in
+  once when first seen (re-centred past 64 units); `rmRainOpen` (rm_cover.sh, s_rmCover stage 7) stops streaks, splashes,
+  ground darkening and puddles under a room surface 0.7+ units above. Knobs `HULK_COVER=0`, `HULK_COVER_LOG`,
+  `HULK_COVER_AB=N|-N`, `HULK_COVER_SHOW=1` (covered ground red). bgfx refuses a program whose fragment `$input`s differ from
+  its vertex `$output`s (rm::program returns kNoHandle silently): a runner fragment shader paired with a shared vertex shader
+  repeats its outputs. A runner view touched every frame with nothing drawn costs ~0.3 ms of GPU: set a view up only in
+  frames that draw into it.
   Density / Military Response (wcrowd1, D257c, gfx/density.c, docs/density.md): the ambient caps come from the Lua bindings
   0x79370 / 0x79440 / 0x79420 / 0x7abc0 (at most 20 / 20 / pool / 10); heat waves are `cloud` and `strike_team`
   encounter-generator adds (0x1f93e0), in free roam only. CActorManager +0x32c = 9 caps characters (0x2b590 kills
@@ -1238,7 +1250,8 @@ Terms: the *Wine build* is the 32-bit clang image run under Wine (`tools/wine_*.
   Never apply a checker or tool change to the shared working copy to test it, even briefly: `--dirty` jobs and
   wine_build_job ship the checkout's tools to every lane; develop and run regress in a private workspace (ckpt2, 11-20). To regress a side commit exactly, submit
   its jobs with that commit as base and no overlay (build/ckpt2/scripts/regress_at.py), never by applying it here.
-  Unset `GIT_INDEX_FILE` in a subshell that runs `git status` in a private workspace: with it exported for another
+  Never chain a `cd` back to the checkout into a git command from a private workspace: a commit in the shared checkout
+  takes every lane's uncommitted edits (wpol2, 11-29, caught before a push). Unset `GIT_INDEX_FILE` in a subshell that runs `git status` in a private workspace: with it exported for another
   commit, git reads the wrong index, and a commit built that way silently drops the workspace's edits (recs1).
 - Never relax a comparison in the checker to make something pass; a source that doesn't pass is not promoted.
   A byte match needs `compare.py` MATCH and `verify_relocs.py` ok; an equivalent needs a promotable `equiv.py` run.
