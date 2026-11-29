@@ -966,6 +966,13 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   or on the building. `dev_break=2` (Missions Too) turns protection off; `HULK_BREAK_MISSIONS=0|1`, `HULK_BREAK_SHOW=2`.
   Never call game code from a per-update hook check (`ff_call_this` writes the game's dead stack): read the game's tables. Natural-damage replays leave the recording's path: judge missions by
   protection, restore and determinism checks, not recorded completion.
+  Replays' no-fmv (QueueMovie 0x001b7310 queues nothing) means a movie never stops, so a movie's timings-script
+  `fmvm_SetRumbleEvent` events stay in CFMVManager +0x124 until a game transition; a replay that wandered into the Movie
+  Gallery overran the 80-event buffer (0x001b7290) into the next arena block. It now grows under HULK_PORT_ABI (wcrash1,
+  48bb390c2; free play frees it at each movie's stop 0x001b7970, so players never hit it; regression
+  tests/wasm/fmv_rumble_replay.sh). An "arena corrupt" crash in a diverged replay is not necessarily the lane's own code:
+  catch the writer with an lldb watchpoint on the bad header (base `expr ((char*(*)(void))hulk_run_memory)()`; a Python
+  callback module must not be named `wp`).
   Picture's camera (wcam1, gfx/camera.c, docs/photo-mode.md, docs/look.md 8): the frame's render function 0x001c3e10 is
   hooked; write the camera into the logic view 0x004e231c on entry and put it back on return when the matrix and FOV are
   still yours (the view's derived values are recomputed during the render: a whole-0x7c compare never matches). The render
