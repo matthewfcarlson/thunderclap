@@ -1061,6 +1061,14 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   key light is a warm street rig: night uses of it stay weak (0.15) or the city washes yellow. Compare picture options
   against an off run of the same executable: shots from different heads differ by other lanes' changes. Knobs
   `HULK_RAYS=...`, `HULK_RAYS_SHOW=1`, `HULK_RAYS_AB=N`.
+  Near lamps (wrays2): with the camera beside a lamp's cone the frame took the lamp's colour (play3 f36975 +28 levels):
+  cone mist within 1.5-6 units of the camera is clear and the cones' sum is soft-limited (x/(1+x/0.03)); `HULK_RAYS_LOG=2`
+  names near-lamp frames. With Light Shafts on, fs_px_soft takes the sun's shadow along the view ray through the card and
+  lit smoke scatters the key light and a forward lobe of each city/fire light (additive sprites untouched). Past the shadow
+  reach the march reads shadows.cpp's far map (rooms only, to 400 units; `rm::shadowFarConstants`, `s_rmRaysFar` stage 6),
+  which only dims (<= 10%); shadowed-air dimming is x0.3 at night. Knobs `HULK_RAYS_FAR=end,steps,weight,cap`,
+  `HULK_RAYS_SMOKE=sun,g`, `HULK_SOFT_RAYS=fireForward,depth`. Compare a soft-particle change's cost with `HULK_SOFT_AB`
+  against a `--control` in the same job (across jobs the off baselines differ by up to 1.5 ms).
   Character Lighting (whulk1, `rm::kCharLight` = 22, docs/lighting.md "Characters"): skin draws take fs_px_char (generic
   combiner + PX_CHAR, `u_rmChar` per draw; zero = faithful). The Hulk's skin light clamps at 1 over most of his body, so a
   term added under that clamp is invisible: the character path uses a soft shoulder (knee 0.4) and adds the rim after it.
