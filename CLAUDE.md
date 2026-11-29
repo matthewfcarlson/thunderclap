@@ -870,6 +870,14 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   the snapshot; no protocol bump). Replays advance SIM->clock one field a present (free play two): replay weather runs at
   half speed. Knobs `HULK_WEATHER_SHOT=S,...` (shots by game clock: the same frame on every peer), `HULK_COOP_TEST_VIEW=k`
   (a guest follows Hulk k); `HULK_WEATHER_LOG=1`'s `weather: at T s` lines are the grid's exact state.
+  Density / Military Response (wcrowd1, D257c, gfx/density.c, docs/density.md): the ambient caps come from the Lua bindings
+  0x79370 / 0x79440 / 0x79420 / 0x7abc0 (at most 20 / 20 / pool / 10); heat waves are `cloud` and `strike_team`
+  encounter-generator adds (0x1f93e0), in free roam only. CActorManager +0x32c = 9 caps characters (0x2b590 kills
+  expendables beyond it; each co-op Hulk takes a place). The rows scale script values in entry hooks and keep the raw values
+  in hulk_game_state, so a change re-applies at once. Density is in `k_presets` (lead, 11-29: the first game-changing row in
+  a preset; a preset change then changes the game, like any per-session row). A replay with a game-changing row on leaves
+  the recording's path: test with `HULK_DENSITY_FROM=F` from a city frame and judge counts, heaps and hashes, not records.
+  More than 20 pedestrians/vehicles needs larger CAmbientsManager lists (HULK_PORT_ABI). `HULK_DENSITY_LOG=1|2|3`.
   Grain without TAA (wlook3): under MSAA or no AA nothing resolves per-pixel noise, so a runner pass never relies on TAA
   to clean it (the reflections' blend gathers >= 1.25 trace texels on Low; AO's rotation is a 4x4 Bayer matrix its 4x4
   blur cancels). With AO on, grass blades draw after it (`rm::grassAfterAo`: an empty world-pass view after the apply);
