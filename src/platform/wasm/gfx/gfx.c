@@ -485,6 +485,8 @@ uint32_t hulk_wasm_fe_arrows(void);
 /* the lens effects' cutscene and camera-shake word (lens.c, wlens1): the runner's lens pass (picture only) */
 uint32_t hulk_wasm_lens_state(void);
 int hulk_wasm_lens_subject(float out[3]);
+/* the smashes since the last present (debris.c, wdebris1): the runner's Extra Debris (picture only) */
+void hulk_wasm_debris_flush(void);
 uint64_t hulk_gfx_resim_presents, hulk_gfx_resim_paces, hulk_gfx_resim_draws;   /* (netplay.c's statistics) */
 void hulk_gfx_sink_present(const void* p) {
     if (ff_ring_resim()) {
@@ -504,6 +506,7 @@ void hulk_gfx_sink_present(const void* p) {
         memcpy(&b, &sp[i], 4);
         if (b != subject[i]) gi_quality(0x102u + (uint32_t)i, (int32_t)(subject[i] = b));
     }
+    hulk_wasm_debris_flush();                                       /* (app.cpp 0x105..0x10d: not rm::Quality rows) */
     gi_present(p);
 }
 void hulk_gfx_sink_frame(void) { if (!ff_ring_resim()) gi_frame(); }

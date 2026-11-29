@@ -863,6 +863,9 @@ GFX_APP_HOOKS = {0x000df9e0: "ffh_hulk_app_fe_callback", 0x000f8e70: "ffh_hulk_a
                  # lens effects (src/platform/wasm/gfx/lens.c, wlens1): CGameCamera::vfunc_35, the camera's update (its
                  # shakes, read after the original; every caller is a derived camera in another TU)
                  0x000a97e0: "ffh_hulk_app_camera_update",
+                 # Extra Debris (src/platform/wasm/gfx/debris.c, wdebris1): the world-hit dispatcher and a state prop's
+                 # transition by key (read after the original; every caller is in another TU)
+                 0x001f6cd0: "ffh_hulk_app_world_hit", 0x0027d4f0: "ffh_hulk_app_prop_event",
                  # the string table (fe_options.c, wstr1): FEThings' set-up, which sizes it (called from another TU,
                  # 0x000fc060), and its loader (called from 0x000dddf0's TU)
                  0x000dddc0: "ffh_hulk_app_fe_strings", 0x000f7a80: "ffh_hulk_app_fe_strings_load"}

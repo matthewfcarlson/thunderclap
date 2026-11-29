@@ -332,6 +332,60 @@ Linux/Vulkan: the fit program declares the combiner's four stages (the sink bind
 `s_rmDecalDepth` (stage 6), which the pass binds before each of its own submits and, for the game's decal draws, from a
 bind pass that runs after every other pass's draw hook (order 90), so no submit of another pass takes the binding first.
 
+### Extra debris (wdebris1, D255 item 5, Video Options > Extra Debris)
+
+Picture only: chunks of the broken material and lit dust where the Hulk smashes something. The game's state is the same
+with it on or off (play3's records are unchanged); everything that draws lives in the runner (run/app/debris.cpp).
+
+**Events** (src/platform/wasm/gfx/debris.c, two entry hooks that read after the original and write nothing):
+- `FUN_001f6cd0`, the world-hit dispatcher (thiscall: face, collision object, &point, &normal, &direction, damage
+  type, scale, scale, &name, 0): every punch, stomp, shockwave step, thrown prop and bullet that hits the room's
+  collision mesh. Footprints, tread marks and rain are skipped. In play3 about 4,300 hits in 60,000 frames: Crack
+  (punches, 1,529), PropImpact (thrown props, 1,465), Crush (stomps and landings, 711), Bullet (562).
+- `FUN_0027d4f0`, a state prop's transition by key, on a `CSPHulkPropInstance` (vftable 0x00422f3c): key 1 a hit that
+  leaves the prop alive (343 in play3), 13 out of hit points (445), 7/8/9 a collision with a prop or the world (176);
+  the state index +0x40 before and after says whether it broke. The place is its physics instance's transform (+0xa0,
+  then +0x10, translation at +0x40, as FUN_001d6b40 reads it); the material comes from its StatePropData's name (+0x98,
+  the 64-bit Entity name at +8, `FUN_002672f0`'s hash of e.g. `carPT_carPT`) in debris.c's table of type names (cars,
+  metal street furniture, glass shelters and booths, wood, trees, rocks; else concrete). Every caller of both functions
+  is in another TU.
+- **The world's material flags are 0.** The face's flag word (+0x16, bits 5..9, the material the dispatcher looks up)
+  is 0 (`Concretewall`) on every face play3 hits, floors and desert included (words 0..5 are the edge neighbours, 6..7
+  unknown, 8..10 the vertex indices, 11 the flags: small values with bits 5..9 clear). The game itself therefore always
+  runs `Damage_<type>_Concretewall`. The runner takes a world hit's colour from the surface instead: the smallest room
+  vertex buffer (its bounds from the `vertices` hook) drawn in the last 120 presents that holds the point, and the mean
+  colour of the texture its draws took (computed from the level-0 bytes at upload: BGRA8 texels or BC1..3 colour
+  endpoints, ~1,024 samples).
+- The events go to the runner at a presented frame (gfx.c's present, `gfx_quality` 0x105..0x10d: nine words, the last
+  commits), never while resimulating. The null renderer never presents through gfx.c, so the runner sees no events in
+  null runs (module log lines only).
+
+**Rollback.** A resimulated frame's hooks run again and queue the same events with the same frame (`SIM->frame`) and
+identity (face or prop pointer and key). The runner keeps the last 4,096 thrown events and drops one whose frame is
+within 6 of a kept one of the same class (world or prop) and whose identity is the same or whose place is within 1.5
+units (a misprediction corrected by a little, or a cone of rays from one punch). HULK_ROLLTEST's replay of its window
+throws nothing twice for the same reason. Randomness is the event's own hash, so the same smash looks the same in
+every run. Debris already thrown by a frame that a correction removed stays (picture only).
+
+**Drawing.** Instanced, flat-faced chunks (two rocks, a shard, a bent plate; up to 320) and camera-facing dust puffs (up
+to 160) in the world pass, at the point contact.cpp uses (the first translucent or 2D draw after the characters), else
+at the world pass's end; with a room draw's vertex constants (view, projection, TAA jitter, HUD edge shift) and fog;
+lit by the frame's key light (strongest directional light of its lit draws) and ambient, the sun's shadow atlas (when
+Shadows are on) and the Night Lights' city lights; metal and glass take a highlight. Chunks bounce on the ground height
+the module gives (the hit on a floor, else the main actor's feet), settle and shrink away after 5-9 s; dust grows and
+thins over 1.6-3.4 s. Motion runs on `interp_display_time()`, the same at any display rate.
+
+Checked (wdebris1): play3's records with the row on are identical to HEAD's (null to 60,000 and Metal to 56,560
+against a HEAD control); `HULK_RM_BIND_CHECK=1 HULK_HUD_RES=2` reports 0 unbound samplers; the cost on studio at
+1280x960 with the player's settings is 0.05 ms of GPU over play3's first 30,000 frames (72 chunks on screen on average),
+0.11 ms with four times the debris (286 chunks); a Metal HULK_ROLLTEST across a car's explosion is identical and every
+event of the replayed window is a repeat; a Metal co-op run with HULK_COOP_MISPREDICT=5 (1,828 rollbacks on the host)
+agrees on every state hash and both peers throw the same 660 events, none twice.
+
+Knobs: `HULK_DEBRIS_LOG=1` (module: each event; runner: counts every 300 presents), `2` (also every throw and repeat,
+props missing from the table), `3` (the face's raw words); `HULK_DEBRIS=count,speed,size,life,dust` (scales);
+`HULK_DEBRIS_AB=N` (drawing off and on in turns: GPU cost).
+
 **Navigation.**
 - There is no navmesh. `CPathAgent` / `CPathGraphAgent` (0x104d00, 0x1050d0) steer in XZ toward script-set patrol
   points (`path_*`, `amb_AddPatrolPath`).

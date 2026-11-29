@@ -131,6 +131,7 @@ static const struct { const char* key; const char* from; } k_borrow[] = {
     {"water", "char_light"},            /* Original / Enhanced (wwater1) */
     {"light_shafts", "hdr"},            /* Off (Original) / On (wrays1) */
     {"motion_blur", "hdr"},             /* Off (Original) / On (wblur1) */
+    {"debris", "hdr"},                  /* Off (Original) / On (wdebris1) */
 };
 static const char* borrowed_from(int i) {
     for (unsigned k = 0; k < sizeof k_borrow / sizeof k_borrow[0]; k++)

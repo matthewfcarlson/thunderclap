@@ -46,6 +46,7 @@ enum Quality : uint32_t {
     kLightShafts,                         // wrays1 (rays.cpp, docs/light-shafts.md): 0 off, 1 the sun's shafts, lamp cones
     kHdrOutput,                           // wedr1 (edr.cpp, docs/hdr-shadows.md "HDR output"): 0 SDR, 1 EDR, 2 auto
     kMotionBlur,                          // wblur1 (mblur.cpp, docs/hdr-shadows.md "Motion blur"): 0 off, 1 subtle
+    kDebris,                              // wdebris1 (debris.cpp, docs/destruction.md): 0 off, 1 chunks and dust at smashes
     kQualityCount
 };
 struct Settings {

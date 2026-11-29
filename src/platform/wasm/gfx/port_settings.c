@@ -79,6 +79,8 @@ static void apply_water(int value) { hulk_wasm_quality_apply(31, value); }
 static void apply_light_shafts(int value) { hulk_wasm_quality_apply(32, value); }   /* (wrays1: run/app/rays.cpp) */
 static void apply_hdr_out(int value) { hulk_wasm_quality_apply(33, value); }        /* (wedr1: run/app/edr.cpp) */
 static void apply_motion_blur(int value) { hulk_wasm_quality_apply(34, value); }    /* (wblur1: run/app/mblur.cpp) */
+void hulk_wasm_debris_apply(int value);                                 /* debris.c (wdebris1) */
+static void apply_debris(int value) { hulk_wasm_debris_apply(value); }            /* (rm_pass.h kDebris = 35) */
 static void apply_text_spacing(int value) { hulk_wasm_text_spacing_apply(value); }
 static void apply_move_prompts(int value) { hulk_wasm_move_prompts_apply(value); }
 static void apply_tutorial_skip(int value) { hulk_wasm_tutorial_skip_apply(value); }
@@ -196,6 +198,11 @@ static void apply_developer(int value);
  * Light Shafts (wrays1; run/app/rays.cpp, docs/light-shafts.md): the sun's light in the air, marched through the sun
  * shadows' atlas, so shafts show between buildings and over canyon edges (with Shadows on), and at night soft cones of
  * light in the mist under the street lamps (with Night Lights on) (1, On). Output only.
+ * Extra Debris (wdebris1, D255; gfx/debris.c, run/app/debris.cpp, docs/destruction.md "Extra debris"): chunks of
+ * the broken material (concrete, brick, glass, metal, wood, dirt, rock, a car's metal and glass) thrown from every
+ * world hit and smart prop the Hulk breaks, lit by the scene's key light, the sun's shadows and the city's lights, and
+ * lit dust puffs; they bounce, settle and fade. The module only reads the events (two entry hooks); the debris lives in
+ * the runner. Off / On (hdr's strings). Output only.
  * Performance Overlay (wperf1; run/app/perfov.cpp): a corner readout of the frame rate, frame time, render size and
  * upscaler (1), plus a graph of the last 240 frames' times and their CPU / GPU split (2). Both editions (a runner
  * overlay); output only.
@@ -304,6 +311,7 @@ static port_setting k_settings[] = {
      apply_aberration},
     {"grain", "Film Grain", PS_SCREEN_VIDEO, PS_CHOICE, 2, {0, 1}, {"Off (Original)", "On"}, 0, 0, 1, apply_grain},
     {"particles", "Particles", PS_SCREEN_VIDEO, PS_CHOICE, 2, {0, 1}, {"Original", "Soft"}, 0, 1, 1, apply_particles},
+    {"debris", "Extra Debris", PS_SCREEN_VIDEO, PS_CHOICE, 2, {0, 1}, {"Off (Original)", "On"}, 0, 1, 1, apply_debris},
     {"water", "Water", PS_SCREEN_VIDEO, PS_CHOICE, 2, {0, 1}, {"Original", "Enhanced"}, 0, 1, 1, apply_water},
     {"grass", "Grass", PS_SCREEN_VIDEO, PS_CHOICE, 3, {0, 1, 2}, {"Original", "Blades Low", "Blades High"}, 0, 2, 1,
      apply_grass},
@@ -375,6 +383,7 @@ static const struct { const char* key; int v[3]; } k_presets[] = {
     {"atmosphere",     {0,     1,          1}},
     {"light_shafts",   {0,     0,          1}},
     {"particles",      {0,     1,          1}},
+    {"debris",         {0,     1,          1}},       /* (wdebris1: ~0.02 ms GPU in play3's fights) */
     {"water",          {1,     1,          1}},
     {"grass",          {0,     1,          2}},
     {"lens_flare",     {0,     0,          1}},
