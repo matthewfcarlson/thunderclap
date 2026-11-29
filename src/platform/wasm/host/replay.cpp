@@ -610,8 +610,8 @@ FFH(hulk_seq_randint) {
 // with; ~1.5x the console's rate), which would make the player's sound run fast; from the first segment's start they
 // advance ds_live_work frames a DoWork (533: the game calls DoWork about three times an update, 1,600 frames of 48 kHz
 // at 30 updates a second). The number is in the SEG1 trailer, so a replay of the playthrough does the same.
-// .hrp trailer (after PRN1 when present): "SEG1", u32 version 1, u32 n, u32 ds_live_work, n x {u32 start_present,
-// start_frame, start_polls, end_present, end_frame, end_polls}.
+// .hrp trailer (after PRN1 when present): "SEG1", u32 version (2; 1 in older recordings), u32 n, u32 ds_live_work, n x
+// {u32 start_present, start_frame, start_polls, end_present, end_frame, end_polls, clock_rule (version 2 only)}.
 struct SegInfo {
     u32 start_present, start_frame, start_polls, end_present, end_frame, end_polls, clock_rule;
 };

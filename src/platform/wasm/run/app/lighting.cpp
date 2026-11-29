@@ -752,8 +752,8 @@ void LightingPass::orb(const float pos[3], Light* l, uint32_t frame, uint64_t si
 
 // whulk1: the characters' look (fs_px_stage.sh PX_CHAR, docs/lighting.md "Characters"). Every draw of the skin vertex
 // programs (play3: only the Hulk, texture 1209 in every location, and so every co-op Hulk; vertex program 6 draws are
-// the trees and bushes) takes the per-pixel program fs_px_char (the generic combiner); its u_rmChar is set for each
-// such draw (zero: the faithful per-pixel light).
+// trees and bushes, but in play3 mostly fences, wire, poles and signs: wsway1) takes the per-pixel program fs_px_char
+// (the generic combiner); its u_rmChar is set for each such draw (zero: the faithful per-pixel light).
 // The rim's strength follows the night (rm::nightAmount, the rooms' fog): by day only a little of the key light's,
 // at night the key (moon) light's, the night lights' near the figure and the night sky's (the fog colour, lifted).
 // wskin2 (docs/multiplayer.md 6.5 and 20): a co-op Hulk wearing player 0's skin (a mission's forced skin, or every Hulk

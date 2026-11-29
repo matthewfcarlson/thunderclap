@@ -249,7 +249,7 @@ static void apply_developer(int value);
  * preset's values: Handheld Battery (30 FPS, the cheap options), Handheld Performance (60 FPS, the scene at 77% with
  * FSR 1, the costly passes low or off), Handheld Quality (every remastered default at 30 FPS) and Desktop (the
  * remastered defaults). Custom: the rows as they are; changing one of them afterwards shows Custom. Output only. The
- * first run on Linux and Android (no settings file yet) starts from Handheld Performance / Handheld Battery; a player's
+ * first run on Linux and Android (no settings file yet) starts from Handheld Quality (D256) / Handheld Battery; a player's
  * file is never overridden. HULK_SETTINGS=quality_preset=N pins the preset's rows (other pinned keys win). */
 static port_setting k_settings[] = {
     {"remastered", "Remastered Edition", PS_SCREEN_GAMEPLAY, PS_ONOFF, 2, {0, 1}, {"Off", "On"},
