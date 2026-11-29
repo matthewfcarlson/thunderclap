@@ -516,7 +516,10 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   HULK_GFX_SHOT_GAME counts presents, not game frames (play3's intro: app N = Wine GameClock N-192), at most 64 frames.
   Aspect Ratio is the game's own widescreen (`bgfxDisplay` slot 16 under HULK_PDDI_WASM; the frame stays 640x480,
   stretched to the width): it changes the simulation (rng ~1,000 gameplay frames in), so it is per session and replays
-  and tests pin 4:3 (D234). Draw Distance sets World::Render's fade floats 0x4c53bc/0x4c53c4 only while World::Render
+  and tests pin 4:3 (D234). Match Display (value 0, formerly Window; wwide1) follows the window in solo play; during an
+  online session the window no longer moves it: gfx.c `g_match` (`hulk_game_state`) carries the host's shape through the join
+  and the ring, and guests show it with bars. A wide aspect leaves play3's path from ~446 (rng): compare aspects with Metal
+  shots before ~630, where each picture's centre 4:3 crop equals the 4:3 picture. Draw Distance sets World::Render's fade floats 0x4c53bc/0x4c53c4 only while World::Render
   runs (draw_distance.c entry hook): every checkpoint tag stays, render bookkeeping in the game hash moves, so it is per
   session too (D235); the game loads rooms only to ~390 units. Fog is runner-only. Compare settings by checkpoint
   records, or by game hash within one build: the settings' menu handlers are module data whose addresses the game holds,
