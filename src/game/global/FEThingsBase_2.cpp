@@ -2,6 +2,7 @@
 // object 0x000ee9b0..0x000f0f70 (kind game, layer game, confidence high), dominant class FEThingsBase
 #include "tree_prelude.h"
 #include "compat/ptr.h"
+#include "compat/hulk_vslot.h"   // (wprove1) 0x000f0e60
 #include "decls/fethings.h"   // (recs1) FEThings views
 #include "decls/data/game/global.h"
 #include "gen/global.h"
@@ -1988,7 +1989,7 @@ FEScreenBase_ef400::~FEScreenBase_ef400() {
 } // namespace fn_f196c51b
 
 // 0x000ef4f0 FEScreenBase::vfunc_10 (284 B): equivalent/0x000ef4f0.cpp [wrapped: conflict: DAT_0052c2a4; FEContainer; FEScreenBase]
-// sym: ?vfunc_10@FEScreenBase@fn_000ef4f0@@UAEXXZ @d468415ac3e1 @w638e01f082c3
+// sym: ?vfunc_10@FEScreenBase@fn_000ef4f0@@UAEXXZ @75add62acbcb @w52b6aaa9f826 @v77739ccfc827
 namespace fn_000ef4f0 {
 // STATUS: equivalent (tools/equiv.py level 3: 2976 inputs, branch coverage 14/14)
 // FEScreenBase::vfunc_10 @ 0x000ef4f0
@@ -2065,7 +2066,7 @@ public:
     ScreenItem* groupB[6];
     Widget_ef4f0 widget;
     char pad9dd[0xab8 - 0x9dd];
-    bool active;
+    unsigned char active;   // (wprove1) a byte the original tests whole (D112)
     ScreenItem* items[0x20];
     int itemCount;
     virtual void vfunc_10();
@@ -2074,19 +2075,25 @@ void FEScreenBase::vfunc_10() {
     if (!active)
         return;
     float a, b;
-    FUN_0009f790(camData, DAT_0052c2a4->vf16(), &a, &b);
+    float t = DAT_0052c2a4->vf16();   // (wprove1) the clock first, camData read after it
+    FUN_0009f790(camData, t, &a, &b);
     camera->vf5(a * 0.017453292f, 1.0f);
     widget.FUN_000dff70();
     FUN_000f61e0(camera);
     for (int i = 0; i < 4; i++) {
         if (!groupA[i])
             break;
-        groupA[i]->vf6(DAT_004de948() * 1000.0f, 0);
+        // (wprove1) the item's vftable is loaded before the clock call, the item re-read after it (hulk_vslot.h)
+        void* const* vt = *(void* const* const*)groupA[i];
+        float v = DAT_004de948() * 1000.0f;
+        (groupA[i]->*hulk_slot<void (ScreenItem::*)(float, int)>(vt, 6))(v, 0);
     }
     for (int i = 0; i < 6; i++) {
         if (!groupB[i])
             break;
-        groupB[i]->vf6(DAT_004de948() * 1000.0f, 0);
+        void* const* vt = *(void* const* const*)groupB[i];
+        float v = DAT_004de948() * 1000.0f;
+        (groupB[i]->*hulk_slot<void (ScreenItem::*)(float, int)>(vt, 6))(v, 0);
     }
     FEContainer::vfunc_10();
     for (int i = 0; i < itemCount; i++)
@@ -4271,7 +4278,7 @@ void Mgr_f0b90::FUN_000f0b90(const char *name)
 } // namespace fn_f196c51b
 
 // 0x000f0e60 FEThingsBase::vfunc_7 (255 B): equivalent/0x000f0e60.cpp [wrapped: conflict: DAT_004de94c; FEThingsBase]
-// sym: ?vfunc_7@FEThingsBase@fn_000f0e60@@UAE_NXZ @459326f3dc21 @w68f11f6632d6
+// sym: ?vfunc_7@FEThingsBase@fn_000f0e60@@UAE_NXZ @da95f7d002b6 @w301eda124637 @v06772cb89893
 namespace fn_000f0e60 {
 // STATUS: equivalent (tools/equiv.py level 3: 3018 inputs, branch coverage 26/26)
 // FEThingsBase::vfunc_7 @ 0x000f0e60
@@ -4296,8 +4303,10 @@ struct FEThingsBase {
 bool FEThingsBase::vfunc_7() {
  if(blocked) return false;
  timer.FUN_000dff70(); ++DAT_004de94c;
- if(animation) animation->update(DAT_004de948()*1000.0f, 0);
- if(enabled) for(int i=0;i<2;++i) if(extras[i]) extras[i]->update(DAT_004de948()*1000.0f, 0);
+ // (wprove1) each widget's vftable is loaded before the clock call, the widget re-read after it (hulk_vslot.h)
+ typedef void (Widget_f0e60::*Upd)(float, int);
+ if(animation) { void* const* vt = *(void* const* const*)animation; float t = DAT_004de948()*1000.0f; (animation->*hulk_slot<Upd>(vt, 6))(t, 0); }
+ if(enabled) for(int i=0;i<2;++i) if(extras[i]) { void* const* vt = *(void* const* const*)extras[i]; float t = DAT_004de948()*1000.0f; (extras[i]->*hulk_slot<Upd>(vt, 6))(t, 0); }
  if(other) other->tick();
  if(child) child->tick();
  if(state==2) { if(!child || !child->FUN_000ef610()) vfunc_20(); }

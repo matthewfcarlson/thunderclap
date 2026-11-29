@@ -609,9 +609,12 @@ void __fastcall target(Obj_31b1e0* self, void*) {
 namespace fn_f5e589ad {
 
 // 0x0031b230 FUN_0031b230 (264 B): equivalent/0x0031b230.cpp
-// sym: ?Capture@d3dDisplay_31b230@fn_f5e589ad@@QAEHPAEHPBURECT@2@H@Z @9359a19f83ce @w2a1a8da1e0d0
+// sym: ?Capture@d3dDisplay_31b230@fn_f5e589ad@@QAEHPAEHPBURECT@2@H@Z @79ae3e51ec02 @wb5e681b9f910 @ve427e283c762
 // STATUS: equivalent (tools/equiv.py level 3: 40 inputs, branch coverage 10/10)
 // FUN_0031b230 @ 0x0031b230
+#if !defined(HULK_COMPAT_CRT)   // (native builds: include/compat/crt.h)
+extern "C" void *__cdecl memcpy(void *, const void *, unsigned int);
+#endif
 int d3dDisplay_31b230::Capture(unsigned char* dest, int unused, const RECT* r, int which) {
     int w = r->right - r->left;
     int h = r->bottom - r->top;
@@ -625,8 +628,7 @@ int d3dDisplay_31b230::Capture(unsigned char* dest, int unused, const RECT* r, i
     FUN_0031c230(0);
     const unsigned char* src = lr.pBits;
     for (int y = 0; y < h; y++) {
-        for (int i = 0; i < w * 4; i++)
-            dest[i] = src[i];
+        memcpy(dest, src, w * 4);   // (wprove1) the original's inline rep movsd / rep movsb (MSVC 7.1 /Oi)
         dest += w * 4;
         src += lr.Pitch;
     }

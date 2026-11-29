@@ -2,6 +2,7 @@
 // object 0x000dff00..0x000e1760 (kind game, layer game, confidence high), dominant class FEAnimation
 #include "tree_prelude.h"
 #include "compat/ptr.h"
+#include "compat/hulk_vslot.h"   // (wprove1) 0x000e14b0
 #include "decls/address.h"
 #include "decls/data/engine/pure3d/prop.h"
 #include "decls/data/game/global.h"
@@ -1049,7 +1050,7 @@ void FEAnimation::vfunc_1(AnimTarget* p) {
 
 
 // 0x000e14b0 FEAnimation::vfunc_2 (88 B): equivalent/0x000e14b0.cpp [wrapped: conflict: DAT_004de948; FEAnimation]
-// sym: ?vfunc_2@FEAnimation@fn_000e14b0@@UAEXXZ @1423e7b2e209 @w4a54b6c850c0
+// sym: ?vfunc_2@FEAnimation@fn_000e14b0@@UAEXXZ @0b556cbaee8b @w8fd5e1d9b9fc @v4e22162a7b84
 namespace fn_000e14b0 {
 // STATUS: equivalent (tools/equiv.py level 3: 3008 inputs, branch coverage 10/10)
 // FEAnimation::vfunc_2 @ 0x000e14b0
@@ -1090,7 +1091,11 @@ void FEAnimation::vfunc_2()
         return;
     started = true;
     if (parent && parent->state == 2 && target) {
-        target->SetTime(DAT_004de948() * ((reverse == 0) * 2 - 1) * 1000.0f, 0);
+        // (wprove1) the original loads target's vftable before the clock call and re-reads target after it (old
+        // table, new object: hulk_vslot.h)
+        void* const* vt = *(void* const* const*)target;
+        float t = DAT_004de948() * ((reverse == 0) * 2 - 1) * 1000.0f;
+        (target->*hulk_slot<void (FETarget::*)(float, int)>(vt, 6))(t, 0);
     }
 }
 } // namespace fn_000e14b0

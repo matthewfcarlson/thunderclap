@@ -2,6 +2,7 @@
 // object 0x000e8600..0x000e8a10 (kind game, layer game, confidence medium), dominant class FEPoseAnimation
 #include "tree_prelude.h"
 #include "compat/ptr.h"
+#include "compat/hulk_vslot.h"   // (wprove1) 0x000e8790
 #include "decls/data/game/global.h"
 #include "gen/global.h"
 #include "gen/owners.h"
@@ -173,7 +174,7 @@ FEPoseAnimation_e8730::~FEPoseAnimation_e8730() {
 
 
 // 0x000e8790 FEPoseAnimation::vfunc_2 (488 B): equivalent/0x000e8790.cpp [wrapped: conflict: FEPoseAnimation; Target]
-// sym: ?vfunc_2@FEPoseAnimation@fn_000e8790@@UAEXXZ @190cd907599b @w44b46e78f592
+// sym: ?vfunc_2@FEPoseAnimation@fn_000e8790@@UAEXXZ @006de16ee16f @w6f0f0d271f72 @vbd28a35adfce
 namespace fn_000e8790 {
 // STATUS: equivalent (tools/equiv.py level 3: 3044 inputs, branch coverage 38/38)
 // FEPoseAnimation::vfunc_2 @ 0x000e8790
@@ -268,7 +269,11 @@ void FEPoseAnimation::vfunc_2()
         return;
     if (!owner)
         return;
-    owner->v6(DAT_004de948() * ((reverse == 0) ? 1 : -1) * 1000.0f, 0);
+    {   // (wprove1) owner's vftable is loaded before the clock call, owner re-read after it (hulk_vslot.h)
+        void* const* vt = *(void* const* const*)owner;
+        float t = DAT_004de948() * ((reverse == 0) ? 1 : -1) * 1000.0f;
+        (owner->*hulk_slot<void (Owner::*)(float, int)>(vt, 6))(t, 0);
+    }
     owner->FUN_002998d0(0);
     ElemList *l = owner->list;
     if ((char)(l->end - l->begin) == 0)
