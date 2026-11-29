@@ -699,6 +699,11 @@ def test_coop(t, exes, base, spec):
                 # Hulks spawn ~250 frames after each guest's join)
                 extra = dict(HULK_COOP_HOST="1", HULK_COOP_CODE_FILE=code,
                              HULK_INPUT=START_SCRIPT + ",1300-1305:10,1500-1505:0/1,1800-1805:0/1")
+                # (wdesync1) the first join at frame 1,800 on every host (the host holds it until then; --test-env
+                # HULK_COOP_JOIN_AT=F picks another, 0 wherever the timing puts it): unpinned, mac2 joined at ~1,800
+                # and studio earlier, so a join-frame bug (the session's first keyframe without its set) failed on
+                # one host only. 1,800 is the frame of the host's A press, with a misprediction 2 frames in.
+                extra["HULK_COOP_JOIN_AT"] = t.get("env", {}).get("HULK_COOP_JOIN_AT", "1800")
             else:
                 # each guest's own pad (its pad 0 locally, its Hulk's in the session): guest 1 runs with the left
                 # stick, guest 2 taps A and turns; frames are the host's once it has joined

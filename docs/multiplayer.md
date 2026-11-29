@@ -1766,6 +1766,18 @@ the host writes the snapshot at the first frame end with every played frame sett
 guest seeds its record with the restored set (`net_seed`) and takes its first keyframe at the restored frame; the
 host takes one at the first guest's snapshot. The transfer itself is wcoop3b's, untouched.
 
+Every keyframe holds the next frame's set already applied (a frame end applies set F+1 before its switch, and a
+rollback to keyframe K applies set K+1 again, which changes nothing). The first guest's snapshot is the session's first
+keyframe, so the host applies the session's first set in full there (`apply_set`: G, the pads, the guest's pad port in
+`SIM->pads_in`) before writing it (wdesync1). Until 2026-11-29 it set only G's words: the guest's port went in a frame
+later in the first pass (and on the guest) than in a resimulation from that keyframe, so the game saw port 1 inserted
+at different frames, and a misprediction within the first keyframe's 5 frames (a delay of 2-3 frames: round trips
+under ~35 ms) desynced the session once the host rolled back to that keyframe and the guest did not (since wnet3's
+partial sets the guest knows the host's pads and rarely rolls back there; before, it mispredicted them too and replayed
+from its own first keyframe, which hid the difference). Tests join at frame 1,800 on every host (`HULK_COOP_JOIN_AT`, the host holds a join
+until that frame; 0 = wherever the timing falls): unpinned, mac2 joined at ~1,800, where play3's input presses A two
+frames before the guest's first mispredicted pad, and studio earlier, so the bug failed on one host only.
+
 **Protocol 4**: `T_SYNC {frame, advantage}`; the hello refuses protocol 3 peers. The host still gathers and relays
 the sets for three players (since protocol 5 it also relays each pad of an incomplete set: section 23).
 

@@ -542,11 +542,17 @@ void ff_coop_switch(void) {
         int first = !G.active && slot > 0;
         if (first) {                            /* the first guest: the session starts with frame F+1, whose set
                                                    is the pads in effect now (the runner stores the same) */
-            G.active = 1;
-            G.mask = 1u | 1u << slot;
-            memcpy(G.pads[0], SIM->pads[0], 18);
-            memset(G.pads[1], 0, sizeof G.pads[1]), memset(G.pads[2], 0, sizeof G.pads[2]);
-            memset(SIM->pads[1], 0, 18), memset(SIM->pads[2], 0, 18);
+            /* (wdesync1) applied in full, as every later frame end applies the next set before its keyframe: a
+             * rollback to this, the session's first keyframe, applies the set again (rollback()), and the guest
+             * plays on from the snapshot. Setting only G's words left the guest's pad port out of SIM->pads_in, so
+             * the host's resimulated frame F+1 saw port 1 inserted a frame before its first pass and the guest did
+             * (XGetDeviceChanges): a join followed within a keyframe's frames by a misprediction desynced
+             * (mac2 joins at ~1,800, where play3's input presses A) */
+            coop_set s0;
+            memset(&s0, 0, sizeof s0);
+            s0.mask = 1u | 1u << slot;
+            memcpy(s0.pads[0], SIM->pads[0], 18);
+            apply_set(&s0);
         }
         if (snapstat_dir()) snapstat_collect();
         uint32_t scrubbed = ff_arena_scrub();

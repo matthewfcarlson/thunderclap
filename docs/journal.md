@@ -4555,3 +4555,28 @@ queue shots, the player's settings, TAA, 1280x960):
 - Open, not this lane's: co-op tests desync on mac2 at 1,680 / 1,860 with HEAD's build, the row off too (113362); and
   two natural-damage replays that left play3's path crash ~3,000 presents after a world hand-over ("arena free ... not an
   allocation" / a block header overwritten with 0.3f), HEAD's build identically (113364): the player row waits for it.
+
+## wdesync1 (2026-11-29): co-op desyncs on mac2 only were the session's first keyframe
+
+- The desync (DESYNC at 1,860, host 711248ce / guest dc9ebe2b; the 1,680 ones, from other join frames, were not reproduced separately) was not host speed, load or a host-state
+  leak: it follows the frame the first guest joins at. Unpinned, mac2 joined at ~1,800 (play3's script presses A at
+  1,800-1,805) and studio earlier. With the new test knob `HULK_COOP_JOIN_AT=1800` studio fails identically (113378, the
+  same two digests); joins at 1,790 / 1,820 and lockstep at 1,800 pass (113380-113382); `HULK_ROLLDEEP=1700-2300:30`
+  over the same input is identical on both hosts (113376/113377).
+- Cause: every keyframe holds the next frame's set already applied (frame end F applies set F+1 before its switch), and
+  a rollback to K applies set K+1 again. The first guest's snapshot is the session's first keyframe, but the host set
+  only G's words there, not `apply_set`: the guest's port stayed out of `SIM->pads_in` until frame end F+1. A rollback
+  to that keyframe (a misprediction at F+3: the guest's first non-neutral pad after a 2-frame delay) applied the set and
+  so inserted port 1 a frame earlier (XGetDeviceChanges; at 1,801 the host's state already holds a `Port1\Slot0` path the
+  guest's lacks, HULK_SNAPSTAT diff, 113383). Fix: netplay.c applies the first set in full before the snapshot.
+- When: latent since wroll3 (57dea2484). Exposed by wnet3 (35218b114, partial sets): the guest now knows the host's pads
+  and no longer rolls back to its own first keyframe, which had replayed it the same way. Bisect with the knob at join
+  1,800: 2242e3ef7 ok (113392), 35218b114 / 3eaa57e94 / c4b3b368c fail (113396/113397/113393). None of the remastered
+  per-update hooks (density, rumble, camera, breakable, audio) is involved; HEAD with the row off failed alike.
+- Real sessions: any round trip under ~35 ms (delay 2-3 frames, so the first misprediction lands within the first
+  keyframe's 5 frames) could desync right after the first join. Fixed for every host.
+- Tests: the fix (113384) passes coop:4000 x2, coop:16000:3, coop:6000 + coop:16000:3 with HULK_COOP_MISPREDICT=5, and a
+  timing-placed join (HULK_COOP_JOIN_AT=0) on studio (113385-113387) and mac2 (113388-113390); play3:60000 null records
+  identical to a HEAD control (113391, control 113375). wasm_build_run.py's co-op tests now join at 1,800 on every host.
+- The wbreak4 line "a call gated by a host static desynced co-op peers" may have been this bug (its desyncs were mac2's
+  1,680 / 1,860): the dead-stack rule stands on its own, but that desync is not evidence for it.

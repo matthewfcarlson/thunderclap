@@ -1986,7 +1986,10 @@ u32 w2c_hulk_net_frame(struct w2c_hulk*, u32 local18, u32 update) {
     memcpy(S->local.b, M(local18), 18);
     // (wroll3) a later guest's snapshot holds only settled frames: until every frame played is confirmed, none is
     // predicted (host_joining) and the join waits
-    if (S->role == R_HOST && !S->join_prepared && (!S->session || S->settled >= update)) {
+    // (wdesync1, tests: HULK_COOP_JOIN_AT=F holds a join until frame F, so a test joins at a chosen frame whatever
+    // the host's speed; the queue hosts otherwise join wherever their timing puts it)
+    static const u32 join_at = (u32)std::max(env_int("HULK_COOP_JOIN_AT", 0), 0);
+    if (S->role == R_HOST && !S->join_prepared && update >= join_at && (!S->session || S->settled >= update)) {
         for (int k = 1; k <= kMaxGuests; k++) {
             Peer* p = S->peers[k];
             if (p && p->st == P_WANT_JOIN && (p->rtt > 0 || now_ms() - p->hello_at > 2000)) {   // (the delay needs a round trip)
