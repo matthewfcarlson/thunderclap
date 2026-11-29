@@ -577,3 +577,77 @@ strength and the stage ring are kept per update from game state in `hulk_game_st
   the stick held sideways) give identical game hashes every 10 frames to 3,500; `HULK_ROLLTEST=2750:3400` identical.
 - Metal shots (queue, mac2/studio): the glow alone, both glows overlapping, the camera on and off, and the fling at
   levels 0 and III.
+
+## 13. Round 3: the charge ends when he slows, and the charge shockwave (wsprint1)
+
+The user's feedback of 2026-11-29 on the charging sprint (remastered only; same gate as §11: Traversal Moves,
+`remaster_moves`; with it off every hook passes straight through and play3's records are unchanged).
+
+### 13.1 The charge ends when he slows
+
+"The faster charged sprinting should stop if we drop below a certain speed." Until now the charge (and its speed
+target, damage scaling and glow) stayed while the trigger was held, whatever happened to the Hulk; only a coast had a
+wall test. Now, in every sprint frame with some charge, the Hulk's ground speed (velocity +0x80, horizontal) is
+compared with the sprint's charged target speed (the driver's +0x8b0 after our scaling). The ground speed is the smaller
+of the velocity's and the distance he really covered (smoothed: 0.6 of the last value, 0.4 of this frame's, since the
+position moves only every other frame at times): the velocity alone stays at the target while something holds him back: below **60%** of it for
+**0.3 s** of game time in a row (blocked by a wall or a crowd, a hard turn, ploughing into something heavy) the charge,
+the coast and the charge wait are dropped. The sprint goes on as the original's (20 u/s); with the trigger still held a
+new charge starts after `CHARGE_DELAY` (1.5 s) again, from nothing. The coast's quicker wall test (35% for 4 sprint
+frames) now drops the charge too. 0.3 s rides out a single bump or the dip of a sharp corner; 60% of a level III target
+(34 u/s) is 20 u/s, the plain sprint's own speed, so a Hulk that cannot run faster than an unpowered sprint loses the
+charge.
+
+### 13.2 The charge shockwave
+
+"Generate a shockwave past level 2 that extends farther around Hulk and does damage to enemies as we pass by them."
+The charge has three stages (the rings at a third, two thirds and full, §12.3); *past level 2* is past the second ring:
+once the charge is above **2/3** and he runs at **15 u/s** or more, every update hits what is within a radius of his
+feet: **0.75 to 1.0 of 4 / 5 / 6 units** (Charge Sprint I / II / III) as the charge runs from 2/3 to full, at most
+3 units above or below. Each target is hit once per **2 s**.
+
+It goes through the game's own blast hit, the per-object pass of the explosion pool (`FUN_001b4d00`, every exploding
+car, barrel and shell): the collision manager's objects (`DAT_004e2158` +8), by kind, with the explosion's filters.
+
+| Kind | Target | Call | Amount |
+|---|---|---|---|
+| 1 | a character (soldiers, enemies) | CCharacter `0x00043ae0` (instigator = the Hulk's collision object +0x12c; the source a point 1.5 units behind him) | damage **100 / 70 / 40** (III / II / I) at his feet to 60% at the radius; push 1.2× the class's full knock-down strength (`DAT_004dc360`) to 60%: the centre launches, the edge pushes |
+| 7 | a pedestrian | CCivilian `0x00081420` (the explosion's and the ground shockwave's) | launched away from him (and on with his run) at 16 u/s, 9 u/s up (×0.7..1 by distance); the hit's velocity is given, so no random draw |
+| 5 | a smart prop, cars too | `0x001d82d0` then the damage `0x001d6ec0` | 40% of a character's damage, only inside 70% of the radius; no push (a prop at 0 breaks by its own transition) |
+
+The game's reactions follow from those calls: hit reactions, ragdolls and deaths, the pedestrians' flight and the
+punch sound, kill credit and heat (the instigator is the Hulk), cars breaking and exploding. Never hit: the Hulk's
+own team (`+0x11c` → `+0x1b0`, as the explosion's friendly-fire test: co-op Hulks and allies), any Hulk-class
+character (`DAT_004dc0e0`), a player-controlled character (`0x00024300`), every co-op Hulk by name
+(`hulk_wasm_coop_player`), characters the explosion skips (+0x338) and pedestrians already dead or flying (state
+5/6/7). The calls run inside heap 0xd, as the game's ground shockwave does. All its state (radius, centre, the last 48
+targets and their times, hit counts) is in `hulk_game_state`; it reads only game state.
+
+**Picture.** While it is on, two pale dust-and-heat rings run out from his feet to the radius, 2.5 a second, over the
+charge glow (drawn with it, after World::Render; picture only).
+
+### 13.3 Trying it and knobs
+
+- Traversal Moves On and a Charge Sprint level (or developer mode's Force Charge Sprint): sprint, hold the trigger;
+  after the second ring the rings appear; run past soldiers and pedestrians. Run into a wall or turn hard: the glow
+  fades and the speed drops back.
+- `HULK_SPRINT=slowFrac,slowTime,waveFrom,radiusIII,damageIII,push,props` (defaults `0.6,0.3,0.6667,6,100,1.2,1`;
+  levels I/II keep their ratios; an empty field keeps its default). `HULK_TRAV_LOG=1` logs each charge end ("charge
+  0.84 ends: 9.1 units/s, below 60% of its 31.2 for 0.30 s") and each shockwave hit with the target's health before
+  and after; `=2` adds a line per update with hits and the running totals, and every 150 frames a census of what is
+  within 40 units. `HULK_SPRINT_SEEK=F0-F1[:WHAT]` (tests only) turns the charging Hulk's intention towards the
+  nearest target 2..80 units away between those frames (bits: 1 pedestrians, 2 enemies, 4 a co-op partner, 8 props;
+  default 3), so a scripted run reaches the desert tutorial's few pedestrians and soldiers.
+
+### 13.4 Checks (wsprint1, wsprint2)
+
+- play3 to 60,000 (null renderer) identical to the HEAD control with faithful values and with the remastered defaults;
+  crowd `input:8000` game hashes and `HULK_ROLLTEST=4000:4300` / `4850:5100` identical.
+- Charge ends: a full-charge Hulk held against a wall loses the charge after 0.33 s ("charge 1.00 ends: 1.2 units/s,
+  below 60% of its 34.0"). Running into props or cars with the seek on (`:8`) the hit itself ends the node ("charged
+  hit ... coast ends", "sprint ends (node ended)") before the 60% rule is needed.
+- Shockwave: soldiers killed, pedestrians flung (state 2 -> 7), props damaged; with `dev_coop_local=2` and the partner
+  spread 4 units away it logs "spares character ... a co-op Hulk" every pass (the partner's health moves only with the
+  soldiers' fire). Metal shots (desert tutorial, frames 2905-2950) show the rings and the flung pedestrians.
+- Online co-op desyncs seen in these tests happen with Traversal Moves off too (lane wdesync2's); the co-op mispredict
+  test of this round waits for that fix.

@@ -637,6 +637,13 @@ def test_coop(t, exes, base, spec):
         env0.update(hs_env)
         env0.update(extra)
         env0.update(t.get("env", {}))
+        # (wsprint1) HULK_COOP_HOST_INPUT=ITEMS: more of the host's own pad script (after its START/A items), for
+        # gameplay in a co-op test (a sprint); every other peer keeps its own script
+        hin = t.get("env", {}).get("HULK_COOP_HOST_INPUT")
+        if hin:
+            env0.pop("HULK_COOP_HOST_INPUT", None)
+            if role == "host":
+                env0["HULK_INPUT"] = extra["HULK_INPUT"] + "," + hin
         so = open(os.path.join(out, "stdout.txt"), "wb")
         return subprocess.Popen([exe, os.path.join(RUN, "isos/extracted/default.xbe")], cwd=out,
                                 env=exe_env(exe, out, env0), stdout=so, stderr=subprocess.STDOUT,

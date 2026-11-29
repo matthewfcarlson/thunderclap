@@ -807,6 +807,9 @@ byte-identical to the app without it. Test knobs: `HULK_SETTINGS=remastered=1,re
 Round two (wtrav2, docs/traversal.md §12): Wall Fling I-III and Air Control I-III in slots 0x2be-0x2c3 (hooks 0x140650,
 0x13f1d0, 0x18d40, 0x134ee0), a render-side camera pull-back at speed (the logic view changed after each update and put
 back before the next) and the charge-sprint glow (drawn after World::Render); `HULK_TRAV_CAM=0`, `HULK_TRAV_GLOW=0`.
+Round three (wsprint1, docs/traversal.md §13): the charge ends below 60% of its target speed for 0.3 s, and past the
+charge's second stage a shockwave around his feet hits enemies, pedestrians and props through the explosion pool's
+per-object calls (0x43ae0, 0x81420, 0x1d6ec0; never his team or a co-op Hulk); `HULK_SPRINT=...` tunes both.
 
 ### Developer options (wdev1)
 

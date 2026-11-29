@@ -90,6 +90,27 @@ static const float k_push_top[4] = {1.0f, 1.5f, 2.0f, 2.5f};      /* push-back d
 #define CARRY 0.8f                      /* a bounce keeps at least this much of the landing's horizontal speed */
 #define STALL_FRAC 0.35f                /* a coast below this fraction of its speed ... */
 #define STALL_FRAMES 4                  /* ... this many sprint frames in a row has hit a wall */
+/* (wsprint1) a charged sprint that cannot keep its speed loses the charge (user 11-29): below SLOW_FRAC of its
+ * target speed for SLOW_TIME seconds in a row (blocked, turning hard, ploughing into something) */
+#define SLOW_FRAC 0.60f
+#define SLOW_TIME 0.30f
+/* (wsprint1) the charge shockwave (user 11-29): once the charge is past its second stage (2/3, the third ring) the
+ * charged Hulk hits every enemy, pedestrian and prop within WAVE_R of him (growing with the charge and the level)
+ * through the game's own blast hit (the explosion pool's per-object path, 0x001b4d00) */
+#define WAVE_FROM 0.6667f               /* the charge the shockwave starts at */
+static const float k_wave_r[4] = {0.0f, 4.0f, 5.0f, 6.0f};         /* by charge level: its radius at full charge */
+#define WAVE_R_START 0.75f              /* ... of which this share as the charge passes WAVE_FROM */
+#define WAVE_MIN_SPEED 15.0f            /* units/s of ground speed it needs */
+static const float k_wave_dmg[4] = {0.0f, 40.0f, 70.0f, 100.0f};   /* damage to a character at the centre */
+#define WAVE_EDGE 0.6f                  /* damage and push at the radius, a share of the centre's */
+#define WAVE_PUSH 1.2f                  /* push strength at the centre, a share of the class's full knock-down */
+#define WAVE_PROP 0.4f                  /* a prop's damage, a share of a character's (props only inside WAVE_PROP_R) */
+#define WAVE_PROP_R 0.7f
+#define WAVE_FLING_H 16.0f              /* a pedestrian's launch: units/s away from the Hulk ... */
+#define WAVE_FLING_V 9.0f               /* ... and up */
+#define WAVE_REHIT 2.0f                 /* seconds before the same target can be hit again */
+#define WAVE_VY 3.0f                    /* targets more than this above or below his feet are missed */
+#define WAVE_HITS 48                    /* targets remembered */
 /* wall fling (wtrav2): a jump off a wall run, and the launch off the top of a wall, by level */
 static const float k_fling_xz[4] = {1.0f, 1.3f, 1.6f, 1.9f};     /* the jump's horizontal launch speed */
 static const float k_fling_y[4] = {1.0f, 1.12f, 1.24f, 1.36f};   /* its vertical launch speed (height ~ square) */
@@ -198,10 +219,45 @@ static struct {
     float ring_t;
     uint32_t sh_add;            /* the glow's pddi shader (the device's "simple", additive), kept */
     float wait;                 /* seconds the trigger has been held towards CHARGE_DELAY (no charge yet) */
+    /* (wsprint1) */
+    float slow;                 /* seconds the charged sprint has been below SLOW_FRAC of its target speed */
+    float run_pos[3];           /* his position at the last sprint frame (have_pos: kept) and the ground speed it gives */
+    int32_t have_pos;
+    float run_speed;
+    float wave_r;               /* the shockwave's radius this update (0: none) and its centre */
+    float wave_p[3];
+    float wave_t;               /* seconds the shockwave has been on (its picture's pulse) */
+    uint32_t wave_hit[WAVE_HITS];   /* targets hit lately (collision objects) and when */
+    float wave_when[WAVE_HITS];
+    int32_t wave_next;
+    int32_t wave_n[3];          /* hits so far: characters, pedestrians, props (logs) */
 } g_tv GAME_STATE;
+
+/* HULK_SPRINT=slowFrac,slowTime,waveFrom,radius3,damage3,push,props (tests and tuning; wsprint1): the slow-down
+ * end's share and time, the charge the shockwave starts at, its radius and centre damage at level III (levels I/II
+ * keep their ratios), its push and whether props take it (0/1) */
+static float g_slow_frac = SLOW_FRAC, g_slow_time = SLOW_TIME, g_wave_from = WAVE_FROM, g_wave_scale_r = 1,
+             g_wave_scale_d = 1, g_wave_push = WAVE_PUSH;
+static int g_wave_props = 1;
+static void sprint_knob(void) {
+    static int done;
+    if (done) return;
+    done = 1;
+    const char* k = getenv("HULK_SPRINT");
+    float v[7] = {SLOW_FRAC, SLOW_TIME, WAVE_FROM, 6.0f, 100.0f, WAVE_PUSH, 1};
+    for (int i = 0; k && *k && i < 7; i++) {
+        if (*k != ',') v[i] = (float)atof(k);
+        k = strchr(k, ',');
+        if (k) k++;
+    }
+    g_slow_frac = v[0], g_slow_time = v[1], g_wave_from = v[2];
+    g_wave_scale_r = v[3] / k_wave_r[3], g_wave_scale_d = v[4] / k_wave_dmg[3], g_wave_push = v[5];
+    g_wave_props = v[6] != 0;
+}
 
 void hulk_wasm_traversal_apply(int value) {
     g_on = value != 0;
+    sprint_knob();
     const char* f = getenv("HULK_TRAV_FORCE");
     if (f && *f) {                              /* C,J[,W,A]: charge, leap, wall fling, air control levels */
         int* lv[4] = {&g_force_charge, &g_force_leap, &g_force_fling, &g_force_air};
@@ -229,6 +285,7 @@ static uint32_t char_of_owner(uint32_t owner) {
     uint32_t ctx = ff_call_this(FN_OWNER_CTX, owner, 0);
     return ctx ? ff_call_this(FN_CTX_CHAR, ctx, 0) : 0;
 }
+static int actor_pos(uint32_t ch, float out[3]);     /* (below: the glow's) */
 static int controlled(uint32_t ch) { return ch && (int32_t)rd(ch + CH_SLOT) >= 0 && (int32_t)rd(ch + CH_SLOT) < 4; }
 static float hspeed(uint32_t ch) {
     float x = rf(ch + CH_VELOCITY), z = rf(ch + CH_VELOCITY + 8);
@@ -268,6 +325,8 @@ static void end_charge(const char* why) {
     g_tv.ch = g_tv.act = 0;
     g_tv.charge = 0;
     g_tv.coast = g_tv.stall = g_tv.have_stick = 0;
+    g_tv.slow = 0;
+    g_tv.have_pos = 0;
 }
 
 /* ---------------------------------------------------------------------------------------------- the sprint */
@@ -284,6 +343,8 @@ void ffh_hulk_app_sprint_begin(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     g_tv.coast = g_tv.stall = 0;
     g_tv.hold = 0;
     g_tv.wait = 0;
+    g_tv.slow = 0;
+    g_tv.have_pos = 0;
     if (log_level()) fprintf(stderr, "hulk: traversal: frame %u: sprint begins (charge level %d)\n", SIM->frame, charge_level());
 }
 
@@ -329,17 +390,96 @@ void ffh_hulk_app_sprint_frame(uint32_t ecx, uint32_t edx, void* st, void* rb) {
         wf(drv + 0x8b0, v);
         g_tv.speed = v;
     }
+    /* his ground speed: the smaller of his velocity's (+0x80) and what he really covered over the last sprint frames
+     * (a Hulk held back by something keeps a velocity; the position moves only every other frame at times, so the
+     * distance covered is smoothed: 0.6 of the last value, 0.4 of this frame's) */
+    float now_speed = hspeed(g_tv.ch), rp[3];
+    if (actor_pos(g_tv.ch, rp)) {
+        if (g_tv.have_pos && dt > 0) {
+            float dx = rp[0] - g_tv.run_pos[0], dz = rp[2] - g_tv.run_pos[2], moved = sqrtf(dx * dx + dz * dz) / dt;
+            if (moved > 200) moved = g_tv.run_speed;            /* (a teleport) */
+            g_tv.run_speed = g_tv.have_pos > 1 ? 0.6f * g_tv.run_speed + 0.4f * moved : moved;
+            if (g_tv.run_speed < now_speed) now_speed = g_tv.run_speed;
+            g_tv.have_pos = 2;
+        } else {
+            g_tv.have_pos = 1;
+        }
+        memcpy(g_tv.run_pos, rp, sizeof rp);
+    }
     if (g_tv.coast && g_tv.speed > 1) {         /* stopped by a wall: a coast that cannot keep its speed */
-        g_tv.stall = hspeed(g_tv.ch) < STALL_FRAC * g_tv.speed ? g_tv.stall + 1 : 0;
+        g_tv.stall = now_speed < STALL_FRAC * g_tv.speed ? g_tv.stall + 1 : 0;
         if (g_tv.stall >= STALL_FRAMES) {
-            if (log_level()) fprintf(stderr, "hulk: traversal: frame %u: coast stopped by a wall\n", SIM->frame);
+            if (log_level())
+                fprintf(stderr, "hulk: traversal: frame %u: coast stopped by a wall (%.1f of %.1f units/s), charge %.2f ends\n",
+                        SIM->frame, (double)now_speed, (double)g_tv.speed, (double)g_tv.charge);
             g_tv.coast = 0;
+            g_tv.charge = 0;                    /* (wsprint1: the charge goes with it) */
+            g_tv.wait = 0;
+            g_tv.slow = 0;
         }
     }
+    /* (wsprint1) a charged sprint held back below SLOW_FRAC of its target for SLOW_TIME loses the charge: the sprint
+     * goes on as the original's (with the trigger still held a new charge waits CHARGE_DELAY again) */
+    if (g_tv.charge > 0 && g_tv.speed > 1 && dt > 0) {
+        g_tv.slow = now_speed < g_slow_frac * g_tv.speed ? g_tv.slow + dt : 0;
+        if (g_tv.slow >= g_slow_time) {
+            if (log_level())
+                fprintf(stderr, "hulk: traversal: frame %u: charge %.2f ends: %.1f units/s, below %.0f%% of its %.1f for "
+                        "%.2f s%s\n", SIM->frame, (double)g_tv.charge, (double)now_speed, (double)(g_slow_frac * 100),
+                        (double)g_tv.speed, (double)g_tv.slow, g_tv.coast ? " (coasting)" : "");
+            g_tv.charge = 0;
+            g_tv.coast = 0;
+            g_tv.wait = 0;
+            g_tv.slow = 0;
+            g_tv.stall = 0;
+        }
+    } else {
+        g_tv.slow = 0;
+    }
     if (log_level() >= 3)
-        fprintf(stderr, "hulk: traversal: frame %u: sprint dt %.4f charge %.3f x%.2f target %.2f speed %.2f trig %d coast %d\n",
-                SIM->frame, (double)dt, (double)c, (double)sm, (double)g_tv.speed, (double)hspeed(g_tv.ch), g_tv.trig,
-                g_tv.coast);
+        fprintf(stderr, "hulk: traversal: frame %u: sprint dt %.4f charge %.3f x%.2f target %.2f speed %.2f trig %d coast %d "
+                "covered %.2f slow %.2f\n", SIM->frame, (double)dt, (double)c, (double)sm, (double)g_tv.speed,
+                (double)hspeed(g_tv.ch), g_tv.trig, g_tv.coast, (double)g_tv.run_speed, (double)g_tv.slow);
+}
+
+/* HULK_SPRINT_SEEK=F0-F1[:WHAT] (tests only, wsprint1): between those frames the charging Hulk's intention (+0x10c, a
+ * world unit vector, with the stick held) points at the nearest target 2..80 units away (WHAT, bits: 1 a live
+ * pedestrian, 2 a live character not of his team, 4 another co-op Hulk, 8 a prop (a car, a crate); default 3), so a scripted run reaches a crowd
+ * or a partner. Game state only (the collision manager's objects and positions). */
+uint32_t hulk_wasm_coop_player(int k);                 /* coop.c: Hulk k's character (0: none) */
+#define COLL_MGR 0x004e2158u            /* the collision manager (FUN_001b6580's; +8: its objects, a vector of pointers) */
+static void seek_test(uint32_t ch, uint32_t in) {
+    static int f0 = -1, f1 = -1, what = 3;
+    if (f0 == -1) {
+        const char* e = getenv("HULK_SPRINT_SEEK");
+        if (!e || sscanf(e, "%d-%d:%d", &f0, &f1, &what) < 2) f0 = -2;
+    }
+    uint32_t team = rd(rd(ch + 0x11c) + 0x1b0);
+    if (f0 < 0 || (int)SIM->frame < f0 || (int)SIM->frame > f1 || rf(in + IN_STICK + 0x10) < 0.5f) return;
+    float c0[3];
+    uint32_t mgr = rd(COLL_MGR), vec = mgr ? rd(mgr + 8) : 0;
+    if (!vec || !actor_pos(ch, c0)) return;
+    float best = 80, bx = 0, bz = 0;
+    for (uint32_t it = rd(vec); it && it < rd(vec + 4); it += 4) {
+        uint32_t el = rd(it), obj = el ? rd(el + 0x18) : 0;
+        if (!obj) continue;
+        uint32_t kind = rd(obj + 0xc), ent = rd(obj + 8);
+        if (!ent || ent == ch || (kind != 7 && kind != 1 && !(kind == 5 && (what & 8)))) continue;
+        if (kind == 7 && (!(what & 1) || rd(ent + 0x10) == 5 || rd(ent + 0x10) == 6 || rd(ent + 0x10) == 7)) continue;
+        if (kind == 1) {
+            int partner = ent == hulk_wasm_coop_player(1) || ent == hulk_wasm_coop_player(2);
+            if (partner ? !(what & 4) : !(what & 2) || !(rf(ent + 0x1b0c) > 0) || rd(rd(ent + 0x11c) + 0x1b0) == team)
+                continue;
+        }
+        uint32_t f70 = rd(obj + 0x70), pa = f70 ? f70 + 0x98 : obj + 0x40;
+        float dx = rf(pa) - c0[0], dz = rf(pa + 8) - c0[2], d = sqrtf(dx * dx + dz * dz);
+        if (d > 2 && d < best) best = d, bx = dx / d, bz = dz / d;
+    }
+    if (best >= 80) return;
+    wf(in + IN_INTENT, bx);
+    wf(in + IN_INTENT + 4, 0);
+    wf(in + IN_INTENT + 8, bz);
+    wf(in + IN_INTENT + 12, 1.0f);
 }
 
 /* the input block, after the original copied the pad into it: whether the trigger is down; while coasting, the trigger
@@ -373,6 +513,7 @@ void ffh_hulk_app_ctrl_agent(uint32_t ecx, uint32_t edx, void* st, void* rb) {
                     (double)g_tv.charge, (double)g_tv.speed);
     }
     g_tv.trig = down;
+    seek_test(ch, in);
     if (!g_tv.coast || down) return;
     *(uint32_t*)PTR(b) = 2;
     wf(b + 4, g_tv.hold);
@@ -857,6 +998,7 @@ static void glow_update(float dt) {
     if (stage > g_tv.ring_stage) g_tv.ring_t = 0;
     g_tv.ring_stage = target > 0 ? stage : 0;
     g_tv.ring_t += dt;
+    g_tv.wave_t = g_tv.wave_r > 0 ? g_tv.wave_t + dt : 0;
     g_tv.glow_ticks++;
     float p[3];
     if (!(g_tv.glow > 0) || !ch || !actor_pos(ch, p)) {
@@ -877,9 +1019,196 @@ static void glow_update(float dt) {
     if (g_tv.trail_n < TRAIL_N) g_tv.trail_n++;
 }
 
+
+/* ---------------------------------------------------------------------------------------------- the charge shockwave */
+/* (wsprint1, user 11-29: "a shockwave past level 2 that extends farther around Hulk and does damage to enemies as we
+ * pass by them") Once the charging sprint's charge is past its second stage (WAVE_FROM, the third ring) and the Hulk
+ * is moving at WAVE_MIN_SPEED or more, every update hits what is within the radius of his feet, as the game's own
+ * explosions hit (the explosion pool's per-object pass 0x001b4d00 over the collision manager's objects, with its own
+ * filters):
+ *   kind 1, a character (an enemy): CCharacter 0x00043ae0, the blast hit (instigator the Hulk's collision object, the
+ *     source a point a little behind him, a push of WAVE_PUSH times its class's knock-down strength (DAT_004dc360) and
+ *     the damage), so the game's reactions, ragdolls, deaths, kill credit and heat follow; never the Hulk's team (a
+ *     co-op Hulk, an ally), a Hulk-class character, a player-controlled one or every co-op Hulk by name;
+ *   kind 7, a pedestrian: CCivilian 0x00081420 (the explosion's and the ground shockwave's), with a launch away from
+ *     the Hulk (no random path: the hit's velocity is given) and the Hulk as instigator (the game's punch sound);
+ *   kind 5, a smart prop (cars too) inside WAVE_PROP_R of the radius: the explosion's filters, then 0x001d82d0 and the
+ *     damage 0x001d6ec0 (so a prop at 0 health breaks by its own transition); no push.
+ * A target is hit once per WAVE_REHIT seconds. Everything it reads is game state; the targets and times are kept in
+ * hulk_game_state; nothing draws from the game's RNG (the game's own reactions may, identically on every peer). */
+#define FN_HEAP 0x00266da0u             /* the current heap id (set, returns the previous) */
+#define FN_BLAST_HIT 0x00043ae0u        /* CCharacter: (instigator, &source, push, 0, damage, 0, 0, 1, 0) */
+#define FN_PLAYER_OF 0x00024300u        /* (character) -> player-controlled */
+#define FN_CIV_HIT 0x00081420u          /* CCivilian: (&hit) */
+#define FN_HIT_INIT 0x00059820u         /* a hit record (0x98 bytes): constructor, destructor, ref slot assign */
+#define FN_HIT_FREE 0x00059300u
+#define FN_REF_SET 0x00018810u
+#define FN_PROP_WAKE 0x001d82d0u        /* CSPHulkPropInstance: before a hit */
+#define FN_PROP_DAMAGE 0x001d6ec0u      /* (damage, instigator, 0) */
+#define FN_PROP_GONE 0x001d6980u
+#define CLASS_TABLE 0x004dc360u         /* per character class: +0 the full knock-down strength (6 floats) */
+#define HULK_CLASS 0x004dc0e0u          /* the Hulk's class key (a character's +8/+0xc) */
+
+static uint32_t fbits(float f) {
+    uint32_t u;
+    memcpy(&u, &f, 4);
+    return u;
+}
+static int wave_seen(uint32_t obj) {
+    for (int i = 0; i < WAVE_HITS; i++)
+        if (g_tv.wave_hit[i] == obj && g_tv.clock - g_tv.wave_when[i] < WAVE_REHIT) return 1;
+    return 0;
+}
+static void wave_mark(uint32_t obj) {
+    g_tv.wave_hit[g_tv.wave_next] = obj;
+    g_tv.wave_when[g_tv.wave_next] = g_tv.clock;
+    g_tv.wave_next = (g_tv.wave_next + 1) % WAVE_HITS;
+}
+static int is_coop_hulk(uint32_t ent) {
+    for (int k = 0; k < 3; k++)
+        if (ent == hulk_wasm_coop_player(k)) return 1;
+    return 0;
+}
+
+/* HULK_TRAV_LOG=2: every 150 frames, what is around the main actor (collision objects by kind within 40 units) */
+static void wave_census(void) {
+    uint32_t w = rd(WORLD_PTR), am = w ? rd(w + 0x20) : 0, ch = am ? rd(am + 0x124) : 0;
+    float c0[3];
+    if (!ch || !actor_pos(ch, c0)) return;
+    uint32_t mgr = rd(COLL_MGR), vec = mgr ? rd(mgr + 8) : 0;
+    if (!vec) return;
+    int n[8] = {0}, all = 0;
+    float nearest[8];
+    for (int i = 0; i < 8; i++) nearest[i] = 1e9f;
+    for (uint32_t it = rd(vec); it && it < rd(vec + 4); it += 4) {
+        uint32_t el = rd(it), obj = el ? rd(el + 0x18) : 0;
+        if (!obj) continue;
+        all++;
+        uint32_t kind = rd(obj + 0xc), f70 = rd(obj + 0x70), pa = f70 ? f70 + 0x98 : obj + 0x40;
+        float dx = rf(pa) - c0[0], dz = rf(pa + 8) - c0[2], d = sqrtf(dx * dx + dz * dz);
+        if (kind < 8 && d < 40) n[kind]++;
+        if (kind < 8 && d < nearest[kind]) nearest[kind] = d;
+    }
+    fprintf(stderr, "hulk: traversal: frame %u: around (%.0f, %.0f, %.0f), %d objects: within 40: characters %d (nearest "
+            "%.0f), pedestrians %d (%.0f), props %d (%.0f), other %d\n", SIM->frame, (double)c0[0], (double)c0[1],
+            (double)c0[2], all, n[1], (double)nearest[1], n[7], (double)nearest[7], n[5], (double)nearest[5],
+            n[0] + n[2] + n[3] + n[4] + n[6]);
+}
+
+static void shockwave(void) {
+    if (log_level() >= 2 && SIM->frame % 150 == 0 && !g_tv.wave_r) wave_census();
+    g_tv.wave_r = 0;
+    uint32_t ch = g_tv.ch;
+    int lvl = charge_level();
+    if (!g_on || !ch || !controlled(ch) || !lvl || !(g_tv.charge > g_wave_from)) return;
+    float sp = hspeed(ch), c0[3];
+    if (sp < WAVE_MIN_SPEED || !actor_pos(ch, c0)) return;
+    float u = g_wave_from < 1 ? (g_tv.charge - g_wave_from) / (1 - g_wave_from) : 1;
+    float R = k_wave_r[lvl] * g_wave_scale_r * (WAVE_R_START + (1 - WAVE_R_START) * u);
+    float dmg0 = k_wave_dmg[lvl] * g_wave_scale_d;
+    g_tv.wave_r = R;
+    memcpy(g_tv.wave_p, c0, sizeof c0);
+    uint32_t thing = rd(ch + 0x12c), team = rd(rd(ch + 0x11c) + 0x1b0);
+    float vx = rf(ch + CH_VELOCITY) / sp, vz = rf(ch + CH_VELOCITY + 8) / sp;
+    float src[3] = {c0[0] - vx * 1.5f, c0[1] - 0.5f, c0[2] - vz * 1.5f};     /* (a little behind him: flung out and on) */
+    uint32_t mgr = rd(COLL_MGR), vec = mgr ? rd(mgr + 8) : 0;
+    if (!vec) return;
+    uint32_t b = rd(vec), e = rd(vec + 4);
+    int heap = -1, n[3] = {0, 0, 0};
+    for (uint32_t it = b; it && it < e; it += 4) {
+        uint32_t el = rd(it), obj = el ? rd(el + 0x18) : 0;
+        if (!obj) continue;
+        uint32_t kind = rd(obj + 0xc), ent = rd(obj + 8);
+        if ((kind != 1 && kind != 5 && kind != 7) || !ent || ent == ch) continue;
+        uint32_t f70 = rd(obj + 0x70), pa = f70 ? f70 + 0x98 : obj + 0x40;
+        float p[3] = {rf(pa), rf(pa + 4), rf(pa + 8)};
+        float dx = p[0] - c0[0], dz = p[2] - c0[2], dy = p[1] - c0[1], d = sqrtf(dx * dx + dz * dz);
+        if (d > R || dy > WAVE_VY || dy < -WAVE_VY || wave_seen(obj)) continue;
+        float near = 1 - d / R, k = WAVE_EDGE + (1 - WAVE_EDGE) * near;
+        if (kind == 1) {
+            uint32_t cls = rd(ent + 0x11c);
+            const char* skip = rd(ent + 0x338) ? 0 : is_coop_hulk(ent) ? "a co-op Hulk"
+                             : rd(ent + 8) == rd(HULK_CLASS) && rd(ent + 0xc) == rd(HULK_CLASS + 4) ? "Hulk class"
+                             : !cls || rd(cls + 0x1b0) == team ? "the Hulk's team"     /* (co-op Hulks, allies) */
+                             : ff_call(FN_PLAYER_OF, 1, ent) & 0xff ? "player-controlled" : "";
+            if (!skip || *skip) {
+                if (skip && log_level() && !(SIM->frame % 15))
+                    fprintf(stderr, "hulk: traversal: frame %u: shockwave (r %.1f) spares character %08x at %.1f: %s "
+                            "(health %.1f)\n", SIM->frame, (double)R, ent, (double)d, skip, (double)rf(ent + 0x1b0c));
+                continue;
+            }
+            float full = rf(CLASS_TABLE + 0x18 * rd(cls + 0x14));
+            float push = (full > 0 ? full : 1) * g_wave_push * k, dmg = dmg0 * k, h0 = rf(ent + 0x1b0c);
+            if (heap < 0) heap = (int)ff_call(FN_HEAP, 1, 0xdu);
+            ff_call_this(FN_BLAST_HIT, ent, 9, thing, (uint32_t)(uintptr_t)src, fbits(push), 0u, fbits(dmg), 0u, 0u, 1u,
+                         0u);
+            n[0]++;
+            if (log_level())
+                fprintf(stderr, "hulk: traversal: frame %u: shockwave (r %.1f) hits character %08x at %.1f: damage %.0f, "
+                        "push %.1f, health %.1f -> %.1f\n", SIM->frame, (double)R, ent, (double)d, (double)dmg,
+                        (double)push, (double)h0, (double)rf(ent + 0x1b0c));
+        } else if (kind == 7) {
+            uint32_t st = rd(ent + 0x10);
+            if (st == 5 || st == 6 || st == 7) continue;           /* (dead, dying or flying already) */
+            float ax = d > 1e-3f ? dx / d : vx, az = d > 1e-3f ? dz / d : vz;
+            ax = ax * 0.7f + vx * 0.3f, az = az * 0.7f + vz * 0.3f;   /* (outwards and on with his run) */
+            float al = sqrtf(ax * ax + az * az);
+            if (al > 1e-3f) ax /= al, az /= al;
+            uint8_t hi[0xa0];
+            memset(hi, 0, sizeof hi);
+            uint32_t h = (uint32_t)(uintptr_t)hi;
+            if (heap < 0) heap = (int)ff_call(FN_HEAP, 1, 0xdu);
+            ff_call_this(FN_HIT_INIT, h, 0);
+            wf(h + 8, p[0]), wf(h + 12, p[1]), wf(h + 16, p[2]);
+            wf(h + 0x28, ax * WAVE_FLING_H * (0.7f + 0.3f * k)), wf(h + 0x2c, WAVE_FLING_V * (0.7f + 0.3f * k));
+            wf(h + 0x30, az * WAVE_FLING_H * (0.7f + 0.3f * k));
+            wf(h + 0x64, 30.0f);
+            wf(h + 0x78, dmg0 * k);
+            *(uint8_t*)PTR(h + 0x90) = 0;
+            ff_call(FN_REF_SET, 2, h + 0x4c, thing);
+            int32_t hp0 = (int32_t)rd(ent + 0x20);
+            ff_call_this(FN_CIV_HIT, ent, 1, h);
+            ff_call_this(FN_HIT_FREE, h, 0);
+            n[1]++;
+            if (log_level())
+                fprintf(stderr, "hulk: traversal: frame %u: shockwave (r %.1f) hits pedestrian %08x at %.1f: state %u -> %u, "
+                        "health %d -> %d\n", SIM->frame, (double)R, ent, (double)d, st, rd(ent + 0x10), hp0,
+                        (int32_t)rd(ent + 0x20));
+        } else {
+            if (!g_wave_props || d > R * WAVE_PROP_R) continue;
+            uint32_t m = rd(ent + 0xfc);
+            if (m == 1 || m == 2 || m == 3 || rd(ent + 0x148)) continue;
+            if (ff_call_this(FN_PROP_GONE, ent, 0) & 0xff) continue;
+            uint32_t chk = rd(ent + 0xec);
+            if (chk) {
+                uint32_t mode = ff_call_this(0x001d5e80u, chk, 1, rd(ent + 0x40));
+                if (mode == 2 || mode == 3) continue;
+            }
+            int pd = (int)(dmg0 * WAVE_PROP * k);
+            if (pd <= 0) continue;
+            if (heap < 0) heap = (int)ff_call(FN_HEAP, 1, 0xdu);
+            ff_call_this(FN_PROP_WAKE, ent, 0);
+            uint32_t hit = ff_call_this(FN_PROP_DAMAGE, ent, 3, (uint32_t)pd, thing, 0u) & 0xff;
+            n[2]++;
+            if (log_level())
+                fprintf(stderr, "hulk: traversal: frame %u: shockwave (r %.1f) hits prop %08x at %.1f: damage %d%s\n",
+                        SIM->frame, (double)R, ent, (double)d, pd, hit ? " (took it)" : "");
+        }
+        wave_mark(obj);
+    }
+    if (heap >= 0) ff_call(FN_HEAP, 1, (uint32_t)heap);
+    for (int i = 0; i < 3; i++) g_tv.wave_n[i] += n[i];
+    if (log_level() >= 2 && (n[0] | n[1] | n[2]))
+        fprintf(stderr, "hulk: traversal: frame %u: shockwave r %.1f at %.1f units/s: %d characters, %d pedestrians, %d "
+                "props (in all %d / %d / %d)\n", SIM->frame, (double)R, (double)sp, n[0], n[1], n[2], g_tv.wave_n[0],
+                g_tv.wave_n[1], g_tv.wave_n[2]);
+}
+
 void hulk_wasm_traversal_update(int kind, float dt) {
     update_moves(kind, dt);
     int advance = kind != 6 && kind != 7;
+    if (advance && g_on) shockwave();
+    else g_tv.wave_r = 0;
     uint32_t w = rd(WORLD_PTR), am = w ? rd(w + 0x20) : 0, ch = am ? rd(am + 0x124) : 0;
     camera_update(advance, dt, ch);
     if (advance) glow_update(dt);
@@ -936,6 +1265,26 @@ static void ember(float t, float c[3]) {
 }
 
 enum { RIB_MAX = TRAIL_N + 2, RING_SEG = 28, DISC_SEG = 16 };
+/* a flat ring on the ground around o (lifted a little), radius r, half-width w, bright in its middle */
+static int ground_ring(tvert* out, const float o[3], float r, float w, uint32_t mid) {
+    float y = o[1] + 0.08f;
+    uint32_t none = 0;
+    int m = 0;
+    for (int i = 0; i < RING_SEG; i++) {
+        float a0 = 6.2831853f * (float)i / RING_SEG, a1 = 6.2831853f * (float)(i + 1) / RING_SEG;
+        float c0 = cosf(a0), s0 = sinf(a0), c1 = cosf(a1), s1 = sinf(a1);
+        for (int band = 0; band < 2; band++) {      /* (inner edge to the bright middle, the middle to the outer) */
+            float ri = band ? r : r - w, ro = band ? r + w : r;
+            if (ri < 0) ri = 0;
+            uint32_t ci = band ? mid : none, co = band ? none : mid;
+            tvert q[4] = {{{o[0] + c0 * ri, y, o[2] + s0 * ri}, ci}, {{o[0] + c1 * ri, y, o[2] + s1 * ri}, ci},
+                          {{o[0] + c1 * ro, y, o[2] + s1 * ro}, co}, {{o[0] + c0 * ro, y, o[2] + s0 * ro}, co}};
+            out[m++] = q[0], out[m++] = q[1], out[m++] = q[2];
+            out[m++] = q[0], out[m++] = q[2], out[m++] = q[3];
+        }
+    }
+    return m;
+}
 /* a soft disc facing the camera (centre colour cc fading to nothing at radius r) */
 static int disc(tvert* out, const float o[3], const float cam[3], float r, uint32_t cc) {
     float f[3] = {cam[0] - o[0], cam[1] - o[1], cam[2] - o[2]};
@@ -1052,7 +1401,7 @@ void hulk_wasm_traversal_draw(uint32_t rctx) {
         dir[i][0] = dl > 1e-4f ? dx / dl : 0;
         dir[i][1] = dl > 1e-4f ? dz / dl : 1;
     }
-    static tvert v[4 * 6 * RIB_MAX + 6 * 2 * RING_SEG + 2 * 3 * DISC_SEG];
+    static tvert v[4 * 6 * RIB_MAX + 3 * 6 * 2 * RING_SEG + 2 * 3 * DISC_SEG];
     int m = 0;
     float k = g * pulse * (0.45f + 0.55f * c);
     m += ribbon(v + m, pts, (const float (*)[2])dir, along, n, total, cam, 0.30f, 0.42f, 0.5f, 0.08f, k);
@@ -1068,21 +1417,17 @@ void hulk_wasm_traversal_draw(uint32_t rctx) {
     }
     /* the stage ring: out from the feet over 0.45 s, fading */
     float rt = g_tv.ring_t / 0.45f;
-    if (g_tv.ring_stage > 0 && rt < 1) {
-        float r = 0.8f + 3.2f * rt, kr = g * (1 - rt) * (0.5f + 0.25f * (float)g_tv.ring_stage), w = 0.35f;
-        float y = pts[0][1] + 0.08f;
-        uint32_t mid = hot(kr, 1.0f, 0.55f, 0.12f), none = hot(0, 0, 0, 0);
-        for (int i = 0; i < RING_SEG; i++) {
-            float a0 = 6.2831853f * (float)i / RING_SEG, a1 = 6.2831853f * (float)(i + 1) / RING_SEG;
-            float c0 = cosf(a0), s0 = sinf(a0), c1 = cosf(a1), s1 = sinf(a1);
-            for (int band = 0; band < 2; band++) {      /* (inner edge to the bright middle, the middle to the outer) */
-                float ri = band ? r : r - w, ro = band ? r + w : r;
-                uint32_t ci = band ? mid : none, co = band ? none : mid;
-                tvert q[4] = {{{pts[0][0] + c0 * ri, y, pts[0][2] + s0 * ri}, ci}, {{pts[0][0] + c1 * ri, y, pts[0][2] + s1 * ri}, ci},
-                              {{pts[0][0] + c1 * ro, y, pts[0][2] + s1 * ro}, co}, {{pts[0][0] + c0 * ro, y, pts[0][2] + s0 * ro}, co}};
-                v[m++] = q[0], v[m++] = q[1], v[m++] = q[2];
-                v[m++] = q[0], v[m++] = q[2], v[m++] = q[3];
-            }
+    if (g_tv.ring_stage > 0 && rt < 1)
+        m += ground_ring(v + m, pts[0], 0.8f + 3.2f * rt, 0.35f,
+                         hot(g * (1 - rt) * (0.5f + 0.25f * (float)g_tv.ring_stage), 1.0f, 0.55f, 0.12f));
+    /* (wsprint1) the shockwave: pale dust-and-heat rings running out to its radius around his feet, two at a time */
+    if (g_tv.wave_r > 0) {
+        for (int j = 0; j < 2; j++) {
+            float f = g_tv.wave_t * 2.5f + 0.5f * (float)j;
+            f -= floorf(f);
+            float kw = g * (1 - f) * (0.6f + 0.4f * c);
+            m += ground_ring(v + m, pts[0], g_tv.wave_r * (0.45f + 0.55f * f), 0.25f + 0.35f * f,
+                             hot(kw, 1.0f, 0.82f, 0.55f));
         }
     }
     uint32_t zw = ff_call_this(vslot(ctx, 63), ctx, 0) & 0xff;
