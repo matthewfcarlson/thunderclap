@@ -18,6 +18,8 @@ hulk-startup-trace.txt
 # Online co-op: the Worker address, app key and disc-check table for this machine's builds (personal / secret;
 # tools/wasm_app.py, wasm_android.py and wasm_linux.py read it at build time). Never commit.
 /netplay.local.json
+# The remastered credit's name (personal; tools/wasm_app.py, wasm_android.py and wasm_linux.py, wcredit1). Never commit.
+/credits.local.json
 
 # The co-op Worker's local state (wrangler dev cache, npm installs, local secrets): never commit
 /net/worker/.wrangler/

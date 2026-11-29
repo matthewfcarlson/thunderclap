@@ -387,6 +387,36 @@ the job's commit and overlay) or git, and writes it to `<dir>/aot/app-gen/hulk_b
 header: a new id recompiles them (about 20 files), never a game TU (app-inputs.json does not hold it). The id is
 host-only: it never reaches module memory, so records and game hashes don't change with it.
 
+### The remastered credit (wcredit1)
+
+In a remastered session the Extras credits show a "Remastered by" heading and a name under "Developed by Radical
+Games", in the credits' own heading and name styles. The name never lives in the repository: it comes from one
+untracked file at the checkout's root, `credits.local.json` (gitignored, like `netplay.local.json`):
+
+```json
+{"remastered_by": "Example Name"}
+```
+
+(printable ASCII, at most 40 characters; `HULK_CREDITS_CONFIG=FILE` names another file, a test's). `tools/wasm_app.py
+build` writes it, masked, into `<dir>/aot/app-gen/hulk_credits_config.h` with the build's id (so `wasm_android.py build`
+and `wasm_linux.py prep` take it the same way) and prints only whether a name was compiled in; without the file the
+header holds an empty name and the credits are the disc's. Queue builds ship it as the job file wbrun/credits.json:
+`wasm_build_job.py submit --credits FILE|none` (default the checkout's `credits.local.json` when it exists).
+
+The runner hands the name to the module through the `plat_credit` import (run/app/app.cpp). gfx/credits.c's entry hook on
+the credits' draw FUN_001baab0 (from 0x000b9620's TU; `wasm_port.GFX_APP_HOOKS`) rewrites the table 0x004c3c18 (661
+string pointers; an empty entry is a gap that makes the next a heading) while the draw runs and puts it back when it
+returns: one of the two gaps after "Credits List" and two of the three before the closing thanks make room, so the line
+count, the credits' height and their end (FUN_001b8b30's fixed scroll threshold) are the original's. The added lines
+are drawn as written, not through the string table (wstr1's cap is untouched); a name over 21 characters wraps at a
+space as the game wraps its own lines (FUN_001b8970). Faithful sessions, replays and another disc's table (anchors
+missing) draw the credits unchanged, and game memory holds the original table at every other moment. Scripted runs reach
+the credits from the front end with START, B, right, A, two downs (Art and Movie Gallery are greyed without a save and
+skipped), A: `HULK_INPUT=300-305:10,500-505:0/2,600-605:8,700-705:0/1,800-805:2,900-905:2,1000-1005:0/1` with
+`HULK_MOVIES=0` shows the added lines from frame ~1,200;
+`HULK_CREDIT_LOG=1` logs the rewrite (never the name). Never write the name in a tracked file, a commit message or a
+log; tests use a placeholder.
+
 ### The frame-rate option (fps1, D224)
 
 The user's decision D224: 60 fps is a menu toggle in the game's own options, 30 (the original) by default.

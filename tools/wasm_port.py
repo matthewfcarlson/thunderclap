@@ -904,7 +904,10 @@ GFX_APP_HOOKS = {0x000df9e0: "ffh_hulk_app_fe_callback", 0x000f8e70: "ffh_hulk_a
                  # (the clap's animation: which cone is a clap's); vftable calls but the shield
                  0x0019e910: "ffh_hulk_app_combat_missile", 0x00143df0: "ffh_hulk_app_clap_cone",
                  0x0003b580: "ffh_hulk_app_shield", 0x0012f9b0: "ffh_hulk_app_stat",
-                 0x0013e070: "ffh_hulk_app_anim_linked"}
+                 0x0013e070: "ffh_hulk_app_anim_linked",
+                 # the remastered credit (src/platform/wasm/gfx/credits.c, wcredit1): the Extras credits' draw (called
+                 # from 0x000b9620's TU), whose table gets the "Remastered by" lines while it runs
+                 0x001baab0: "ffh_hulk_app_credits"}
 # site hooks of the app (a call inside its own TU, which an entry hook misses): Brief Move Prompts
 # (src/platform/wasm/gfx/hud_prompt.c, wprompt1): HUDOverlay::vfunc_4's call of the button hint's draw FUN_000cf740
 GFX_APP_SITE_HOOKS = {(0x000d05f0, 0x000cf740): "ffh_hulk_app_hud_prompt"}

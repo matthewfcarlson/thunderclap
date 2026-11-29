@@ -738,8 +738,9 @@ def submit_job(a, spec, ov, slots, limit, label):
         old = [rel for rel, p in (("tools/wasm_build_run.py", runner), ("tools/rm_shaders.py", ov.get("tools/rm_shaders.py")))
                if p and b"HULK_RM_SHADERS" not in open(p, "rb").read()]
         if old:
-            if "wbrun/netplay.json" in ov:
-                os.unlink(ov["wbrun/netplay.json"])
+            for k in ("wbrun/netplay.json", "wbrun/credits.json"):
+                if k in ov:
+                    os.unlink(ov[k])
             sys.exit("refused: the job's %s predate(s) the job's own runner shaders (wtool1: HULK_RM_SHADERS); rebase "
                      "the workspace onto HEAD" % " and ".join(old))
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
@@ -747,8 +748,9 @@ def submit_job(a, spec, ov, slots, limit, label):
     ov.update({"wbrun/spec.json": tf.name, "wbrun/wasm_build_run.py": runner})
     store = {dest: [jobq.store_file(p), os.stat(p).st_mode & 0o777] for dest, p in ov.items()}
     os.unlink(tf.name)
-    if "wbrun/netplay.json" in ov:
-        os.unlink(ov["wbrun/netplay.json"])     # (netplay_ship's private copy: the store holds the job's)
+    for k in ("wbrun/netplay.json", "wbrun/credits.json"):
+        if k in ov:
+            os.unlink(ov[k])        # (netplay_ship's / credits_ship's private copies: the store holds the job's)
     if a.host and a.host not in wasm_hosts():
         sys.exit("%s has no `wasm` capability (hosts.json; wasm hosts: %s)" % (a.host, ", ".join(wasm_hosts())))
     # a job with a Metal test needs a host's GPU (`gpu`: mac2 and studio, which are wasm hosts too); the daemon runs at
@@ -824,6 +826,9 @@ def cmd_submit(a):
     np = netplay_ship(a)
     if np:
         ov["wbrun/netplay.json"] = np
+    cr = credits_ship(a)
+    if cr:
+        ov["wbrun/credits.json"] = cr
     a.exe = None
     limit = a.limit or (5400 if tgz is None else 3600) + (len(a.test or []) * (2 if a.control else 1) * a.test_timeout)
     return submit_job(a, spec, ov, a.slots, limit, "wasm %s build at %s: %d overlay files, %d deletions, inputs %s, "
@@ -850,6 +855,29 @@ def netplay_ship(a):
     with os.fdopen(fd, "w") as f:
         json.dump(keep, f)
     print("netplay: %s from %s compiled in" % (" and ".join(sorted(keep)) or "nothing", src), file=sys.stderr)
+    return tmp
+
+
+def credits_ship(a):
+    """(wcredit1) the remastered credit's name: --credits FILE (default the checkout's credits.local.json, when it
+    exists; `none`: nothing), as a private temporary copy holding only remastered_by, the job file wbrun/credits.json
+    (never committed). Only whether a name travels is printed, never the name."""
+    import wasm_app
+    src = a.credits or wasm_app.credits_config_path()
+    if a.credits == "none" or not os.path.exists(src):
+        if a.credits and a.credits != "none":
+            sys.exit("--credits %s: no such file" % a.credits)
+        print("credits: no remastered-by line compiled in", file=sys.stderr)
+        return None
+    try:
+        cfg = json.load(open(src, encoding="utf-8"))
+    except ValueError as e:
+        sys.exit("%s: not JSON (%s)" % (src, e))
+    keep = {k: cfg[k] for k in ("remastered_by",) if cfg.get(k)}
+    fd, tmp = tempfile.mkstemp(suffix=".json", prefix="credits-")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(keep, f)
+    print("credits: %s from %s compiled in" % ("a remastered-by name" if keep else "nothing", src), file=sys.stderr)
     return tmp
 
 
@@ -955,6 +983,8 @@ def main():
     p.add_argument("--keep-wasm", action="store_true", help="also return hulk.wasm")
     p.add_argument("--macos-min", default="11.0", help="MACOSX_DEPLOYMENT_TARGET of the executables")
     p.add_argument("--control", help="tests: also run this executable (path or wasm job id) and compare")
+    p.add_argument("--credits", help="the remastered credit's name to compile in: a credits.local.json (default the "
+                                     "checkout's, when it exists) or `none` (wcredit1)")
     p.add_argument("--netplay", help="the lobby's address and app key to compile in: a netplay.local.json (default the "
                                      "checkout's, when it exists) or `none` (wnet2)")
     p.add_argument("--rm-shaders", help="the runner's shaders: ship DIR/metal (tools/rm_shaders.py --out DIR) instead "

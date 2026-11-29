@@ -870,6 +870,10 @@ def build(spec, summ, inputs):
     np = os.path.join(RUN, "wbrun/netplay.json")
     env["HULK_NETPLAY_CONFIG"] = np if os.path.exists(np) else os.path.join(RUN, "wbrun/no-netplay.json")
     summ["netplay_baked"] = os.path.exists(np)
+    # (wcredit1) the remastered credit's name the submitter shipped (wbrun/credits.json), likewise
+    cr = os.path.join(RUN, "wbrun/credits.json")
+    env["HULK_CREDITS_CONFIG"] = cr if os.path.exists(cr) else os.path.join(RUN, "wbrun/no-credits.json")
+    summ["credits_baked"] = os.path.exists(cr)
     snap, bind = wasm_inputs(spec, summ, env)
     env["HULK_WASM_SNAP"], env["HULK_WASM_BINDINGS"] = snap, bind
     lock, lin = lock_lineage(spec["lineage"], summ)

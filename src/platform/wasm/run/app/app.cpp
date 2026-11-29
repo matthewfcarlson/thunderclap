@@ -886,6 +886,24 @@ u32 w2c_hulk_plat_kind(struct w2c_hulk*)
     return 1;
 #endif
 }
+// (wcredit1: gfx/credits.c) the remastered credit's name, from the untracked credits.local.json compiled into
+// app-gen/hulk_credits_config.h by tools/wasm_app.py (masked like the lobby's config); "" without one. Returns its length.
+#if __has_include("hulk_credits_config.h")
+#include "hulk_credits_config.h"
+#else
+static const unsigned char kCreditRemasteredBy[1] = {0x47};    // ("" masked)
+#endif
+u32 w2c_hulk_plat_credit(struct w2c_hulk*, u32 buf, u32 cap)
+{
+    if (!cap)
+        return 0;
+    char* out = (char*)M(buf);
+    u32 n = 0;
+    for (size_t i = 0; i + 1 < sizeof kCreditRemasteredBy && n + 1 < cap; i++)
+        out[n++] = (char)(kCreditRemasteredBy[i] ^ (uint8_t)(i * 131 + 71));
+    out[n] = 0;
+    return n;
+}
 u32 w2c_hulk_plat_is_fullscreen(struct w2c_hulk*) { return (u32)hulk_platform_is_fullscreen(); }
 u32 w2c_hulk_plat_toggle_fullscreen(struct w2c_hulk*) { return (u32)hulk_platform_toggle_fullscreen(); }
 u32 w2c_hulk_plat_resized(struct w2c_hulk*, u32 w, u32 h)
