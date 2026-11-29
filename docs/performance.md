@@ -574,6 +574,23 @@ differences are the wet ground's reflections of moving smoke, debris and a swayi
 `HULK_COOP_MISPREDICT=7` and the remastered defaults: 491 rollbacks on the host, no desync; the host reused 128 of 158
 in-between presents in a log window and drew the rest in full after restores (113071).
 
+#### On the Ally X (2026-11-29, build edeab93)
+
+ASUS ROG Xbox Ally X (Linux, Vulkan/RADV), headless gamescope at 1920x1200, `HULK_DISPLAY_FPS=60`, play3 frames
+15,000-17,400, `HULK_SETTINGS=remastered=1,quality_preset=N,aspect=43,density=0`, `HULK_INTERP_REUSE` 0 vs 1 in
+separate runs (records: only the known transients, first 5,880, in all four). Per in-between present (rmprof), and per update:
+
+| | Handheld Performance off | on | Desktop off | on |
+|---|---|---|---|---|
+| bgfx draws, in-between present | 1,066 | 704 | 1,321 | 757 |
+| renderer CPU, in-between | 1.74 ms | 1.30 ms | 2.66 ms | 2.08 ms |
+| bgfx frame, in-between | 2.12 ms | 1.66 ms | 3.17 ms | 2.60 ms |
+| hooks, in-between | 1.14 ms | 0.90 ms | 1.88 ms | 1.47 ms |
+| wall per update | 17.3 ms | 16.2 ms | 25.4 ms | 24.3 ms |
+
+The Ally gains more than the queue Macs (Performance in-between draws -34%, renderer CPU -25%), because it is CPU-bound
+there; Linux bgfx has no GPU timers, so GPU time is not measured.
+
 ## 12. The handhelds' battery pass (wbatt1)
 
 wbatt1, 2026-11-29. What each handheld preset costs at a 30 fps picture and at "30 fps game, 60 fps picture", and two
