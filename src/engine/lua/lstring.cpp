@@ -60,7 +60,7 @@ extern "C" void __cdecl FUN_002192e0(LuaVMState* L, int newsize) {
 
 
 // 0x00219390 FUN_00219390 (154 B): equivalent/0x00219390.cpp
-// sym: _FUN_00219390 @0de391b1cf61 @w195efe1a7086
+// sym: _FUN_00219390 @0de391b1cf61 @w195efe1a7086 @v0796961e8486
 // STATUS: equivalent (tools/equiv.py level 3: 134 inputs, branch coverage 4/4)
 // newlstr: a new string of l bytes with hash h, linked into the string table (which doubles when over full).
 // equiv-conv: FUN_00219390 stack stack stack eax

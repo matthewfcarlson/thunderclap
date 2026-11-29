@@ -1612,7 +1612,7 @@ bool PropIsMissileCondition::vfunc_6(void*, Actor_194ac0* actor, void*) {
 
 
 // 0x00194ba0 hulkfight::motion::ProjectileMissile::vfunc_5 (21 B): equivalent/0x00194ba0.cpp [wrapped: conflict: World; hulkfight::motion::ProjectileMissile]
-// sym: ?vfunc_5@ProjectileMissile@motion@hulkfight@fn_00194ba0@@QAEXXZ @b1b849f3e649 @w9272e9b79d5d @v80b281305ea3
+// sym: ?vfunc_5@ProjectileMissile@motion@hulkfight@fn_00194ba0@@QAEXXZ @b1b849f3e649 @w9272e9b79d5d @v279296d9943d
 namespace fn_00194ba0 {
 // STATUS: equivalent (tools/equiv.py level 3: 3000 inputs, branch coverage 0/0)
 // hulkfight::motion::ProjectileMissile::vfunc_5 @ 0x00194ba0

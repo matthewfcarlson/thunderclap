@@ -972,7 +972,7 @@ void District_207080::FUN_00207080(int id)
 
 
 // 0x00207580 FUN_00207580 (706 B): equivalent/0x00207580.cpp [wrapped: conflict: FUN_000964a0; FUN_001c3d90]
-// sym: ?FUN_00207580@MapLoader@fn_00207580@@QAE_NH_N@Z @f32ac21f077b @w2c4989b03fb8
+// sym: ?FUN_00207580@MapLoader@fn_00207580@@QAE_NH_N@Z @f32ac21f077b @w2c4989b03fb8 @v2a87ac7946ee
 namespace fn_00207580 {
 // STATUS: equivalent (tools/equiv.py level 3: 18876 inputs, branch coverage 45/46, incomplete)
 // FUN_00207580 @ 0x00207580

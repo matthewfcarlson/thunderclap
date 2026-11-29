@@ -782,7 +782,7 @@ extern "C" unsigned int __cdecl FUN_001ae3f0(Query* query, Range* range)
 
 
 // 0x001ae450 FUN_001ae450 (1383 B): equivalent/0x001ae450.cpp
-// sym: ?FUN_001ae450@fn_f54565b1@@YGHTArg1@1@PAUVec3_1ae450@1@TArg3@1@H@Z @3ae6d93788fa @we0743dfe1f0d
+// sym: ?FUN_001ae450@fn_f54565b1@@YGHTArg1@1@PAUVec3_1ae450@1@TArg3@1@H@Z @3ae6d93788fa @we0743dfe1f0d @v070347c4ffb6
 // STATUS: equivalent (tools/equiv.py level 3: 20039 inputs, branch coverage 63/80, incomplete)
 // FUN_001ae450 @ 0x001ae450
 int __stdcall FUN_001ae450(Arg1 a1, Vec3_1ae450 *out, Arg3 a3, int a4)

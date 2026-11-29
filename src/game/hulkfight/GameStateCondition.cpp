@@ -2993,7 +2993,7 @@ bool LocationCondition::vfunc_6(int,int,int) {
 
 
 // 0x0012f670 hulkfight::MissionProgressCondition::vfunc_6 (221 B): equivalent/0x0012f670.cpp [wrapped: helper definitions (2 out-of-line function bodies)]
-// sym: ?vfunc_6@MissionProgressCondition@hulkfight@fn_0012f670@@UAE_NHHH@Z @560a614dce6b @w4f8d8cad3b58
+// sym: ?vfunc_6@MissionProgressCondition@hulkfight@fn_0012f670@@UAE_NHHH@Z @560a614dce6b @w4f8d8cad3b58 @vffe5b6092ff0
 namespace fn_0012f670 {
 // STATUS: equivalent (tools/equiv.py level 3: 20043 inputs, branch coverage 28/32, incomplete)
 // hulkfight::MissionProgressCondition::vfunc_6 @ 0x0012f670

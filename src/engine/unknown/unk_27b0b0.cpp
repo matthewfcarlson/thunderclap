@@ -104,7 +104,7 @@ int __fastcall target(pure3d::Pose* self, void*) {
 
 
 // 0x0027b270 FUN_0027b270 (204 B): equivalent/0x0027b270.cpp
-// sym: ?update@Object@fn_fdc3a51a@@QAEXXZ @0c5580b54f51 @wcb6611f5df4a
+// sym: ?update@Object@fn_fdc3a51a@@QAEXXZ @0c5580b54f51 @wcb6611f5df4a @va966315b8640
 // STATUS: equivalent (tools/equiv.py level 3: 147 inputs, branch coverage 4/4)
 // FUN_0027b270 @ 0x0027b270
 void Object::update() {

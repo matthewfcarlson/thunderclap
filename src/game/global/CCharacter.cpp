@@ -6444,7 +6444,7 @@ void CCharacter_40dc0::FUN_00040dc0(Args_40dc0 *a1, float a2)
 } // namespace fn_f35f7bdf
 
 // 0x000418f0 FUN_000418f0 (3459 B): equivalent/0x000418f0.cpp [wrapped: helper definitions (3 out-of-line function bodies)]
-// sym: ?FUN_000418f0@Chara_418f0@fn_000418f0@@QAEXPAUCtx_418f0@2@M@Z @549849162889 @w792cf92f3a94
+// sym: ?FUN_000418f0@Chara_418f0@fn_000418f0@@QAEXPAUCtx_418f0@2@M@Z @549849162889 @w792cf92f3a94 @v708b2caa9375
 namespace fn_000418f0 {
 // STATUS: equivalent (tools/equiv.py level 3: 20118 inputs, branch coverage 132/132)
 // FUN_000418f0 @ 0x000418f0

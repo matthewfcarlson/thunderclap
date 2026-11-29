@@ -92,7 +92,7 @@ extern "C" void FUN_00044c60(int index, int a, int b, int c, int d, int e, int f
 } // namespace fn_fd48bef5
 
 // 0x00044cb0 FUN_00044cb0 (1581 B): equivalent/0x00044cb0.cpp [wrapped: conflict: DAT_004dd700]
-// sym: ?FUN_00044cb0@fn_00044cb0@@YAXPBD0M@Z @784e101a4592 @wa79313162ef8
+// sym: ?FUN_00044cb0@fn_00044cb0@@YAXPBD0M@Z @784e101a4592 @wa79313162ef8 @va46bd0509265
 namespace fn_00044cb0 {
 // STATUS: equivalent (tools/equiv.py level 3: 12141 inputs, branch coverage 120/120)
 // FUN_00044cb0 @ 0x00044cb0

@@ -600,7 +600,7 @@ void owners::C_10b580::FUN_0010b580(const unsigned int* p) {
 namespace fn_f8ed28bc {
 
 // 0x0010b5b0 hulkfight::ai::FaceTargetAction::vfunc_5 (730 B): equivalent/0x0010b5b0.cpp
-// sym: ?vfunc_5@FaceTargetAction@fn_f8ed28bc@@UAE_NHH@Z @569bc49978a2 @waff01695bf42
+// sym: ?vfunc_5@FaceTargetAction@fn_f8ed28bc@@UAE_NHH@Z @569bc49978a2 @waff01695bf42 @ve891d564ec6c
 // STATUS: equivalent (tools/equiv.py level 3: 20013 inputs, branch coverage 39/43, incomplete)
 // hulkfight::ai::FaceTargetAction::vfunc_5 @ 0x0010b5b0
 bool FaceTargetAction::vfunc_5(int a, int b)

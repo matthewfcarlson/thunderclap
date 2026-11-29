@@ -623,7 +623,7 @@ void pure3d::Image32::vfunc_11(unsigned int value) {
 namespace fn_fbf8e46b {
 
 // 0x002c0200 FUN_002c0200 (58 B): equivalent/0x002c0200.cpp
-// sym: _FUN_002c0200 @113c74d4d76f @weef6c8c7a63a
+// sym: _FUN_002c0200 @113c74d4d76f @weef6c8c7a63a @v2fbe68fe19ba
 // STATUS: equivalent (tools/equiv.py level 3: 159 inputs, branch coverage 4/4)
 // FUN_002c0200 @ 0x002c0200
 // equiv-conv: FUN_002c0200 eax edx ecx stack stack stack
