@@ -18,3 +18,34 @@ hulk-startup-trace.txt
 # Online co-op: the Worker address, app key and disc-check table for this machine's builds (personal / secret;
 # tools/wasm_app.py, wasm_android.py and wasm_linux.py read it at build time). Never commit.
 /netplay.local.json
+
+# The co-op Worker's local state (wrangler dev cache, npm installs, local secrets): never commit
+/net/worker/.wrangler/
+/net/worker/node_modules/
+/net/worker/.dev.vars*
+node_modules/
+
+# Built artifacts and game-derived content belong under build/ and isos/ only (CLAUDE.md "Hard rules"); these catch
+# stray copies elsewhere in the checkout. Tracked test fixtures are unaffected (tests/native_input/synth_replay.hrp).
+*.xbe
+*.iso
+*.rcf
+*.p3d
+*.rmv
+*.bik
+*.ckref
+*.hulkdisc
+*.hulkpack
+*.wasm
+*.apk
+*.aab
+*.app/
+*.dmg
+*.sqlite
+*.o
+*.obj
+*.lib
+*.exe
+*.dll
+*.dylib
+*.so
