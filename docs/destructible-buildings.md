@@ -585,7 +585,7 @@ since (c00m01's progress turns "complete" one update after its start, so the pro
 | natural play (the row on, `HULK_BREAK_FROM` at each mission's start: play3 0, 13,300, 26,600, 36,000; play4 Metal from 57,000) | the recording's inputs leave its path within a few hundred updates of the first damage near the Hulk (a broken wall he would have hit, a building he would have climbed) and the recorded missions are not completed by those inputs; the game kept updating (missions failed and retried: state 1 / 2 and a data reload) except the 36,000 run (below); protected buildings refused 25-40 hits a run and took none (c01m02's HQ neighbours b45 / b69, c01m03's heli roof b601 and bio building b661, c01m04's soldier roofs b1133 / b1159) | 113337-113340, 113360 |
 | pre-damaged world, the next mission played without damage: 30 buildings collapsed 700-1,500 units away (35,000), or 30 holes 0-300 units round the Hulk | the recording keeps its path (only the reference's transients) to 52,000: c01m03 is played and completed as recorded | 113368, 113370 |
 | ... one building collapsed beside the Hulk at 35,000 (or 30 round him, 24,800 / 35,000) | his walk to the next marker leaves the recording's path | 113369, 113345, 113344 |
-| (found, open) two runs on such a path crash later: "arena free of 0x028e5830, not an allocation" at present 50,310 (one or 30 collapses at 35,000, the world handed over at state 5, 47,721) and "game arena corrupt ... size 0x3e99999a" (a float 0.3 over a block header) at 51,660 (natural from 36,000, handed over at 44,467) | **HEAD's build crashes identically** (113364): a stage 2 bug (or a port bug on a path no recording takes), not 3a's; props off changes nothing (113365, 113366); far collapses and holes don't crash | 113345, 113340, 113364-113369 |
+| (found, fixed by wcrash1) two runs on such a path crash later: "arena free of 0x028e5830, not an allocation" at present 50,310 (one or 30 collapses at 35,000, the world handed over at state 5, 47,721) and "game arena corrupt ... size 0x3e99999a" at 51,660 (natural from 36,000, handed over at 44,467) | not breakable's: the inputs took the game to the front end's Movie Gallery, where a replay's no-fmv lets movies' rumble events pile up past CFMVManager's 80-event buffer (0x001b7290; docs/journal.md wcrash1); the port builds now grow it, and the runs complete | 113345, 113340, 113364-113369; fixed 113401-113403 |
 
 A replay cannot judge "finishable" once anything near the Hulk is damaged: its inputs are the original world's. What the
 checks show is that nothing a mission's data places can be damaged while it runs, that damage from before is undone
@@ -595,11 +595,7 @@ row on are the remaining check (a player).
 
 ### 11.5 The player row: not yet
 
-The protection is in, but the row stays developer-only: two diverged natural runs corrupt the game arena about 3,000
-presents after the world is handed over (11.4), and HEAD's build does the same, so a stage 2 bug sits under it (the
-room slots' pointer swap and its put-back before SharedData's destructor are the first suspects: a destructor path
-the entry hook on 0x002f3be0 misses, or a SharedData address reused after a heap reset, would hand the game a stale
-array to free). Once that is found: Gameplay Options > Breakable Buildings (Experimental) (`breakable`, Off / On with
+The protection is in. The arena corruption two diverged natural runs hit (11.4) was not a stage 2 bug: it was the Movie Gallery under a replay's no-fmv overflowing the FMV manager's rumble buffer (docs/journal.md wcrash1, fixed in the port builds), so nothing found blocks the player row. For the player row: Gameplay Options > Breakable Buildings (Experimental) (`breakable`, Off / On with
 the game's own strings, remastered default Off, remastered-only, per session: port_settings.c changes_game and
 playthrough.py SIM_KEYS; one new string, the label), `dev_break` kept as its developer twin with Missions Too. Caveats a
 player would meet: damage lasts the session only (2e), holes are boxes (3b), props break but don't tumble (3c).

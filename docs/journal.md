@@ -4580,3 +4580,23 @@ queue shots, the player's settings, TAA, 1280x960):
   identical to a HEAD control (113391, control 113375). wasm_build_run.py's co-op tests now join at 1,800 on every host.
 - The wbreak4 line "a call gated by a host static desynced co-op peers" may have been this bug (its desyncs were mac2's
   1,680 / 1,860): the dead-stack rule stands on its own, but that desync is not evidence for it.
+
+## 2026-11-29 wcrash1: the "arena corrupt" crash after breakable-building runs left play3's path
+
+- Not a breakable-buildings bug, and not reachable in a player's game. The two crashing runs (113364..113366, HEAD's build
+  too) left play3's path after damage near the Hulk; the recording's inputs then took the game to the front end and
+  the Movie Gallery (Extras > Movie Gallery > In-Game Movies), which played 1A_anim twice.
+- Each movie's timings script (frontend/lang/subtitles/timings/<movie>.lua, run by the gallery 0x000c2990 or a mission
+  scenario before Wait_PlayMovie) calls fmvm_SetRumbleEvent, which appends to CFMVManager +0x124: a 0x504-byte buffer
+  (count, then 80 events of 16 bytes) that 0x001b7290 never bounds. It is freed by the movie's stop 0x001b7970 and by
+  game transitions (0x00086630, 0x000872a0). A replay's no-fmv makes QueueMovie 0x001b7310 queue nothing, so a movie
+  started from the gallery never stops and the events pile up: 1A_anim's 43 twice is 86, and events 81..86 overwrote
+  the next arena block's header (an lldb watchpoint at `hulk_run_memory()` + 0x028e5820 caught 0x001b7290 writing
+  0.15f there). The block was the string table's; its free at the next gallery selection is "arena free of 0x028e5830,
+  not an allocation" (n36np's variant: the arena walk reads "size 0x3e99999a", 0.3f of the same events).
+- In free play (no replay, HULK_INPUT run) the movie plays and 0x001b7970 frees the 43 events right after it, so the
+  buffer never holds more than one movie's events (1A_anim's 43 are the most): the app, the APK and the Linux build were
+  not affected. The Xbox code has the same unbounded write; only replays (no-fmv) and the hybrid recording build reach it.
+- Fix (port builds only, HULK_PORT_ABI; 0x001b7290 still MATCHes): the buffer doubles when full (80, 160, 320 events),
+  copied through the game's own allocator and free. Below 80 events nothing changes: play3's null records identical to
+  HEAD's (113395 vs 113379). tests/wasm/fmv_rumble_replay.sh is the regression run.

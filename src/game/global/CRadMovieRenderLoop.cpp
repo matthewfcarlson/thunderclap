@@ -554,6 +554,30 @@ void Obj_1b7290::Add(float a, float b, float c, float d) {
     }
     Buf_1b7290* p = buf;
     int* cnt = (int*)p;
+#if defined(HULK_PORT_ABI)
+    // (wcrash1) fmvm_SetRumbleEvent's buffer holds 80 events (0x504 bytes: the count, then 16 a event) and nothing
+    // checks it. Each movie's timings script (frontend/lang/subtitles/timings/<movie>.lua) adds its events before the
+    // movie is queued, and only the movie's stop 0x001b7970 or a game transition (0x00086630, 0x000872a0) frees them.
+    // Under a replay's no-fmv (QueueMovie queues nothing) the gallery's movies never stop, so their events pile up:
+    // the Movie Gallery's 1A_anim twice is 86 events, written over the next arena block's header (the arena's
+    // "free of 0x028e5830, not an allocation" / "size 0x3e99999a"). The port builds double the buffer when it is full
+    // (80, 160, 320 ... events): the game reads every event as before and nothing past the block is written.
+    {
+        int n = *cnt;
+        int k = n / 80;
+        if (n >= 80 && n % 80 == 0 && (k & (k - 1)) == 0) {
+            unsigned int have = 4 + 16 * (unsigned int)n;
+            char* m = (char*)FUN_0008d690(4 + 32 * (unsigned int)n);
+            if (!m)
+                return;
+            for (unsigned int i = 0; i < have; i++)
+                m[i] = ((char*)p)[i];
+            ::operator delete(p);
+            buf = p = (Buf_1b7290*)m;
+            cnt = (int*)p;
+        }
+    }
+#endif
     p->e[*cnt].x = a;
     p->e[*cnt].y = b;
     p->e[*cnt].z = c;
