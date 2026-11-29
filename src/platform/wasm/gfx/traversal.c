@@ -897,13 +897,18 @@ static void update_moves(int kind, float dt) {
  * the update, with a traversal move under way, it is pulled back along the view, lifted and widened by an eased amount
  * that follows the Hulk's speed; before the next update (hulk_wasm_traversal_pre_update) the original values are put
  * back, so the simulation (the audio listener the update fed, ambient despawn, object streaming, the scripts) sees the
- * game's camera and only the picture moves. */
+ * game's camera and only the picture moves.
+ * (wdesync2) The pull-back's amount follows the update (game state), but the view holds it only from the render
+ * function 0x001c3e10's entry (camera.c's hook: hulk_wasm_traversal_render_begin) to World::Render's end (_end,
+ * draw_distance.c's hook): CGame's tick (0x00087630) runs
+ * the sound and effects managers' update (0x001eb2a0) after UpdateSimulation, and it reads the logic view and draws
+ * from the gameplay RNG and the particle generators by it; GameClock::Update's checkpoint reads the view too. */
 #define VIEW_PTR 0x004e231cu
 #define LV_MATRIX 0x1c
 #define LV_FOV 0x5c
 #define LV_STALE 0x6c
 
-void hulk_wasm_traversal_pre_update(void) {
+void hulk_wasm_traversal_render_end(void) {
     if (!g_tv.cam_on) return;
     g_tv.cam_on = 0;
     uint32_t v = rd(VIEW_PTR);
@@ -913,6 +918,7 @@ void hulk_wasm_traversal_pre_update(void) {
     wf(v + LV_FOV, g_tv.cam_base_fov);
     *(uint8_t*)PTR(v + LV_STALE) = 0;
 }
+void hulk_wasm_traversal_pre_update(void) { hulk_wasm_traversal_render_end(); }   /* (in case no frame was drawn) */
 
 /* in play: the game camera (the camera manager's flags, none of 0x5e) and no letterbox (tutorial_skip.c's test) */
 static int game_camera(uint32_t view) {
@@ -941,9 +947,15 @@ static void camera_update(int advance, float dt, uint32_t ch) {
             if (g_tv.cam_amt < target) g_tv.cam_amt = target;
         }
     }
+    if (log_level() >= 3 && advance && g_tv.cam_amt > 1e-4f)
+        fprintf(stderr, "hulk: traversal: frame %u: camera pull-back %.2f\n", SIM->frame, (double)g_tv.cam_amt);
+}
+/* the render function's entry (camera.c): the pull-back into the logic view for the picture */
+void hulk_wasm_traversal_render_begin(void) {
+    uint32_t view = rd(VIEW_PTR);
     static int knob = -1;                       /* HULK_TRAV_CAM=0 (tests): no pull-back, to compare pictures */
     if (knob < 0) knob = !getenv("HULK_TRAV_CAM") || atoi(getenv("HULK_TRAV_CAM")) != 0;
-    if (!g_on || !knob || !(g_tv.cam_amt > 1e-4f) || !view || !game_camera(view)) return;
+    if (g_tv.cam_on || !g_on || !knob || !(g_tv.cam_amt > 1e-4f) || !view || !game_camera(view)) return;
     float a = g_tv.cam_amt, e = a * a * (3 - 2 * a);       /* (smoothstep) */
     memcpy(g_tv.cam_base, PTR(view + LV_MATRIX), 64);
     g_tv.cam_base_fov = rf(view + LV_FOV);
@@ -959,9 +971,6 @@ static void camera_update(int advance, float dt, uint32_t ch) {
     g_tv.cam_mod_fov = rf(view + LV_FOV);
     g_tv.cam_view = view;
     g_tv.cam_on = 1;
-    if (log_level() >= 3 && advance)
-        fprintf(stderr, "hulk: traversal: frame %u: camera pull-back %.2f (fov %.3f -> %.3f)\n", SIM->frame, (double)a,
-                (double)g_tv.cam_base_fov, (double)g_tv.cam_mod_fov);
 }
 
 /* ---------------------------------------------------------------------------------------------- the charge glow */

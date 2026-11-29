@@ -42,13 +42,15 @@
  * instead of the main actor (see ffh_hulk_app_coop_acquire). The rest of the AI's single-player notions (attack tokens,
  * scripts' known-player positions) still mean the main actor.
  *
- * The local view (picture only): after UpdateSimulation, with the local view on player k > 0, the logic view's matrix
- * becomes player k's camera (the game camera's framing of the main actor, turned to k's yaw and moved to k); the
- * view's 0x7c bytes are put back exactly as the update left them when World::Render returns (draw_distance.c's hook;
- * before the next GameClock::Update and its checkpoint), at the frame's end and before the next update, so the
+ * The local view (picture only): from the render function 0x001c3e10's entry (camera.c's hook) to World::Render's end
+ * (draw_distance.c's), with the local view on player k > 0, the logic view's matrix is player k's camera (the game
+ * camera's framing of the main actor, turned to k's yaw and moved to k); the view's 0x7c bytes are put back exactly as
+ * the update left them then (before the next GameClock::Update and its checkpoint), and again at the frame's end and
+ * before the next update, so the
  * simulation, the checkpoint records and the snapshots see the game camera only. With co-op on the save and restore
  * happen whatever the local view. Checked: two runs with local views 0 and 1 give byte-identical checkpoint records
- * (6,000 frames, the second Hulk running); the game hash differs (render bookkeeping, as for Draw Distance).
+ * (6,000 frames, the second Hulk running); the game hash differs (render bookkeeping, as for Draw Distance). (wdesync2:
+ * that check had the Hulks near each other; see hulk_wasm_coop_render_begin for what a far one showed.)
  *
  * Game state (players, cameras, timers, our controller objects) lives in hulk_game_state; everything is computed from
  * game state and the update's dt, so the same pads give the same game on every instance and HULK_ROLLTEST holds.
@@ -633,6 +635,37 @@ int hulk_wasm_coop_listen_xform(float game[16], float local[16]) {
     return player_camera(k, local, 1);
 }
 
+/* The render function's entry (camera.c's hook on 0x001c3e10) to World::Render's end (draw_distance.c's): the local
+ * view is in the logic view only while the world is drawn (wdesync2); the rest of the render function advances the
+ * particle generators by the view. It used to go in at the update's end, but CGame's tick (0x00087630) runs the sound and effects
+ * managers' update (0x001eb2a0 -> 0x001f22f0) after UpdateSimulation, which reads the logic view and draws from the
+ * gameplay RNG (0x4e5ad0) and pure3d's particle generators (0x554be4) by what it sees: with each peer's picture on its
+ * own Hulk, a host sprinting off parted the peers' particle generators (coop:9000:2, "desync" at 4440) and then their
+ * gameplay RNG (3 peers, ~4,500-7,000). Still open: with the window from the render function's entry (its context
+ * camera, 0x001c1f30) far-apart peers still part, later (particles, once the actors), and only views kept to
+ * World::Render agree; docs/multiplayer.md "Local view". HULK_COOP_RNG_LOG=1 logs a frame whose drawing moved the gameplay RNG while
+ * a local view was in (=2: the particle generators too, which the world's drawing moves by itself). */
+static uint8_t g_rng_seen[8 + 40];
+static int rng_log(void) {
+    static int l = -1;
+    if (l < 0) l = getenv("HULK_COOP_RNG_LOG") ? atoi(getenv("HULK_COOP_RNG_LOG")) : 0;
+    return l;
+}
+void hulk_wasm_coop_render_begin(void) {
+    if (coop_n() < 2) return;
+    view_apply();
+    if (rng_log()) memcpy(g_rng_seen, PTR(0x004e5ad0u), 8), memcpy(g_rng_seen + 8, PTR(0x00554be4u), 40);
+}
+void hulk_wasm_coop_render_end(void) {
+    int l = g_co.view_on ? rng_log() : 0;
+    if (l && memcmp(g_rng_seen, PTR(0x004e5ad0u), 8))
+        fprintf(stderr, "hulk: coop-view: frame %u: the world's drawing moved the gameplay RNG (local view %d)\n",
+                SIM->frame, g_view);
+    else if (l >= 2 && memcmp(g_rng_seen + 8, PTR(0x00554be4u), 40))
+        fprintf(stderr, "hulk: coop-view: frame %u: the world's drawing moved the particle generators (local view %d)\n",
+                SIM->frame, g_view);
+    hulk_wasm_coop_view_restore();
+}
 void hulk_wasm_coop_pre_update(void) { hulk_wasm_coop_view_restore(); }
 void hulk_wasm_coop_update(int kind, float dt) {
     if (coop_n() < 2) {                                         /* (the last guest left: his Hulk goes too) */
@@ -643,5 +676,4 @@ void hulk_wasm_coop_update(int kind, float dt) {
     int advance = kind != 6 && kind != 7;
     if (advance && dt > 0 && dt < 1) g_co.clock += dt;
     if (advance) players_update(dt > 0 && dt < 1 ? dt : 0);
-    view_apply();
 }

@@ -330,8 +330,14 @@ static int gameplay(void) {
     uint32_t game = *(uint32_t*)PTR(0x004dd6ecu), st = game ? *(uint32_t*)PTR(game + 4) : 0;
     return st && *(uint32_t*)PTR(st) == 4;
 }
+/* (wdesync2) HULK_COOP_TAGS=1: with each settled digest its probe tags (replay.cpp; ckpt_probe.h's order: legacy,
+ * flow, clock, rng, hulk, camera, actors, mission, sound, particle; ffffffff not taken), so two peers' logs show which
+ * part of the simulation parted first. Host state. */
+void ff_probe_digest_tags(unsigned* out);       /* replay.cpp */
+static unsigned g_tags[128][10];
 static void digest_note(uint32_t f) {
     if (!G.active) return;
+    ff_probe_digest_tags(g_tags[f % 128]);
     uint64_t d = G.digest ^ G.digest_frame;
     if (whole_state()) d = g_every && f % g_every == 0 ? coop_hash() : 0;
     g_dig[f % 128].f = f, g_dig[f % 128].d = d;
@@ -341,7 +347,15 @@ static void digest_note(uint32_t f) {
 static void settled_to(uint32_t s, uint32_t f) {
     if (s > f) s = f;
     for (uint32_t x = g_hash_last + 1; x <= s && g_hash_last; x++)
-        if (g_every && x % g_every == 0 && g_dig[x % 128].f == x) gi_net_hash(x, g_dig[x % 128].d);
+        if (g_every && x % g_every == 0 && g_dig[x % 128].f == x) {
+            gi_net_hash(x, g_dig[x % 128].d);
+            if (getenv("HULK_COOP_TAGS")) {
+                unsigned* t = g_tags[x % 128];
+                fprintf(stderr, "hulk: co-op: frame %u tags", x);
+                for (int k = 0; k < 10; k++) fprintf(stderr, " %08x", t[k]);
+                fprintf(stderr, "\n");
+            }
+        }
     if (s > g_hash_last) g_hash_last = s;
     if (g_lines_on && s) lines_flush(s - 1);       /* (a line made after frame x's end used frame x+1's set) */
 }

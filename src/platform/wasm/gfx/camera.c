@@ -423,7 +423,33 @@ static int g_fx_ok;
 #define FN_SET_BLUR 0x001c16e0u         /* the renderer's (this +0 of the render function) motion blur (x, y) */
 
 void ffgo_001c3e10(uint32_t, uint32_t, void*, void*);   /* the render function (the hook's original) */
+static void render_frame(uint32_t ecx, uint32_t edx, void* st, void* rb);
+/* (wdesync2) The picture-only cameras of traversal.c (the pull-back at speed) and coop.c (this instance's local view)
+ * are in the logic view only from the render function's entry (its projection, 0x001c1f30, is built from the view
+ * there) to World::Render's end (draw_distance.c; here again as a backstop): never across the rest of the render
+ * function, which advances pure3d's particle generators by what the view sees, nor CGame's tick, whose sound and
+ * effects update after UpdateSimulation (0x001eb2a0) reads the view and draws from the gameplay RNG and the particle
+ * generators by it (co-op peers whose pictures follow far-apart Hulks parted), nor GameClock::Update's checkpoint.
+ * (Still open: what the render function builds from its context camera up to World::Render's end also parts far-apart
+ * peers, later: docs/multiplayer.md "Local view".) The pull-back first, the local view taken from it, then this file's own (photo mode, field of view,
+ * shake), which coop.c's put-back undoes with its own when a local view was in. */
+void hulk_wasm_traversal_render_begin(void);
+void hulk_wasm_traversal_render_end(void);
+void hulk_wasm_coop_render_begin(void);
+void hulk_wasm_coop_render_end(void);
 void ffh_hulk_app_render_frame(uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    static int depth;
+    if (depth++ == 0) {
+        hulk_wasm_traversal_render_begin();
+        hulk_wasm_coop_render_begin();
+    }
+    render_frame(ecx, edx, st, rb);
+    if (--depth == 0) {
+        hulk_wasm_coop_render_end();
+        hulk_wasm_traversal_render_end();
+    }
+}
+static void render_frame(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     int outer = !R.saved, hidden = ff_ring_resim();
     uint32_t v = rd(VIEW_PTR);
     if (outer) hulk_gfx_photo_drop = 0;

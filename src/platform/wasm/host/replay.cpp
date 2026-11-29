@@ -411,6 +411,10 @@ static void ckref_frame(u32 fno, const HulkCkptState* st, const unsigned char* p
 // the semantic probe's every tag as one 64-bit digest (wnet1: co-op peers compare it, gfx/netplay.c): what the replay
 // records hold (the flow, clock, RNG, the main actor, the logic view, every actor, the mission), not render
 // bookkeeping, which differs between co-op peers whose pictures follow other Hulks. At GameClock::Update's entry.
+// (wdesync2) The particle generators stay in: they are drawn by what the game's camera sees (CGame's sound and
+// effects update reads the logic view), so they part first when a picture-only camera leaks out of World::Render.
+static unsigned g_dig_tags[HULK_PT_COUNT];      // (HULK_COOP_TAGS=1, netplay.c) the newest digest's tags
+extern "C" void ff_probe_digest_tags(unsigned* out) { memcpy(out, g_dig_tags, sizeof g_dig_tags); }
 extern "C" uint64_t ff_probe_digest(u32 clock) {
     HulkProbeInputs in;
     memset(&in, 0, sizeof(in));
@@ -429,6 +433,8 @@ extern "C" uint64_t ff_probe_digest(u32 clock) {
     in.position_of = probe_position_of;
     HulkProbeRecord rec;
     hulk_probe_frame(g_frame_no, &in, HULK_PROBE_CHEAP_MASK | HULK_PROBE_FULL_MASK, &rec, 0, 0);
+    for (int t = 0; t < HULK_PT_COUNT; t++)
+        g_dig_tags[t] = (rec.mask >> t & 1) && !(rec.unavailable >> t & 1) ? rec.exact[t] : 0xffffffffu;
     u64 h = 0xcbf29ce484222325ull;
     for (int t = 0; t < HULK_PT_COUNT; t++)
         if ((rec.mask >> t & 1) && !(rec.unavailable >> t & 1))

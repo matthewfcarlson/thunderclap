@@ -730,10 +730,20 @@ the host's story with no saves of their own. wcoop1 builds the game side in one 
   extra player has a simulated camera (a yaw in game state: the right stick turns it at 2.6 rad/s, and it eases behind
   him while he runs); while his controller agent runs, the logic view's matrix is that camera's (the game camera's
   orientation turned about the vertical), and put back right after.
-- **Local view (picture only).** `hulk_wasm_coop_set_local_view(k)` / `HULK_COOP_VIEW=k`: after UpdateSimulation the
-  logic view becomes player k's camera (the game camera's framing of the main actor, turned to k's yaw and moved to k);
-  its 0x7c bytes are put back exactly when World::Render returns (before GameClock::Update's checkpoint), at the frame's
-  end and before the next update. **Two runs with local views 0 and 1 gave byte-identical checkpoint records** (6,000
+- **Local view (picture only).** `hulk_wasm_coop_set_local_view(k)` / `HULK_COOP_VIEW=k`: from the render function
+  0x001c3e10's entry (camera.c's hook; since wdesync2) to World::Render's end the logic view is player k's camera (the
+  game camera's framing of the main actor, turned to k's yaw and moved to k); its 0x7c bytes are put back exactly then
+  (before GameClock::Update's checkpoint), at the frame's end and before the next update. Until wdesync2 it went in at
+  UpdateSimulation's end, and CGame's tick (0x00087630) then runs the sound and effects update 0x001eb2a0 -> 0x001f22f0,
+  which reads the logic view and draws from the gameplay RNG and pure3d's particle generators by what it sees: with a
+  host sprinting away from his guests (`--test coop-sprint:9000:2`) the peers' particle generators parted at 4,440
+  (DESYNC, the guest kicked) and, with three peers, their gameplay RNG at ~4,500-7,000 (`HULK_COOP_TAGS=1` prints each
+  settled digest's probe tags; `HULK_COOP_RNG_LOG=1` logs a drawn frame that moved the gameplay RNG). **Still open
+  (wdesync2):** far-apart peers still part later (coop:12000:3 with the host sprinting, MISPREDICT=5: 5 of 6 runs,
+  particles first, once RNG and actors at 3,120; jobs 114258, 114260): what the render function builds from its
+  context camera (0x001c1f30, at its entry) feeds the simulation. With the guests' pictures on the host's Hulk
+  (`HULK_COOP_TEST_VIEW=0`) 6 of 6 pass, and with the local view only inside World::Render (the context still the
+  game camera's, so not a usable picture) 5 of 5. **Two runs with local views 0 and 1 gave byte-identical checkpoint records** (6,000
   frames, 9,712 checkpoints, the second Hulk running and leashed back three times); the game hash differs from the
   first frame of view 1 on (render bookkeeping, as with Draw Distance). A first version put the view back only before
   the next update: the records' camera tag then differed (GameClock::Update runs between the render and the update).

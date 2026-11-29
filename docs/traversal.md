@@ -538,10 +538,13 @@ view, 0.4 up and the field of view 10% wider.
 
 It is render-side without touching the backend: the logic view 0x4e231c (the camera-to-world matrix at +0x1c, the field
 of view at +0x5c, a stale flag at +0x6c) is what World::Render draws and culls with, and CCameraManager 0x9bb50 writes
-it from the game camera near the end of every UpdateSimulation. traversal.c changes it after the update (so culling
-matches the picture) and puts the original back before the next update (tutorial_skip.c's hook calls
-`hulk_wasm_traversal_pre_update`), so the audio listener (fed inside the update), ambient despawn, object streaming,
-the scripts and the chase camera itself only ever see the game's camera. Checked: the same scripted run with the
+it from the game camera near the end of every UpdateSimulation. traversal.c works out the amount after the update
+(game state) and puts the pulled-back camera in only from the render function 0x001c3e10's entry (camera.c's hook,
+`hulk_wasm_traversal_render_begin`) to World::Render's end (`_end`; so culling matches the picture), so the audio listener (fed inside the
+update), ambient despawn, object streaming, the scripts and the chase camera itself only ever see the game's camera.
+(wdesync2: it used to stay in from the update's end to the next update, across CGame's sound and effects update
+0x001eb2a0, which reads the view and draws from the gameplay RNG and the particle generators by it, and across
+GameClock::Update's checkpoint.) Checked: the same scripted run with the
 pull-back on and off (`HULK_TRAV_CAM=0`) gives the same game (truck positions, Hulk's path) and a camera further back.
 
 ### 12.3 The charge-sprint glow
