@@ -849,6 +849,17 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   world-space buffers of many bushes (no foot): it only rustles. Blasts come from lens.cpp's heavy-shake level
   (`rm::lensImpact`) at the Hulk's skin draw. Knobs `HULK_WIND=bend,flutter,dirDeg,blast,leafSat`, `HULK_WIND_LOG=1..3`,
   `HULK_WIND_AB=N`. grass.cpp's pushers take vp6 origins (trees and fences, not characters).
+  Weather (wrain1, D255 item 8, `rm::kWeather` = 37, run/app/weather.cpp, docs/weather.md): picture-only rain, wetness and
+  puddles from a runner model on `interp_display_time()` (dt clamped: a restore passes no time), keyed to the location and a
+  host-local session seed (`HULK_WEATHER_SEED`). gfx/weather.c sends the location (CGame = World +0x54, its +0x28
+  CWorldStreamManager, char[32] name at +4; not the World's +0x28) as gfx_quality 0x10e: desert, proving ground and interiors
+  never rain. The reflections' G-buffer is built whenever weather shows (Reflections Off too) and marks room surfaces with
+  class + 4 (readers take the class mod 4); the sky is a G-buffer pixel with no opaque world draw or a far non-room one (a
+  depth > 600 test split outskirts_day's sky). Ground darkening runs at the world's first translucent draw, rain and the
+  overcast sky at the first effect; a pass adding over the scene skips letterbox rows by blitting scene columns (it cannot
+  read its own target). Puddles and ripples are keyed to world x/z (shaders/rm_weather.sh); `rm::weatherSun()` dims sun
+  shadows and light shafts. Test with `HULK_WEATHER=RAIN:WET[:PUDDLES]` (`1:1` soaked, `0:0.6` drying; `HULK_WEATHER_ANY=1`
+  anywhere), `HULK_WEATHER_LOG=1`, `HULK_WEATHER_AB=N`. gfx_quality words 0x100..0x10e are taken: check app.cpp's ranges.
   Grain without TAA (wlook3): under MSAA or no AA nothing resolves per-pixel noise, so a runner pass never relies on TAA
   to clean it (the reflections' blend gathers >= 1.25 trace texels on Low; AO's rotation is a 4x4 Bayer matrix its 4x4
   blur cancels). With AO on, grass blades draw after it (`rm::grassAfterAo`: an empty world-pass view after the apply);
