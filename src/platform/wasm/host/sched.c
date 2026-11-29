@@ -500,9 +500,11 @@ static void pt_frame_end(void* out) {
     if (ff_coop_frame_end && ff_coop_frame_end()) *(int*)out = 1;
 }
 void ff_coop_frame_label(void) __attribute__((weak));    /* gfx/netplay.c (the app): co-op's status row (wnet2) */
+void hulk_wasm_rumble_flush(void) __attribute__((weak)); /* gfx/rumble.c (the app): the frame's rumble (wrumble1) */
 void ff_frame_checkpoint(void) {
     int pt = 0;
     if (ff_coop_frame_label) ff_coop_frame_label();    /* (on the game's stack: it sets a menu label) */
+    if (hulk_wasm_rumble_flush) hulk_wasm_rumble_flush();   /* (not while resimulating: it checks) */
     ff_on_host_stack(pt_frame_end, &pt);    /* (host work: its bytes stay off the game's stacks) */
     int ring = ff_ring_frame_end();
     if (!rolltest_on() && !pt && !ring) return;

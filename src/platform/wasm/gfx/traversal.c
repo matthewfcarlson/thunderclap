@@ -393,8 +393,16 @@ void ffh_hulk_app_ctrl_agent(uint32_t ecx, uint32_t edx, void* st, void* rb) {
 /* the collision damage formula (this: a CCollisionAction, +0x1c its owner, +0x20 its track; (k, target, &damage,
  * &force)): Hulk's hits while charged */
 void ffgo_00013f20(uint32_t, uint32_t, void*, void*);
+void hulk_wasm_rumble_hit(uint32_t action, uint32_t target, uint32_t damage_p);     /* rumble.c (wrumble1) */
+static void hit_damage_charge(uint32_t ecx, void* st);
 void ffh_hulk_app_hit_damage(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     ffgo_00013f20(ecx, edx, st, rb);
+    hit_damage_charge(ecx, st);
+    hulk_wasm_rumble_hit(ecx, ARG(1), ARG(2));     /* (the damage as dealt: after the charge's scaling) */
+}
+/* the charging sprint's charge (0..1) when ch is the charging Hulk, else 0 (rumble.c) */
+float hulk_wasm_traversal_charge_of(uint32_t ch) { return ch && ch == g_tv.ch && g_tv.charge > 0 ? g_tv.charge : 0.0f; }
+static void hit_damage_charge(uint32_t ecx, void* st) {
     if (!g_on || !g_tv.ch || g_tv.charge <= 0) return;
     if (char_of_owner(rd(ecx + 0x1c)) != g_tv.ch) return;
     int lvl = charge_level();

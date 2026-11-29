@@ -37,6 +37,19 @@ FFG(003eb91f) {         /* XInputGetState(handle, XINPUT_STATE*) */
     memcpy(s + 4, SIM->pads[port], 18);                     /* XINPUT_GAMEPAD */
     RET(0);
 }
-FFG(003eb992) { UNUSED; RET(0); }                                               /* XInputSetState (rumble) */
+/* XInputSetState(handle, feedback): the motors are the feedback's words at +0x42 (left, the large one) and +0x44; kept
+ * per port for the app's Rumble (gfx/rumble.c). Nothing is written back (the status word stays as the game left it, as
+ * before): host state only, never game state */
+uint16_t ff_xinput_motor[4][2];
+FFG(003eb992) {
+    UNUSED;
+    uint32_t port = (ARG(0) - 0x7000u) / 16, f = ARG(1);
+    if (port < 4 && f) {
+        const uint8_t* b = PTR(f);
+        ff_xinput_motor[port][0] = (uint16_t)(b[0x42] | b[0x43] << 8);
+        ff_xinput_motor[port][1] = (uint16_t)(b[0x44] | b[0x45] << 8);
+    }
+    RET(0);
+}
 FFG(003ebfe2) { UNUSED; RET(1167); }                                            /* XMountMUA: no memory unit */
 FFG(003ec280) { UNUSED; RET(0); }                                               /* XUnmountMU */

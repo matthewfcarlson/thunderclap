@@ -170,10 +170,12 @@ static int material_of(const char* s, int* floor) {
 }
 
 void ffgo_001f6cd0(uint32_t, uint32_t, void*, void*);
+void hulk_wasm_rumble_world_hit(uint32_t face, uint32_t pp, uint32_t type, float scale);     /* rumble.c */
 void ffh_hulk_app_world_hit(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     uint32_t face = ARG(0), pp = ARG(2), np = ARG(3), dp = ARG(4), type = ARG(5);
     float scale = ARGF(6);
     ffgo_001f6cd0(ecx, edx, st, rb);
+    hulk_wasm_rumble_world_hit(face, pp, type, scale);    /* rumble.c (wrumble1): stomps, smashes, footfalls */
     if (!g_on || !ok(face) || !ok(pp) || type > 8) return;
     uint32_t mat = (*(uint16_t*)PTR(face + 0x16) >> 5) & 0x1fu;
     if (mat >= 0x12) return;                      /* (0x12: no reaction; past it: none) */
@@ -274,9 +276,12 @@ static int prop_material(uint32_t node, uint64_t* h) {
 }
 
 void ffgo_0027d4f0(uint32_t, uint32_t, void*, void*);
+int hulk_wasm_rumble_wants_props(void);                                                     /* rumble.c */
+void hulk_wasm_rumble_prop(uint32_t prop, uint32_t key, int broke, const float* p);
 void ffh_hulk_app_prop_event(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     uint32_t key = ARG(0);
-    int on = g_on && ok(ecx) && rd(ecx) == HULK_PROP_VFT && (key == 1 || key == 13 || (key >= 7 && key <= 9));
+    int rumble = hulk_wasm_rumble_wants_props();      /* rumble.c (wrumble1): a prop broken near a Hulk */
+    int on = (g_on || rumble) && ok(ecx) && rd(ecx) == HULK_PROP_VFT && (key == 1 || key == 13 || (key >= 7 && key <= 9));
     int32_t before = on ? (int32_t)rd(ecx + 0x40) : 0;
     ffgo_0027d4f0(ecx, edx, st, rb);
     if (!on) return;
@@ -288,6 +293,8 @@ void ffh_hulk_app_prop_event(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     float p[3];
     for (int i = 0; i < 3; i++) p[i] = rf(m0 + 0x40u + 4u * (uint32_t)i);
     if (!finite3(p)) return;
+    if (rumble) hulk_wasm_rumble_prop(ecx, key, changed, p);
+    if (!g_on) return;
     uint64_t h;
     int m = prop_material(ecx, &h);
     if (m < 0) {

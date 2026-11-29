@@ -768,6 +768,7 @@ extern "C" void hulk_app_lens_subject(uint32_t axis, uint32_t bits);
 extern "C" void hulk_app_debris_word(uint32_t i, uint32_t word);   // run/app/debris.cpp
 extern "C" void hulk_app_weather_location(uint32_t word);  // run/app/weather.cpp
 extern "C" void hulk_app_weather_clock(uint32_t ms);
+extern "C" void hulk_app_rumble_word(uint32_t i, uint32_t word);   // run/app/rumble.cpp (wrumble1)
 void w2c_hulk_gfx_quality(struct w2c_hulk*, u32 what, u32 value)
 {
     if (what == 0x100)                      // (fe_options.c, wmenu2: the menus' scroll arrows, not a settings row)
@@ -782,6 +783,8 @@ void w2c_hulk_gfx_quality(struct w2c_hulk*, u32 what, u32 value)
         return hulk_app_weather_location(value);
     if (what == 0x10f)                      // (weather.c, wweather2: the game's clock for the weather's schedule)
         return hulk_app_weather_clock(value);
+    if (what >= 0x120 && what <= 0x124)     // (rumble.c, wrumble1: events, pads' sprint, the game's motors, the row)
+        return hulk_app_rumble_word(what - 0x120, value);
     rm::setQuality(what, (int32_t)value);
 }
 // the Texture Pack setting (port_settings.c texture_pack; texpack.cpp): the installed packs, the chosen one
@@ -800,9 +803,12 @@ void w2c_hulk_gfx_context_destroyed(struct w2c_hulk*)
     hulk_gfx_sink_context_destroyed();
 }
 // display rates (fps2, D228a: run/app/interp.cpp): the module's SwapBuffers wait, the rate, a restore
+extern "C" void hulk_app_rumble_pump(void);     // input.cpp (wrumble1): the main thread's pads (not macOS)
 void w2c_hulk_plat_pace(struct w2c_hulk*, u32 fields)
 {
+    hulk_app_rumble_pump();
     interp_pace(fields);
+    hulk_app_rumble_pump();
     if (s_rrPending) {                      // (render resolution: the stream that named the old targets is drawn)
         rrRemake();
         interp_discontinuity();

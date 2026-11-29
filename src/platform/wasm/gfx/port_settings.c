@@ -34,6 +34,8 @@ void hulk_wasm_quality_apply(int what, int value);                      /* gfx.c
 void hulk_wasm_text_spacing_apply(int value);
 void hulk_wasm_density_apply(int value);                                 /* density.c: the ambient caps (wcrowd1) */
 void hulk_wasm_military_apply(int value);                                /* density.c: the ERS waves, the character cap */                           /* text_spacing.c: glyph advances (wtext2) */
+void hulk_wasm_rumble_apply(int value);                                  /* rumble.c (wrumble1) */
+void hulk_wasm_rumble_strength_apply(int value);
 void hulk_wasm_move_prompts_apply(int value);                           /* hud_prompt.c: the HUD's move prompt (wprompt1) */
 uint32_t hulk_wasm_plat_kind(void);                                     /* gfx.c: 0 macOS, 1 Linux, 2 Android (wperf3) */
 
@@ -342,6 +344,15 @@ static port_setting k_settings[] = {
      hulk_wasm_density_apply},
     {"military", "Military Response", PS_SCREEN_GAMEPLAY, PS_CHOICE, 3, {0, 1, 2}, {"Original", "More", "Lots"}, 0, 0,
      1, hulk_wasm_military_apply},
+    /* (wrumble1, D257c; rumble.c, run/app/rumble.cpp, docs/rumble.md) Original: the game's own two motors; Enhanced
+     * layers shaped effects for hits, smashes, landings, throws, blasts and damage (and trigger rumble / DualSense
+     * resistance where the pad has them). Feel only: not per session, and each player's own (hulk_settings_line leaves
+     * both rows out). Choices are the game's Off and char_light's Original / Enhanced; Strength's Low / High are
+     * shadows' (fe_options.c game_choice_id): only the labels and "Normal" are new strings. */
+    {"rumble", "Rumble", PS_SCREEN_GAMEPLAY, PS_CHOICE, 3, {0, 1, 2}, {"Off", "Original", "Enhanced"}, 1, 2, 1,
+     hulk_wasm_rumble_apply},
+    {"rumble_strength", "Rumble Strength", PS_SCREEN_GAMEPLAY, PS_CHOICE, 3, {50, 100, 150}, {"Low", "Normal", "High"},
+     100, 100, 0, hulk_wasm_rumble_strength_apply},
     /* (wskin1, D250) a comic book whose reward is a skin's code unlocks and wears it; a loaded save's comics unlock
      * theirs (skins.c). Changes the game: per session. Choices show the game's own On/Off strings (fe_options.c). */
     {"comic_skins", "Auto-Apply Comic Skins", PS_SCREEN_GAMEPLAY, PS_ONOFF, 2, {0, 1}, {"Off", "On"}, 0, 1, 1,
@@ -700,6 +711,7 @@ int hulk_settings_line(char* buf, int cap) {
     int n = 0;
     for (int i = 0; i < N_SETTINGS && n < cap - 40; i++) {
         if (!strcmp(k_settings[i].key, "coop_skin")) continue;       /* (each player's own: wskin1) */
+        if (!strncmp(k_settings[i].key, "rumble", 6)) continue;     /* (each player's own feel: wrumble1) */
         int v = !strcmp(k_settings[i].key, "developer") ? hulk_developer_mode() : g_user[i];
         n += snprintf(buf + n, (size_t)(cap - n), "%s%s=%d", n ? "," : "", k_settings[i].key, v);
     }

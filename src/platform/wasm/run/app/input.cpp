@@ -20,8 +20,104 @@
 #include <string.h>
 
 #include "input/hulk_input.cpp"
+#include "rumble.h"
 
 typedef uint32_t u32;
+
+// Rumble (wrumble1, run/app/rumble.cpp, docs/rumble.md): each pad plays its mix, sent when it changes (or every 100 ms
+// while it runs, each call lasting 160 ms, so a stalled app goes quiet by itself). Called where the pads live: the pad
+// thread on macOS, the main thread elsewhere. Trigger rumble only where SDL says the pad has it; a DualSense's right
+// trigger resistance through SDL_SendGamepadEffect (the PS5 driver's output report: byte 0 its enable bits, 0x04 the
+// right trigger's effect, at byte 10: mode 0x01 continuous resistance (start, force), 0x05 off).
+static struct {
+    unsigned gen;
+    Uint64 at;
+    HulkRumbleOut o;
+    int trig, ps5;
+    uint8_t resist;             // the last resistance sent (bucketed)
+} g_rs[HULK_INPUT_PORTS];
+static int rumble_log(void)
+{
+    static int l = -1;
+    if (l < 0) {
+        const char* e = SDL_getenv("HULK_RUMBLE_LOG");
+        l = e ? SDL_atoi(e) : 0;
+    }
+    return l;
+}
+static void ds5_resist(SDL_Gamepad* g, uint8_t force)
+{
+    uint8_t fx[47];
+    SDL_memset(fx, 0, sizeof fx);
+    fx[0] = 0x04;                               // (the right trigger's effect only)
+    if (force) {
+        fx[10] = 0x01;                          // continuous resistance
+        fx[11] = 0x00;                          // from the top of the pull
+        fx[12] = force;
+    } else {
+        fx[10] = 0x05;                          // off
+    }
+    SDL_SendGamepadEffect(g, fx, (int)sizeof fx);
+}
+static void rumble_drive(int p, SDL_Gamepad* g, unsigned gen, Uint64 now)
+{
+    if (p < 0 || p >= HULK_INPUT_PORTS)
+        return;
+    if (!g) {
+        g_rs[p].gen = 0;
+        return;
+    }
+    if (g_rs[p].gen != gen) {                   // a new pad here: what it can do
+        SDL_memset(&g_rs[p], 0, sizeof g_rs[p]);
+        g_rs[p].gen = gen;
+        SDL_PropertiesID props = SDL_GetGamepadProperties(g);
+        int motors = SDL_GetBooleanProperty(props, SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false);
+        g_rs[p].trig = SDL_GetBooleanProperty(props, SDL_PROP_GAMEPAD_CAP_TRIGGER_RUMBLE_BOOLEAN, false);
+        g_rs[p].ps5 = SDL_GetGamepadType(g) == SDL_GAMEPAD_TYPE_PS5;
+        const char* name = SDL_GetGamepadName(g);
+        SDL_Log("input: pad %d: %s (%s, vendor 0x%04x product 0x%04x): rumble %s, trigger rumble %s%s", p,
+                name ? name : "?", SDL_GetGamepadStringForType(SDL_GetGamepadType(g)) ? SDL_GetGamepadStringForType(SDL_GetGamepadType(g)) : "?",
+                SDL_GetGamepadVendor(g), SDL_GetGamepadProduct(g), motors ? "yes" : "no",
+                g_rs[p].trig ? "yes" : "no", g_rs[p].ps5 ? ", adaptive triggers (DualSense)" : "");
+    }
+    HulkRumbleOut o;
+    hulk_rumble_mix((unsigned)p, now, &o);
+    HulkRumbleOut& was = g_rs[p].o;
+    auto moved = [](uint16_t a, uint16_t b) { return (a > b ? a - b : b - a) > 600 || ((a == 0) != (b == 0)); };
+    int on = o.lo || o.hi, ton = o.tl || o.tr;
+    if (moved(o.lo, was.lo) || moved(o.hi, was.hi) || (on && now - g_rs[p].at >= 100)) {
+        SDL_RumbleGamepad(g, o.lo, o.hi, on ? 160 : 0);
+        g_rs[p].at = now;
+        was.lo = o.lo, was.hi = o.hi;
+        if (rumble_log() > 2)
+            SDL_Log("input: pad %d rumble %u %u", p, o.lo, o.hi);
+    }
+    if (g_rs[p].trig && (moved(o.tl, was.tl) || moved(o.tr, was.tr) || (ton && now - g_rs[p].at >= 100))) {
+        SDL_RumbleGamepadTriggers(g, o.tl, o.tr, ton ? 160 : 0);
+        was.tl = o.tl, was.tr = o.tr;
+    }
+    if (g_rs[p].ps5) {
+        uint8_t r = (uint8_t)(o.resist_r & 0xf0);
+        if (r != g_rs[p].resist) {
+            ds5_resist(g, r);
+            g_rs[p].resist = r;
+        }
+    }
+}
+// before a pad is closed: nothing left running on it
+__attribute__((unused)) static void rumble_stop(int p, SDL_Gamepad* g)
+{
+    if (!g)
+        return;
+    SDL_RumbleGamepad(g, 0, 0, 0);
+    if (p >= 0 && p < HULK_INPUT_PORTS) {
+        if (g_rs[p].trig)
+            SDL_RumbleGamepadTriggers(g, 0, 0, 0);
+        if (g_rs[p].ps5 && g_rs[p].resist)
+            ds5_resist(g, 0);
+        g_rs[p].gen = 0;
+    }
+}
 
 #if defined(__APPLE__)
 #define HULK_APP_PAD_THREAD 1
@@ -108,16 +204,9 @@ static int SDLCALL pad_thread(void*)
     SDL_SetAtomicInt(&g_pt.phase, PT_UP);
     while (!SDL_GetAtomicInt(&g_pt.quit)) {
         sdl_update(0);
-        unsigned short rl[HULK_INPUT_PORTS], rr[HULK_INPUT_PORTS];
-        SDL_LockMutex(g_pt.mu);
-        unsigned rd = g_pt.rdirty;
-        g_pt.rdirty = 0;
-        memcpy(rl, g_pt.rl, sizeof rl);
-        memcpy(rr, g_pt.rr, sizeof rr);
-        SDL_UnlockMutex(g_pt.mu);
-        for (int p = 0; p < HULK_INPUT_PORTS; p++)
-            if (rd & (1u << p))
-                sdl_rumble(0, p, rl[p], rr[p]);
+        Uint64 now = SDL_GetTicks();
+        for (int p = 0; p < HULK_INPUT_PORTS; p++)      // (the mix: the game's motors and the Enhanced effects)
+            rumble_drive(p, g_sdl.port[p].pad, g_sdl.port[p].gen, now);
         SDL_JoystickID id[HULK_INPUT_PORTS];
         unsigned gen[HULK_INPUT_PORTS];
         int has[HULK_INPUT_PORTS];
@@ -139,6 +228,7 @@ static int SDLCALL pad_thread(void*)
     }
     for (int p = 0; p < HULK_INPUT_PORTS; p++)
         if (g_sdl.port[p].pad) {
+            rumble_stop(p, g_sdl.port[p].pad);
             SDL_CloseGamepad(g_sdl.port[p].pad);
             g_sdl.port[p].pad = 0;
             g_sdl.port[p].id = 0;
@@ -482,6 +572,19 @@ extern "C" int hulk_app_notice_overlay(unsigned ww, unsigned wh)
 #endif
 }
 
+// the pads' rumble where the main thread owns them (Linux, Android; on macOS the pad thread plays it): from each pad
+// read and each pace (app.cpp)
+extern "C" void hulk_app_rumble_pump(void)
+{
+#if !HULK_APP_PAD_THREAD
+    if (!g_sdl.up)
+        return;
+    Uint64 now = SDL_GetTicks();
+    for (int p = 0; p < HULK_INPUT_PORTS; p++)
+        rumble_drive(p, g_sdl.port[p].pad, g_sdl.port[p].gen, now);
+#endif
+}
+
 // XINPUT_GAMEPAD's 18 bytes (HulkPadState's layout) for `port`: 1 with a pad there, else 0
 extern "C" u32 hulk_app_pad(u32 port, uint8_t* out18)
 {
@@ -496,7 +599,11 @@ extern "C" u32 hulk_app_pad(u32 port, uint8_t* out18)
     }
 #endif
     HulkPadState s;
-    if (!hulk_input_read(port, &s))
+    int has = hulk_input_read(port, &s);
+#if !HULK_APP_PAD_THREAD
+    hulk_app_rumble_pump();             // (the main thread's pads: after the read's update)
+#endif
+    if (!has)
         return 0;
     // with a gamepad on port 0 the SDL layer stops reading the keyboard (kb_active); the app keeps both: the
     // keyboard's buttons and triggers add to the pad's, a stick the keyboard pushes overrides the pad's (wapp2)

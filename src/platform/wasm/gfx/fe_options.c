@@ -155,6 +155,10 @@ static const char* game_choice_id(int i, int choice) {
     if (!strcmp(key, "weather") && choice == 0) return "TBS_PORT_HDR_0";          /* (Off (Original): hdr's, wrain1) */
     if ((!strcmp(key, "density") || !strcmp(key, "military")) && choice == 0)
         return "TBS_PORT_CHAR_LIGHT_0";                                            /* (Original: char_light's, wcrowd1) */
+    if (!strcmp(key, "rumble"))                                                   /* (wrumble1) */
+        return choice == 0 ? "TBS_MENU_ITEM_CHOICE_OFF" : choice == 1 ? "TBS_PORT_CHAR_LIGHT_0" : "TBS_PORT_CHAR_LIGHT_1";
+    if (!strcmp(key, "rumble_strength") && choice != 1)                           /* (Low / High: shadows') */
+        return choice == 0 ? "TBS_PORT_SHADOWS_1" : "TBS_PORT_SHADOWS_2";
     if (!strcmp(key, "military") && choice > 0)
         return choice == 1 ? "TBS_PORT_DENSITY_1" : "TBS_PORT_DENSITY_2";          /* (More / Lots: density's) */
     return 0;

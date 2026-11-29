@@ -874,7 +874,14 @@ GFX_APP_HOOKS = {0x000df9e0: "ffh_hulk_app_fe_callback", 0x000f8e70: "ffh_hulk_a
                  # bound to Lua: called through ff_dispatch) and CEncounterGenerator's add (from 0x001fdc90's TU)
                  0x00079370: "ffh_hulk_app_amb_civilians", 0x00079440: "ffh_hulk_app_amb_vehicles_total",
                  0x00079420: "ffh_hulk_app_amb_vehicles_active", 0x0007abc0: "ffh_hulk_app_amb_cattle",
-                 0x001f93e0: "ffh_hulk_app_enc_add"}
+                 0x001f93e0: "ffh_hulk_app_enc_add",
+                 # Rumble (src/platform/wasm/gfx/rumble.c, wrumble1): a prop taken in hand and thrown
+                 # (CSmartPropAttachAction / CSmartPropThrowAction::vfunc_6, hulkfight PropThrowAction::vfunc_3;
+                 # vftable calls) and the explosion pool's
+                 # start (from CSPListener's, CExplosionAction's and CCollisionManager's TUs); read after the original
+                 0x0001ead0: "ffh_hulk_app_prop_attach", 0x00016120: "ffh_hulk_app_prop_throw",
+                 0x00182490: "ffh_hulk_app_prop_throw_fight",
+                 0x001b4620: "ffh_hulk_app_explosion"}
 # site hooks of the app (a call inside its own TU, which an entry hook misses): Brief Move Prompts
 # (src/platform/wasm/gfx/hud_prompt.c, wprompt1): HUDOverlay::vfunc_4's call of the button hint's draw FUN_000cf740
 GFX_APP_SITE_HOOKS = {(0x000d05f0, 0x000cf740): "ffh_hulk_app_hud_prompt"}
