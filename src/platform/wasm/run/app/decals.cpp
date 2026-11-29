@@ -252,6 +252,19 @@ class DecalsPass final : public rm::Pass {
                 }
     }
 
+    // wtex1: a texture pack switched (or Mipmaps): the copies drawn with the old sink texture take the new one (the old
+    // is destroyed once nothing draws it: a copy naming it later would bind a dead handle, or another texture's)
+    void textureRetarget(uint32_t from, uint32_t to) override
+    {
+        unsigned n = 0;
+        for (auto& L : m_looks)
+            for (int k = 0; k < 4; k++)
+                if (L.stage[k].texture == from)
+                    L.stage[k].texture = to, n++;
+        if (n && logLevel() >= 1)
+            fprintf(stderr, "hulk-app: decals: %u copy stages follow texture %u -> %u (frame %u)\n", n, from, to, m_frames);
+    }
+
     void late(DrawPacket& p) override
     {
         // wbreak3: the game's own decal on a wall that broke goes with it, whether or not its copies are kept: drawn as

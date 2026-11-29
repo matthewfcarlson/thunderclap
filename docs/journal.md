@@ -4639,3 +4639,24 @@ queue shots, the player's settings, TAA, 1280x960):
   flag it (combat.c g_dropping) or it holds itself forever (the first build's arc never dropped).
 - Missile hits land in the target's own update (the hit is queued to its hit runner): compare health per update, not
   around the missile's update. Developer rows in a replay need `developer=1` pinned (HULK_DEV is ignored there).
+
+## 2026-11-29 wtex1: switching texture packs mid-game crashed the Metal app
+
+- User report: switching textures in the middle of a game crashes the game. Reproduced on the queue (Metal, play3 replay,
+  the remastered defaults pinned): with a pack shaped like the user's HD pack (every texture at 4x, baked, one
+  .hulkpack) the app died at the first frame after Texture Pack -> Off (frame 3000), "hulk-aot: trap: Out-of-bounds
+  access in linear memory": wasm2c reports every SIGSEGV in the process as a wasm trap. The native stack (new knob
+  `HULK_SEGV_BT=1`, run/native.c) was bgfx's RendererContextMtl::submit -> TextureMtl::commit on a destroyed texture
+  (fault at 0x12e8).
+- Cause: Lasting Decals (decals.cpp) keeps sink texture ids in its copies' looks across frames. texpack.cpp puts a
+  replacement in a vid's place and destroys it on a switch (or Mipmaps), without any rm hook: the copies kept drawing the
+  destroyed handle. Whether that crashes depends on whether bgfx reused the handle by then (the 2x folder packs never
+  crashed in 15,000 frames; the HD-shaped pack did at once); on Vulkan a freed image view is worse. Not reproduced with
+  the null renderer (no rm draw hooks). Fix: `rm::textureRetarget(from, to)` whenever a vid's slot changes; decals
+  rename their copies' stages (play3 run: 1,312 retargets over 85 switches).
+- Second bug found on the way: the replacement cache, the decode queue and the shown state were keyed by the texture
+  key alone, which every pack shares: red -> blue kept showing red, Off -> another pack brought the first back
+  (and a decode in flight for the old pack landed for the new). Now keyed per pack (`packKey`).
+- Test: tests/wasm/texpack_switch.py (synthetic packs from the player's disc; 64 setting changes through
+  `HULK_SETTINGS_AT=F:key=v[+key=v];...`, hulk_setting_choose at frame ends as the menu does, `{RUN}` in a test-env
+  value is the job's run directory). Also tools/texbake.cpp linked again (texpack.cpp had grown two references).

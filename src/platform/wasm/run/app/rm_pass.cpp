@@ -717,6 +717,14 @@ void textureDropped(uint32_t vid)
         q->textureDropped(vid);
 }
 
+void textureRetarget(uint32_t from, uint32_t to)
+{
+    if (from == to)
+        return;
+    for (Pass* q : ordered())
+        q->textureRetarget(from, to);
+}
+
 static uint8_t s_passScene[65536 / 8];
 bool passIsScene(uint16_t pass) { return s_passScene[pass >> 3] >> (pass & 7) & 1; }
 namespace {

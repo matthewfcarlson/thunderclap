@@ -8,6 +8,9 @@
 // (the sink and the interpolator: never reached from build())
 void interp_destroy(int, uint32_t, uint32_t) {}
 extern "C" const char* hulk_app_resources_dir(void) { return nullptr; }
+extern "C" const char* hulk_app_default_dir(void) { return ""; }
+unsigned meshpack_replaced() { return 0; }
+void rm::textureRetarget(uint32_t, uint32_t) {}
 uint32_t hulk_gfx_sink_create_texture(const hulk::pddi::SinkTextureDesc*) { return 0; }
 uint32_t hulk_gfx_sink_update_texture(uint32_t, uint32_t, uint32_t, uint32_t, const void*, uint32_t, uint32_t)
 {

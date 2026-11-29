@@ -173,6 +173,14 @@ How it works (run/app/texpack.cpp, all in the runner):
   render targets.
 - Encoded replacements stay in a CPU cache (`HULK_TEXPACK_CACHE_MB`, default 384, least recently used dropped), so a
   rollback restore or a reload of the same level swaps them in without decoding.
+- Switching packs mid-game (wtex1): the cache, the decode queue and the vid's shown state are keyed per pack
+  (`packKey`: the texture key mixed with the pack's name hash); keyed by the texture alone, two packs listing the same
+  key shared one entry, so a switch kept showing the previous pack (red -> blue stayed red; Off -> another pack brought
+  back the first). Every time a vid's slot names another sink texture (a replacement in, the original back, Mipmaps),
+  texpack.cpp tells the passes (`rm::textureRetarget(from, to)`): Lasting Decals' copies keep sink texture ids across
+  frames and drew the destroyed replacement's handle after a switch (Metal binds nothing; Vulkan reads a freed image
+  view, and bgfx reuses the handle for the next texture). Test: `tests/wasm/texpack_switch.py` (synthetic packs from the
+  player's disc; `HULK_SETTINGS_AT=F:key=v[+key=v];...` chooses rows at frame ends as the menu does).
 - Encoded replacements are also kept on disk (wr2): `<app dir>/cache/textures/tex-<key>-<hash>.bin`, the hash over the
   image's path, size and modification time, the original's format and alpha use and the encoder's knobs (an edited
   image is built again). The disk cache is capped at `HULK_TEXPACK_DISK_MB` (default 2048; 0 turns it off; least

@@ -61,6 +61,9 @@
 #pragma clang diagnostic pop
 
 using namespace hulk::pddi;
+namespace rm {
+void textureRetarget(uint32_t from, uint32_t to);     // rm_pass.cpp (wtex1)
+}
 
 static double nowMs()
 {
@@ -144,6 +147,7 @@ struct Pack {
 static std::vector<Pack> s_packs;
 static int s_sel = -1;                // the selected pack (index into s_packs), -1 off
 static uint32_t s_selGen;             // counts pack switches (meshpack.cpp drops its replacements)
+static uint32_t s_selHash;            // the selected pack's name hash (0: off): its replacements' cache keys (packKey)
 static bool s_scanned, s_dumpOn, s_dumpImages, s_anyPack, s_anyModels;
 static std::string s_dumpDir;
 static FILE* s_dumpList;
@@ -772,6 +776,9 @@ struct MipSrc {                            // the game's levels of a texture, as
     std::vector<uint8_t> data;
 };
 static uint64_t mipKey(uint64_t key) { return (key ^ 0x6d69706d61707321ull) * P1 + 1; }    // ("mipmaps!")
+// (wtex1) a pack's replacement of texture `key` in the cache, the queue and the shown state: every pack has its own
+// (two packs list the same texture keys; keyed by the texture alone, a switch kept showing the last pack's)
+static uint64_t packKey(uint64_t key, uint32_t pack) { return (key ^ ((uint64_t)pack << 32 | 0x7061636bu)) * P2 + 3; }
 static std::shared_ptr<Encoded> buildMips(const MipSrc& m)
 {
     auto e = std::make_shared<Encoded>();
@@ -1016,14 +1023,14 @@ static std::shared_ptr<Encoded> bakedRead(uint64_t key, const std::string& path,
 
 // workers: decode + encode off the runner's thread
 struct Job {
-    uint64_t key;
+    uint64_t key, tex;                         // the cache's key (packKey / mipKey); the texture's own key
     std::string path;
     uint32_t format;
     AlphaMode am;
     std::shared_ptr<const MipSrc> mips;        // a generated chain (path empty)
 };
 struct Done {
-    uint64_t key;
+    uint64_t key, tex;
     std::shared_ptr<Encoded> enc;
     double ms;
 };
@@ -1044,8 +1051,8 @@ static void worker()
             s_jobs.pop_front();
         }
         double t0 = nowMs();
-        auto e = j.mips ? nullptr : bakedRead(j.key, j.path, j.format, j.am);
-        std::string file = j.mips || e ? std::string() : diskPath(j.key, j.path, j.format, j.am);
+        auto e = j.mips ? nullptr : bakedRead(j.tex, j.path, j.format, j.am);
+        std::string file = j.mips || e ? std::string() : diskPath(j.tex, j.path, j.format, j.am);
         if (!file.empty())
             e = diskRead(file);
         if (j.mips) {
@@ -1057,10 +1064,10 @@ static void worker()
         }
         double ms = nowMs() - t0;
         std::lock_guard<std::mutex> l(s_mu);
-        s_done.push_back(Done{j.key, e, ms});
+        s_done.push_back(Done{j.key, j.tex, e, ms});
     }
 }
-static void enqueue(uint64_t key, const std::string& path, uint32_t format, AlphaMode am,
+static void enqueue(uint64_t key, uint64_t tex, const std::string& path, uint32_t format, AlphaMode am,
                     std::shared_ptr<const MipSrc> mips = nullptr)
 {
     if (!s_workers) {
@@ -1074,7 +1081,7 @@ static void enqueue(uint64_t key, const std::string& path, uint32_t format, Alph
     std::lock_guard<std::mutex> l(s_mu);
     if (!s_inFlight.insert(key).second)
         return;
-    s_jobs.push_back(Job{key, path, format, am, std::move(mips)});
+    s_jobs.push_back(Job{key, tex, path, format, am, std::move(mips)});
     s_cv.notify_one();
 }
 
@@ -1117,15 +1124,23 @@ static const std::string* lookup(uint64_t key)
     return it == s_packs[s_sel].files.end() ? nullptr : &it->second;
 }
 
+// (wtex1) the vid's slot names another sink texture: the passes that keep sink ids across frames follow it
+static void setSlot(Tex& t, uint32_t id)
+{
+    uint32_t was = *t.slot;
+    *t.slot = id;
+    if (was != id && was != kSinkNone)
+        rm::textureRetarget(was, id);
+}
 static void dropRepl(Tex& t)
 {
+    setSlot(t, t.orig);
     if (t.repl != kSinkNone)
         interp_destroy(1, t.repl, 0);             // (now, or once no recorded stream draws it)
     t.repl = kSinkNone;
     s_replBytes -= t.replBytes;
     t.replBytes = 0;
     t.shown = 0;
-    *t.slot = t.orig;
 }
 // put the replacement in the vid's place
 static void swapIn(Tex& t, uint64_t key, const Encoded& e)
@@ -1140,7 +1155,7 @@ static void swapIn(Tex& t, uint64_t key, const Encoded& e)
             fprintf(stderr, "hulk-app: texpack: no memory for a level of tex-%016llx\n", (unsigned long long)key);
     dropRepl(t);
     t.repl = id;
-    *t.slot = id;
+    setSlot(t, id);
     t.state = kReplaced;
     t.shown = key;
     t.replBytes = e.bytes();
@@ -1158,7 +1173,7 @@ static void settle(Tex& t)
         t.state = kOriginal;
         return;
     }
-    uint64_t want = mips ? mipKey(t.key) : t.key;
+    uint64_t want = mips ? mipKey(t.key) : packKey(t.key, s_selHash);
     if (t.state == kReplaced && t.shown == want)
         return;
     auto it = s_cache.find(want);
@@ -1177,9 +1192,9 @@ static void settle(Tex& t)
     dropRepl(t);
     t.state = kPending;
     if (mips)
-        enqueue(want, std::string(), t.desc.format, t.am, t.mipSrc);
+        enqueue(want, t.key, std::string(), t.desc.format, t.am, t.mipSrc);
     else
-        enqueue(want, *path, t.desc.format, t.am);
+        enqueue(want, t.key, *path, t.desc.format, t.am);
     s_misses++;
 }
 
@@ -1361,10 +1376,10 @@ void texpack_frame()
     for (auto& d : done) {
         s_buildMs += d.ms;
         if (!d.enc)
-            fprintf(stderr, "hulk-app: texpack: tex-%016llx: unreadable image\n", (unsigned long long)d.key);
+            fprintf(stderr, "hulk-app: texpack: tex-%016llx: unreadable image\n", (unsigned long long)d.tex);
         else if (s_log)
             fprintf(stderr, "hulk-app: texpack: tex-%016llx %ux%u (%u levels, %zu KB) in %.1f ms\n",
-                    (unsigned long long)d.key, d.enc->w, d.enc->h, d.enc->levels, d.enc->bytes() >> 10, d.ms);
+                    (unsigned long long)d.tex, d.enc->w, d.enc->h, d.enc->levels, d.enc->bytes() >> 10, d.ms);
         if (d.enc)
             cachePut(d.key, d.enc);
         else
@@ -1380,7 +1395,7 @@ void texpack_frame()
             continue;
         }
         s_live[o++] = vid;
-        bool ready = t.state == kPending && (s_cache.count(t.key) || s_cache.count(mipKey(t.key)));
+        bool ready = t.state == kPending && (s_cache.count(packKey(t.key, s_selHash)) || s_cache.count(mipKey(t.key)));
         if (t.keyed && (s_reselect || ready))
             settle(t);
     }
@@ -1423,6 +1438,7 @@ void texpack_select(uint32_t value)
     if (sel == s_sel)
         return;
     s_sel = sel;
+    s_selHash = sel < 0 ? 0 : texpack_name_hash(s_packs[sel].name.c_str());
     s_reselect = true;
     s_selGen++;
     fprintf(stderr, "hulk-app: texture pack: %s\n", sel < 0 ? "off" : s_packs[sel].name.c_str());

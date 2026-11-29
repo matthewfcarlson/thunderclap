@@ -759,6 +759,7 @@ void hulk_wasm_gfx_frame_end(void) {
     if (live < 0) live = !getenv("HULK_INPUT") && !ff_replay_active();
     uint8_t pad[18];
     if ((live || (ff_replay_live() && !getenv("HULK_INPUT"))) && gi_pad(0, pad)) memcpy(SIM->pads[0], pad, 18);
+    hulk_settings_frame(SIM->frame);            /* (HULK_SETTINGS_AT: tests, wtex1) */
     ff_frame_checkpoint();
 }
 

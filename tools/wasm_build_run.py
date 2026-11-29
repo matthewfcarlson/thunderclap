@@ -815,6 +815,8 @@ def run_tests(spec, exes, summ):
     summ["tests"] = {}
     ok = True
     for t in spec.get("tests", []):
+        # (wtex1) "{RUN}" in a --test-env value is the job's run directory (files shipped with --files SRC=DEST)
+        t["env"] = {k: v.replace("{RUN}", RUN) for k, v in t.get("env", {}).items()}
         t0 = time.time()
         base = fresh(os.path.join(out, t["name"]))
         log("test %s (%s) on %s" % (t["name"], t["kind"], ", ".join("%s=%s" % kv for kv in exes.items())))

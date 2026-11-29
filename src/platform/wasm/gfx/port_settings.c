@@ -753,6 +753,36 @@ void hulk_setting_choose(int i, int value) {
     if (s->apply) s->apply(effective(i));
 }
 
+/* (wtex1) HULK_SETTINGS_AT="F:key=v[+key=v...];F:..." (tests): at the end of frame F each pair is chosen as the options
+ * menu would (hulk_setting_choose: stored, applied; pinned runs never save), e.g. switching texture packs mid-game */
+void hulk_settings_frame(uint32_t frame) {
+    static const char* at = (const char*)1;
+    if (at == (const char*)1) at = getenv("HULK_SETTINGS_AT");
+    if (!at || !*at) return;
+    for (const char* p = at; p && *p;) {
+        unsigned f = (unsigned)strtoul(p, NULL, 10);
+        const char* c = strchr(p, ':');
+        const char* end = strchr(p, ';');
+        if (c && (!end || c < end) && f == frame) {
+            for (const char* q = c + 1; q && *q && (!end || q < end);) {
+                const char* eq = strchr(q, '=');
+                if (!eq || (end && eq > end)) break;
+                char key[64];
+                size_t n = (size_t)(eq - q) < sizeof key - 1 ? (size_t)(eq - q) : sizeof key - 1;
+                memcpy(key, q, n);
+                key[n] = 0;
+                int i = hulk_settings_find(key);
+                int v = atoi(eq + 1);
+                fprintf(stderr, "hulk: frame %u: HULK_SETTINGS_AT %s=%d%s\n", frame, key, v, i < 0 ? " (no such row)" : "");
+                if (i >= 0) hulk_setting_choose(i, v);
+                q = strchr(eq, '+');
+                if (q) q++;
+            }
+        }
+        p = end ? end + 1 : NULL;
+    }
+}
+
 /* co-op (wnet1, netplay.c): a session's peers run the host's settings, all of them (the menus are game state too: a
  * guest's menus follow the host's presses and must show what the host's show). The host hands its values over at a
  * join; the guest takes them for the session only, never saving them (its own file stays as it was). */

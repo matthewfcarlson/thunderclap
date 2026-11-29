@@ -199,6 +199,57 @@ void W(proc_exit)(wasi* w, u32 code) {
     exit((int)code);
 }
 
+/* (wtex1) HULK_SEGV_BT=1: a SIGSEGV / SIGBUS prints the faulting address and the native stack (with the main image's
+ * slide, for `atos -o hulk-app -s SLIDE ADDR...`) before wasm2c's own handler reports it: wasm2c turns every fault in
+ * the process, a host import's included, into "trap: Out-of-bounds access in linear memory" */
+#if defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__))
+#include <execinfo.h>
+#include <signal.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
+static struct sigaction s_prev_segv, s_prev_bus;
+static void segv_bt(int sig, siginfo_t* si, void* uc) {
+    static volatile int once;
+    if (!once) {
+        once = 1;
+        void* fr[64];
+        int n = backtrace(fr, 64);
+        char line[160];
+        long slide = 0;
+#if defined(__APPLE__)
+        slide = (long)_dyld_get_image_vmaddr_slide(0);
+#endif
+        int k = snprintf(line, sizeof line, "hulk-app: signal %d at address %p (image slide 0x%lx); native stack:\n", sig,
+                         si ? si->si_addr : 0, slide);
+        write(2, line, (size_t)k);
+        backtrace_symbols_fd(fr, n, 2);
+    }
+    struct sigaction* p = sig == SIGBUS ? &s_prev_bus : &s_prev_segv;
+    if (p->sa_flags & SA_SIGINFO) {
+        if (p->sa_sigaction) p->sa_sigaction(sig, si, uc);
+    } else if (p->sa_handler != SIG_DFL && p->sa_handler != SIG_IGN && p->sa_handler) {
+        p->sa_handler(sig);
+    } else {
+        signal(sig, SIG_DFL);
+        raise(sig);
+    }
+}
+static void segv_bt_install(void) {
+    const char* e = getenv("HULK_SEGV_BT");
+    if (!e || *e != '1') return;
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = segv_bt;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV, &sa, &s_prev_segv);
+    sigaction(SIGBUS, &sa, &s_prev_bus);
+}
+#else
+static void segv_bt_install(void) {}
+#endif
+
 int main(int argc, char** argv) {
     struct w2c_hulk host = {0};
 #ifdef HULK_APP
@@ -208,6 +259,7 @@ int main(int argc, char** argv) {
     argv[0] = "hulk";
     pick_env();
     wasm_rt_init();
+    segv_bt_install();              /* (after wasm2c's handlers: ours runs first, then theirs) */
     wasm2c_game_instantiate(&g, &host, &wa);
     wasm_rt_trap_t trap = wasm_rt_impl_try();
     if (trap) {

@@ -92,6 +92,10 @@ class Pass {
     virtual void textureCreated(uint32_t, const hulk::pddi::SinkTextureDesc&) {}
     virtual void textureLevel(uint32_t, uint32_t, uint32_t, uint32_t, const void*, uint32_t) {}
     virtual void textureDropped(uint32_t) {}
+    // wtex1: the sink texture drawn for a vid changed (texpack.cpp: a pack's replacement or a generated mip chain shown,
+    // or the original back), `from` destroyed now or once no kept draw names it: a pass that keeps sink texture ids
+    // across frames (decals' copies) names `to` from now on
+    virtual void textureRetarget(uint32_t from, uint32_t to) { (void)from, (void)to; }
     // the frame's first pass into the scene target (`pass` may be changed: the clear, the viewport)
     virtual void sceneBegin(hulk::pddi::SinkPass&) {}
     // the game's frame is drawn; the present follows. `view` is the next free runner view (kFirstView..); a pass that
@@ -131,6 +135,7 @@ void indicesDropped(uint32_t sinkIndexBuffer);
 void textureCreated(uint32_t vid, const hulk::pddi::SinkTextureDesc& d);
 void textureLevel(uint32_t vid, uint32_t level, uint32_t w, uint32_t h, const void* data, uint32_t size);
 void textureDropped(uint32_t vid);
+void textureRetarget(uint32_t from, uint32_t to);   // (wtex1, texpack.cpp)
 void setPass(const hulk::pddi::SinkPass& p);       // instead of hulk_gfx_sink_set_pass
 void present(const hulk::pddi::SinkPresent& p);    // instead of hulk_gfx_sink_present
 void frame();                                      // after the sink's frame
