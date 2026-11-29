@@ -4311,3 +4311,16 @@ queue shots, the player's settings, TAA, 1280x960):
 - The missions' locations, decoded from init.lua's Lua 5.0-layout bytecode, are in playthrough.md: no mission uses
   downtown_day, the dam is c07m03 (the_dam_night), the river is in the day outskirts (chapter 2 and the c10 side
   missions) but play4 never walks to it.
+
+## 2026-11-28 wblur1: motion blur, very subtle (D255 item 7)
+
+- Video Options > Motion Blur (rm::kMotionBlur = 34; run/app/mblur.cpp; docs/hdr-shadows.md "Motion blur"). The motion
+  is TAA's: taa.cpp now follows the camera and redraws matched objects into its velocity target with TAA off too when
+  the blur asks (`rm::motionWanted`, no jitter) and hands over `rm::frameMotion()`; the velocity target's alpha tags
+  skinned draws (2), which the blur takes at a quarter of their own motion and none of the camera's: the Hulk the camera
+  follows stays crisp. Drawn at the first effect between TAA's resolve and HDR's tone map, so the HUD never is.
+- "Very subtle" in numbers: a 1/100 s shutter clamped at 5 px (480 lines) was plainly visible on a wall run and fast
+  pans (112844); 1/120 s, at most 0.35 of a presented frame and 2.5 px at 480 lines leaves a mean 1-2 / 255 change on
+  the fastest frames and nothing on still ones (112857). Cost ~0.03 ms GPU at 1280x960 on studio (112862).
+- play3's replays step the display clock 1/60 s an update (`interp_display_time`), so a replay's blur runs at the 0.35
+  cap; a 30 fps free run (1/30 s an update) takes 0.25.

@@ -444,6 +444,7 @@ HULK_RM_REGISTER_PASS(LensPass);
 
 } // namespace
 
+uint32_t rm::cameraState() { return s_state; }
 // gfx/lens.c's word at each module present (app.cpp's gfx_quality what 0x101)
 extern "C" void hulk_app_lens_state(uint32_t state) { s_rmPass_LensPass.state(state); }
 // gfx/lens.c's subject position (what 0x102 + axis: float bits)

@@ -321,6 +321,55 @@ fs_rm_blur.sc); Depth of Field or Lens Flare on keeps the scene's depth readable
   (rm::hdrSupported; else they are off). The shaders build for metal, spirv and essl; not run on a Linux device yet:
   check with Khronos validation on a city scene with HUD, cars and enemies, and a cutscene.
 
+## Motion blur (mblur.cpp; wblur1, D255)
+
+wblur1, 2026-11-28 (D255 item 7; the user: "Motion blur should be very subtle"). Video Options > Motion Blur
+(`motion_blur`, rm::kMotionBlur = 34, Off (Original) / On, remastered-only, remastered default On; borrows `hdr`'s
+choice strings, fe_options.c k_borrow: one label). Quality Preset: Handheld Battery and Performance Off, Quality and
+Desktop On. Output only; replays, `HULK_INPUT` and `HULK_ROLLTEST` take the faithful Off.
+
+- **Motion.** taa.cpp's: it already follows the world camera (the first room draw's modelview and projection) and draws
+  every matched object (opaque buffer draws that are not rooms: characters, cars, props) again into a velocity target
+  with this and the last presented frame's constants (vs_rm_vel.sh, per vertex). With TAA off the same tracking now runs
+  when the blur asks for it (`rm::motionWanted`): no jitter, no resolve, the camera kept at the point where the resolve
+  would run. `rm::frameMotion()` hands over the reprojection's constants (u_rmTaa0..3, u_rmTaaM), the scene's depth, the
+  velocity target and `reset` (TAA's cut test, plus a camera move of more than 4 units). The velocity target's alpha now
+  tags skinned draws (2; TAA tests > 0.5, so TAA and the temporal upscalers are unchanged).
+- **Shutter.** 1/120 s of the game's time (a quarter of a 1/30 s frame), as a share of each presented frame's motion
+  measured on the display clock (`interp_display_time`), never more than 0.35 of a presented frame: at 30 fps a quarter
+  of the frame, at 60 / 120 fps 0.35 of a shorter frame. Clamped to 2.5 px at 480 lines (5 px at 960), none below 1/8 px
+  at 480 lines (a still picture is the scene's own pixels).
+- **What is blurred.** The world at the frame's first effect, after TAA's resolve (order 22: TAA is 20) and before HDR's
+  tone map (30), so in the scene's light; the game's bloom, the HUD, menus and subtitles (the tail after the effects)
+  never are, nor frames without effects (the front end). None while the letterbox is up (gfx/lens.c's word, bit 0:
+  in-engine cutscenes; their bars would smear) or a movie plays, and none across a cut. A skinned draw takes a quarter
+  of its own motion and none of the camera's, so the Hulk the camera follows stays crisp through turns and leaps.
+- **Shaders.** fs_rm_mbvec.sc writes each pixel's blur (RGBA16F: texels, view depth) from the depth's reprojection or
+  the object's own motion where the velocity target holds it at the scene's depth; fs_rm_mblur.sc gathers 8 taps
+  along it, centred, from a copy of the scene; a tap nearer than the pixel counts only as far as its own blur reaches it
+  (a sharp Hulk never smears into the turning street behind him).
+- **Every AA / upscaler choice.** No AA and MSAA (the scene's depth is resolved for sampling as for AO), TAA, FSR 1, the
+  temporal upscalers and MetalFX: the blur is in the scene before the upscaler reads it; HDR Output's gain map is made
+  after it from the blurred scene. The Motion Blur row keeps the scene's depth readable (QualityPass).
+- **Handles.** Two textures (the scene copy, the blur vectors), their frame buffers and one over the scene's colour;
+  with TAA off, TAA's velocity target (RGBA16F + D24S8). Every declared sampler is bound (s_rmTex1/3 in the vectors,
+  s_rmTex0/1 in the gather).
+- **Knobs.** `HULK_MBLUR=shutter,max px at 480 lines,skinned share,min px,largest share` (0.25, 2.5, 0.25, 0.125, 0.35),
+  `HULK_MBLUR_AB=N`, `HULK_MBLUR_LOG=1`.
+- **Checks** (app 112856 against HEAD control 112841, eb46d80e1). play3:60000 `null` records identical (112843; 112890
+  with every remastered default and the row pinned). Metal play3, 1280x960, aspect 43, `quality_preset=4` (every remastered default, TAA) with the row on: records
+  identical to the control in every run; 0 unbound samplers (`HULK_RM_BIND_CHECK=1 HULK_HUD_RES=2`). Shots against the
+  control (112857, studio, 12 frames 2,600..37,000): still and slow frames within the queue's noise; the fastest
+  (6,000 a wall run in the desert base, 9,200, 18,500 and 26,000 fast city pans) differ by a mean of 1.2-1.9 / 255,
+  2-4% of pixels by more than 8; the Hulk, the HUD and the subtitles keep their pixels (within the queue's noise), the
+  world behind softens by a few pixels. A first tuning (1/100 s, at most 0.6 of a frame, 5 px at 480 lines; 112844)
+  was plainly visible on those frames: halved. The same four frames with no AA + HDR Output on (`HULK_EDR_HEADROOM=4`,
+  112858), MSAA 4x + FSR 1 at 50% (112859), Temporal at 67% (112860) and MetalFX at 50% (112861): records identical,
+  0 unbound, the same picture differences.
+- **Cost** (metal-ab 112862, studio, play3 to 26,000, 1280x960, every remastered default, `HULK_MBLUR_AB=30`, 23,490
+  frames a side): GPU 2.401 -> 2.456 ms (+0.055 by bgfx's timer, which reads ~1.8x high: ~0.03 ms), render thread
+  +0.02 ms. With TAA off the tracking adds the velocity redraws (~30 object draws a frame) too.
+
 ## Checks and cost
 
 - Game state: checkpoint records identical with every setting: play3 on Metal to 34,100 with each option off and on and

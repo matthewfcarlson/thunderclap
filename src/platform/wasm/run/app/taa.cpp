@@ -95,13 +95,18 @@ class TaaPass final : public rm::Pass {
         if (const char* e = getenv("HULK_TAA"))          // (tuning: current frame's weight, clip gamma, sharpen)
             sscanf(e, "%f,%f,%f", &m_alpha, &m_gamma, &m_sharp);
     }
-    bool midFrame() const override { return m_on && !m_abOff; }
+    bool taaOn() const { return m_on && !m_abOff; }
+    // wblur1: the motion blur (mblur.cpp) wants the camera and the objects' motion with TAA off too (no jitter, no
+    // resolve: rm::frameMotion only)
+    bool midFrame() const override { return taaOn() || m_velWant; }
     void sceneBegin(SinkPass&) override
     {
         m_jitter = false;
+        m_track = false;
         m_resolved = false;
         m_haveCam = false;
         m_frameDrawn = 0;
+        m_moReady = false;
         if (!midFrame())
             return;
         uint32_t w = hulk_gfx_sink_target_width(), h = hulk_gfx_sink_target_height();
@@ -110,8 +115,14 @@ class TaaPass final : public rm::Pass {
         m_velView = rm::kNoView;
         if (m_motion && ensureVel(w, h) && (m_velView = rm::newView()) != rm::kNoView)
             rm::viewInto(m_velView, m_vfb, w, h, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH, 0, 1.0f);
-        m_tu = m_tuWant;
+        m_track = true;
         m_maskView = rm::kNoView;
+        if (!taaOn()) {
+            m_tu = false;
+            m_jx = m_jy = 0.0f;
+            return;
+        }
+        m_tu = m_tuWant;
         m_phase = (m_phase + 1) % (m_tu ? m_tuPhases : 8);
         m_jx = (halton(m_phase + 1, 2) - 0.5f) * 2.0f / (float)w;     // (NDC: two units across the target)
         m_jy = (halton(m_phase + 1, 3) - 0.5f) * 2.0f / (float)h;
@@ -121,7 +132,7 @@ class TaaPass final : public rm::Pass {
     {
         if (m_tu && m_resolved && m_maskView != rm::kNoView && p.vertexConstants && rm::passIsScene(p.pass))
             maskDraw(p);
-        if (!m_jitter || m_resolved || p.viewMode != 0 || !p.vertexConstants || !rm::passIsScene(p.pass))
+        if (!m_track || m_resolved || p.viewMode != 0 || !p.vertexConstants || !rm::passIsScene(p.pass))
             return;
         int r = clipRow(p.vertexProgram);
         if (r < 0 || p.vertexConstantCount < (uint32_t)r + 4 || p.vertexConstantCount > kMaxConst)
@@ -134,6 +145,12 @@ class TaaPass final : public rm::Pass {
         m_velPrev = -1;
         if (m_velView != rm::kNoView)
             recordObject(p);
+        if (!m_jitter) {                        // (wblur1: the motion only)
+            m_frameDrawn++;
+            if (m_velPrev >= 0)
+                velocityDraw(p);
+            return;
+        }
         memcpy(m_const, p.vertexConstants, (size_t)p.vertexConstantCount * 16);
         float* x = m_const + 4 * r;
         const float* w = m_const + 4 * (r + 3);
@@ -168,7 +185,7 @@ class TaaPass final : public rm::Pass {
         v.state.depthTest = 1;
         v.state.depthFunc = 3;                              // (lequal)
         v.state.depthWrite = 1;
-        float j[4] = {m_jx, m_jy, 0, 0};
+        float j[4] = {m_jx, m_jy, q.vertexProgram == 1 || q.vertexProgram == 2 ? 1.0f : 0.0f, 0};   // (z: skinned)
         rm::uniform("u_rmPrev", &m_prevConst[o.c0], kVelConst);
         rm::uniform("u_rmVel", j);
         rm::sinkDraw(v, "TAA motion");
@@ -204,6 +221,7 @@ class TaaPass final : public rm::Pass {
         if (!m_resolved)
             m_valid = false;                            // (a frame without a resolve breaks the history)
         m_jitter = false;
+        m_track = false;
         s_frame = nullptr;
         m_prevObjs.swap(m_objs);                        // (this frame's objects are the next one's last frame)
         m_prevConst.swap(m_objConst);
@@ -220,7 +238,7 @@ class TaaPass final : public rm::Pass {
             on = getenv("HULK_TAA_LOG") && atoi(getenv("HULK_TAA_LOG")) > 0;
         return on;
     }
-    bool active() const { return m_jitter && !m_resolved && m_frameDrawn; }
+    bool active() const { return m_track && !m_resolved && m_frameDrawn; }
     // the world camera: the frame's first room draw (unlit fixed function, a world shader, opaque, perspective; its
     // modelview is the view itself) before the jitter, as the reflections and shadows take it
     void takeCamera(const DrawPacket& p)
@@ -307,6 +325,14 @@ class TaaPass final : public rm::Pass {
     }
     void resolve(uint16_t pass)
     {
+        storeMotion();
+        if (!m_jitter) {                        // (wblur1: the motion only: the camera kept for the next frame)
+            m_resolved = true;
+            m_valid = m_haveCam;
+            memcpy(m_prevView, m_view, sizeof m_view);
+            memcpy(m_prevProj, m_proj, sizeof m_proj);
+            return;
+        }
         if (m_tu) {
             prepare(pass);
             return;
@@ -386,6 +412,32 @@ class TaaPass final : public rm::Pass {
         memcpy(m_prevProj, m_proj, sizeof m_proj);
         m_runs++;
         m_late += pass == 0xffff;
+    }
+    // wblur1: this frame's motion (rm::frameMotion) where TAA resolves or would, before the camera is kept
+    void storeMotion()
+    {
+        uint32_t fb = kSinkNone, colour = kSinkNone, depth = kSinkNone, samples = 1;
+        hulk_gfx_sink_scene_handles(&fb, &colour, &depth, &samples);
+        uint32_t w = hulk_gfx_sink_target_width(), h = hulk_gfx_sink_target_height();
+        if (!m_haveCam || depth == kSinkNone || !w || !h)
+            return;
+        bool reset;
+        reprojection(m_mo.u0, m_mo.u1, m_mo.u2, m_mo.u3, m_mo.m, w, h, reset);
+        // (a cut also by the camera's place: more than 4 units between two presented frames)
+        float inv[16], pc[3], pp[3];
+        if (!reset && invAffine(inv, m_view) && invAffine(m_moInv, m_prevView)) {
+            pc[0] = inv[3], pc[1] = inv[7], pc[2] = inv[11];
+            pp[0] = m_moInv[3], pp[1] = m_moInv[7], pp[2] = m_moInv[11];
+            float d2 = (pc[0] - pp[0]) * (pc[0] - pp[0]) + (pc[1] - pp[1]) * (pc[1] - pp[1]) +
+                       (pc[2] - pp[2]) * (pc[2] - pp[2]);
+            if (d2 > 16.0f)
+                reset = true;
+        }
+        m_mo.reset = reset;
+        m_mo.w = w, m_mo.h = h;
+        m_mo.depth = (uint16_t)depth;
+        m_mo.velocity = m_velView != rm::kNoView ? m_vtex : rm::kNoHandle;
+        m_moReady = true;
     }
     // wperf2: the reprojection's constants (as resolve's); false when there is no camera or depth
     bool reprojection(float* u0, float* u1, float* u2, float* u3, float* m, uint32_t w, uint32_t h, bool& reset)
@@ -558,9 +610,15 @@ class TaaPass final : public rm::Pass {
     bool m_tuWant = false;
     uint32_t m_tuPhases = 8;
     static const rm::TemporalFrame* frameReady() { return s_frame; }
+    // wblur1 (mblur.cpp)
+    bool m_velWant = false;
+    const rm::FrameMotion* motion() const { return m_moReady ? &m_mo : nullptr; }
 
   private:
     bool m_on = false, m_jitter = false, m_resolved = false, m_haveCam = false, m_valid = false;
+    bool m_track = false, m_moReady = false;        // (wblur1: the camera and objects followed this frame; motion kept)
+    rm::FrameMotion m_mo = {};
+    float m_moInv[16];
     uint32_t m_phase = 0, m_cur01 = 0, m_drawn = 0, m_frameDrawn = 0, m_frames = 0, m_runs = 0, m_late = 0;
     float m_jx = 0, m_jy = 0, m_alpha = 0.1f, m_gamma = 1.25f, m_sharp = 0.35f;
     float m_const[kMaxConst * 4];
@@ -582,6 +640,8 @@ rm::TemporalFrame* TaaPass::s_frame;
 } // namespace
 
 const rm::TemporalFrame* rm::temporalFrame() { return TaaPass::frameReady(); }
+const rm::FrameMotion* rm::frameMotion() { return s_rmPass_TaaPass.motion(); }
+void rm::motionWanted(bool on) { s_rmPass_TaaPass.m_velWant = on; }
 void rm::temporalWanted(bool on, uint32_t phases)
 {
     s_rmPass_TaaPass.m_tuWant = on;

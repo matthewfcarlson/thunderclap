@@ -26,6 +26,20 @@ const TemporalFrame* temporalFrame();
 // taa.cpp: the upscaler wants temporal inputs next frame (upscale.cpp sets it each presented frame), and the jitter
 // phase count it wants (8 at 1:1 up to 32: FSR 2's 8 x the scale squared)
 void temporalWanted(bool on, uint32_t phases);
+// wblur1 (taa.cpp -> mblur.cpp): the frame's motion where TAA resolves or would (its first effect), with TAA on or
+// off (rm::motionWanted): the reprojection's constants as fs_rm_taa.sc / fs_rm_tumotion.sc take them (u_rmTaa0..3,
+// u_rmTaaM), the scene's depth and the objects' velocity target (rg uv current - last, b view depth, a 1 an object, 2
+// a skinned one; kNoHandle: none). reset: no last frame to move from (a cut, the first frame)
+struct FrameMotion {
+    float u0[4], u1[4], u2[4], u3[4], m[16];
+    uint32_t w, h;
+    uint16_t depth, velocity;
+    bool reset;
+};
+// taa.cpp: this frame's motion (valid in the copy / fx hooks of passes after TAA's, 20, once it ran); else null
+const FrameMotion* frameMotion();
+// taa.cpp: follow the camera and the objects' motion from the next frame on even with TAA off
+void motionWanted(bool on);
 // upscale.cpp: the upscaler of the last presented frame, for the performance overlay
 const char* upscalerName();
 // upscale.cpp (whud1): the texture (RGBA8, the present rectangle's size) the upscaler drew this frame and handed to

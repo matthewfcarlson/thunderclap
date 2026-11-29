@@ -145,7 +145,7 @@ look-only ones (fog, colour grade, vignette, grain, aberration, texture pack, th
 | HDR, Ambient Occlusion | off | on | on | on |
 | HDR Output (macOS EDR only; wedr1) | Off (SDR) | Auto | Auto | Auto |
 | Shadows, Reflections | Original, off | Low, off | High, Low | High, Low |
-| Contact Shadows, Bounce Light, Light Shafts, Lens Flare | off | off | on | on |
+| Contact Shadows, Bounce Light, Light Shafts, Lens Flare, Motion Blur (wblur1) | off | off | on | on |
 | Night Lights, Atmosphere, Particles | off | on | on | on |
 | Windows, Water, Lasting Decals | on | on | on | on |
 | Grass | Original | Blades Low | Blades High | Blades High |

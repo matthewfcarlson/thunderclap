@@ -78,6 +78,7 @@ static void apply_grain(int value) { hulk_wasm_quality_apply(30, value); }
 static void apply_water(int value) { hulk_wasm_quality_apply(31, value); }
 static void apply_light_shafts(int value) { hulk_wasm_quality_apply(32, value); }   /* (wrays1: run/app/rays.cpp) */
 static void apply_hdr_out(int value) { hulk_wasm_quality_apply(33, value); }        /* (wedr1: run/app/edr.cpp) */
+static void apply_motion_blur(int value) { hulk_wasm_quality_apply(34, value); }    /* (wblur1: run/app/mblur.cpp) */
 static void apply_text_spacing(int value) { hulk_wasm_text_spacing_apply(value); }
 static void apply_move_prompts(int value) { hulk_wasm_move_prompts_apply(value); }
 static void apply_tutorial_skip(int value) { hulk_wasm_tutorial_skip_apply(value); }
@@ -126,6 +127,10 @@ static void apply_developer(int value);
  * headroom; paper white, the HUD and the menus stay at SDR white (1 On (EDR); 2 Auto: on where the screen has headroom;
  * 0 Off (SDR), the picture as before). Needs HDR on; elsewhere (Linux, Android) it does nothing. Output only. Auto
  * borrows the Upscaler row's string (fe_options.c game_choice_id).
+ * Motion Blur (wblur1, D255; run/app/mblur.cpp, docs/hdr-shadows.md "Motion blur"): a very subtle per-pixel blur of
+ * the world by the camera's and the objects' motion (a 1/120 s shutter, at most 0.35 of a frame and 5 pixels at 960
+ * lines; the Hulk and the other characters keep a quarter of their own motion and none of the camera's; never the HUD,
+ * menus, cutscenes or movies). Output only. Borrows hdr's choice strings.
  * Windows (wlook0; run/app/windows.cpp, docs/look.md "Interior mapping"): the buildings' window glass shows a room
  * behind it (1: a procedural room per window bay, ray-cast in the fragment shader, lit by day or by a lamp where the
  * game paints the pane lit, the game's reflection over it by Fresnel) instead of the game's painted glass (0). Output
@@ -274,6 +279,8 @@ static port_setting k_settings[] = {
     {"hdr", "HDR", PS_SCREEN_VIDEO, PS_CHOICE, 2, {0, 1}, {"Off (Original)", "On"}, 0, 1, 1, apply_hdr},
     {"hdr_out", "HDR Output", PS_SCREEN_VIDEO, PS_CHOICE, 3, {0, 1, 2}, {"Off (SDR)", "On (EDR)", "Auto"}, 0, 2, 1,
      apply_hdr_out},
+    {"motion_blur", "Motion Blur", PS_SCREEN_VIDEO, PS_CHOICE, 2, {0, 1}, {"Off (Original)", "On"}, 0, 1, 1,
+     apply_motion_blur},
     {"ao", "Ambient Occlusion", PS_SCREEN_VIDEO, PS_CHOICE, 2, {0, 1}, {"Off (Original)", "On"}, 0, 1, 1, apply_ao},
     {"shadows", "Shadows", PS_SCREEN_VIDEO, PS_CHOICE, 3, {0, 1, 2}, {"Original", "Low", "High"}, 0, 2, 1,
      apply_shadows},
@@ -359,6 +366,7 @@ static const struct { const char* key; int v[3]; } k_presets[] = {
     {"decals",         {1,     1,          1}},
     {"hdr",            {0,     1,          1}},
     {"hdr_out",        {0,     2,          2}},       /* (wedr1: Auto; only macOS has EDR) */
+    {"motion_blur",    {0,     0,          1}},       /* (wblur1: ~0.1 ms, but a handheld's screen smears already) */
     {"ao",             {0,     1,          1}},
     {"shadows",        {0,     1,          2}},
     {"windows",        {1,     1,          1}},

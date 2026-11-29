@@ -45,6 +45,7 @@ enum Quality : uint32_t {
     kWater,                               // wwater1 (water.cpp, docs/water.md): 0 the game's flat water, 1 enhanced
     kLightShafts,                         // wrays1 (rays.cpp, docs/light-shafts.md): 0 off, 1 the sun's shafts, lamp cones
     kHdrOutput,                           // wedr1 (edr.cpp, docs/hdr-shadows.md "HDR output"): 0 SDR, 1 EDR, 2 auto
+    kMotionBlur,                          // wblur1 (mblur.cpp, docs/hdr-shadows.md "Motion blur"): 0 off, 1 subtle
     kQualityCount
 };
 struct Settings {
@@ -164,6 +165,9 @@ void drawTail(uint16_t& view, uint16_t fb, uint32_t w, uint32_t h, float sx, flo
 
 // the Fog row (port_settings.c fog): 0 the game's, 1 reduced, 2 off
 int fogSetting();
+// lens.cpp: gfx/lens.c's word at the last present (bit 0 the letterbox, 1 a scripted camera, 2 no controller slot,
+// 8..15 / 16..23 the camera's shake)
+uint32_t cameraState();
 
 // a runner shader (run/app/shaders, tools/rm_shaders.py) by name for the renderer's profile; kNoView (0xffff): none
 uint16_t loadShader(const char* name);
