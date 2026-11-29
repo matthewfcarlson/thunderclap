@@ -4441,3 +4441,31 @@ queue shots, the player's settings, TAA, 1280x960):
   state at the game-clock shot are identical at every rate. HULK_RM_BIND_CHECK=1 HULK_HUD_RES=2: 0 unbound (113032).
 - play3:60000 null against a HEAD control (113031 vs 113020): records identical. coop_loop.sh (3 peers) PASS with its
   new check that every guest takes the host's seed.
+
+## 2026-11-29 wcrowd1: Density and Military Response (D257c)
+
+- How the game decides its crowds (docs/density.md): every count is script tuning handed to fixed C++ lists. The
+  ambient bindings `amb_SetMaxActiveCivilianCount` 0x79370 (<= 20: CAmbientsManager's 20-entry civilian list),
+  `amb_SetMaxTotalVehicleCount` 0x79440 (<= 20, rescales the per-type counts), `amb_SetMaxActiveVehicleCount` 0x79420 (<=
+  the pool) and `amb_SetMaxActiveCattleCount` 0x7abc0 (<= 10); downtown asks 10 pedestrians, a pool of 18, 7 moving.
+  Pedestrians thin out as characters / DAT_0049b894 (8). The heat (`ers`, Lua) answers in free roam with waves added to
+  the location's `cloud` and `strike_team` encounter generators (min = max = total; police first, then army); the
+  generator spawns while fewer than min live, up to max, within total. The character cap is CActorManager +0x32c = 9
+  (constructor 0x25a90; no script sets it): after every spawn 0x2b590 kills the lowest-priority expendable beyond it,
+  so co-op Hulks (never expendable) each take one of the 9.
+- The rows (gfx/density.c): entry hooks on the four bindings and on CEncounterGenerator's add 0x1f93e0 scale the
+  scripts' values x1.5 / x2 within the game's limits, and the cap (and the pedestrians' share) follows Military Response
+  before every UpdateSimulation: 1 + 8k + extra Hulks. Mission generators keep their counts. The hooks keep the scripts'
+  values in hulk_game_state, so a Density change re-sends them at once. 4 new strings (Military borrows Density's).
+- Tests (app 113146; control 113103): play3:60000 null records identical to HEAD (113147; earlier builds 113109,
+  113121); remastered=1 with the rows Original: the reference's usual divergences only (113122). Levels from a city frame
+  (HULK_DENSITY_FROM): play3 to 60,000 / 30,000 and play4 to 91,500 at More and Lots with no out-of-memory spin or
+  hang (113123/113124, 113149/113150, 113155: police wave 2+1+1 -> 4+2+2, characters 10 of 17).
+  HULK_ROLLDEEP 20-frame rollbacks at Lots: play3 20,000-20,600 601 identical (113125), play4's fight 56,900-57,700
+  801 identical (113151). Co-op coop:12000:3 at Lots with HULK_COOP_MISPREDICT=7: ok, no desync, ~850-1,100
+  rollbacks a peer (113152). Metal 1280x960 Desktop shots at each level (113135-113137; build/wcrowd1/crops) and
+  HULK_RM_BIND_CHECK=1 HULK_HUD_RES=2: 0 unbound (113137). Costs in docs/density.md section 4.
+- A replay with a game-changing row on leaves the recording's path within a few hundred frames and later stands still
+  (a mission waiting on the recorded inputs), so tests take the rows from a city frame and judge counts, heaps and
+  hashes, not records.
+

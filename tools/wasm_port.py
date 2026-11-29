@@ -868,7 +868,13 @@ GFX_APP_HOOKS = {0x000df9e0: "ffh_hulk_app_fe_callback", 0x000f8e70: "ffh_hulk_a
                  0x001f6cd0: "ffh_hulk_app_world_hit", 0x0027d4f0: "ffh_hulk_app_prop_event",
                  # the string table (fe_options.c, wstr1): FEThings' set-up, which sizes it (called from another TU,
                  # 0x000fc060), and its loader (called from 0x000dddf0's TU)
-                 0x000dddc0: "ffh_hulk_app_fe_strings", 0x000f7a80: "ffh_hulk_app_fe_strings_load"}
+                 0x000dddc0: "ffh_hulk_app_fe_strings", 0x000f7a80: "ffh_hulk_app_fe_strings_load",
+                 # Density / Military Response (src/platform/wasm/gfx/density.c, wcrowd1): the scripts' ambient caps
+                 # (amb_SetMaxActiveCivilianCount, ...TotalVehicleCount, ...ActiveVehicleCount, ...ActiveCattleCount,
+                 # bound to Lua: called through ff_dispatch) and CEncounterGenerator's add (from 0x001fdc90's TU)
+                 0x00079370: "ffh_hulk_app_amb_civilians", 0x00079440: "ffh_hulk_app_amb_vehicles_total",
+                 0x00079420: "ffh_hulk_app_amb_vehicles_active", 0x0007abc0: "ffh_hulk_app_amb_cattle",
+                 0x001f93e0: "ffh_hulk_app_enc_add"}
 # site hooks of the app (a call inside its own TU, which an entry hook misses): Brief Move Prompts
 # (src/platform/wasm/gfx/hud_prompt.c, wprompt1): HUDOverlay::vfunc_4's call of the button hint's draw FUN_000cf740
 GFX_APP_SITE_HOOKS = {(0x000d05f0, 0x000cf740): "ffh_hulk_app_hud_prompt"}

@@ -31,7 +31,9 @@ void hulk_wasm_coop_apply(int value);                                   /* coop.
 void hulk_wasm_comic_skins_apply(int value);                            /* skins.c: comic skins (wskin1) */
 uint32_t hulk_wasm_texture_pack_list(char* buf, uint32_t cap);          /* gfx.c: the installed packs' names */
 void hulk_wasm_quality_apply(int what, int value);                      /* gfx.c: the runner's passes (wr2) */
-void hulk_wasm_text_spacing_apply(int value);                           /* text_spacing.c: glyph advances (wtext2) */
+void hulk_wasm_text_spacing_apply(int value);
+void hulk_wasm_density_apply(int value);                                 /* density.c: the ambient caps (wcrowd1) */
+void hulk_wasm_military_apply(int value);                                /* density.c: the ERS waves, the character cap */                           /* text_spacing.c: glyph advances (wtext2) */
 void hulk_wasm_move_prompts_apply(int value);                           /* hud_prompt.c: the HUD's move prompt (wprompt1) */
 uint32_t hulk_wasm_plat_kind(void);                                     /* gfx.c: 0 macOS, 1 Linux, 2 Android (wperf3) */
 
@@ -332,6 +334,14 @@ static port_setting k_settings[] = {
      apply_tutorial_skip},
     {"remaster_moves", "Traversal Moves", PS_SCREEN_GAMEPLAY, PS_ONOFF, 2, {0, 1}, {"Off", "On"}, 0, 1, 1,
      apply_traversal},
+    /* (wcrowd1, D257c; density.c, docs/density.md) the scripts' traffic, pedestrian and cattle caps x1.5 / x2 (the
+     * game's own lists: 20 civilians, 20 vehicles, 10 cows), and the heat response's (ERS strike team) waves x1.5 / x2
+     * with the character cap (9) grown to match. They change the game: per session. Military's choices are
+     * Density's strings (fe_options.c game_choice_id); "Original" is char_light's. */
+    {"density", "Density", PS_SCREEN_GAMEPLAY, PS_CHOICE, 3, {0, 1, 2}, {"Original", "More", "Lots"}, 0, 1, 1,
+     hulk_wasm_density_apply},
+    {"military", "Military Response", PS_SCREEN_GAMEPLAY, PS_CHOICE, 3, {0, 1, 2}, {"Original", "More", "Lots"}, 0, 0,
+     1, hulk_wasm_military_apply},
     /* (wskin1, D250) a comic book whose reward is a skin's code unlocks and wears it; a loaded save's comics unlock
      * theirs (skins.c). Changes the game: per session. Choices show the game's own On/Off strings (fe_options.c). */
     {"comic_skins", "Auto-Apply Comic Skins", PS_SCREEN_GAMEPLAY, PS_ONOFF, 2, {0, 1}, {"Off", "On"}, 0, 1, 1,
@@ -367,7 +377,8 @@ enum { N_SETTINGS = sizeof k_settings / sizeof k_settings[0] };
  * are tuned from docs/performance.md's measured costs (M3 Air) by pixels and GPU throughput (Steam Deck ~0.45x, Z2
  * Extreme ~0.9x, Adreno 740 ~0.55x, Mali-G710 ~0.3x): docs/performance.md "Quality presets" has the table. Rows that
  * change the game (aspect, draw distance, text spacing...) and the look-only rows (fog, grade, vignette, grain,
- * aberration, texture pack, the overlay) are never a preset's. */
+ * aberration, texture pack, the overlay) are never a preset's, except Density, whose cost is the update's CPU
+ * (wcrowd1); Military Response is difficulty, never a preset's. */
 enum { PRESET_CUSTOM, PRESET_BATTERY, PRESET_PERFORMANCE, PRESET_QUALITY, PRESET_DESKTOP, PRESETS };
 static const struct { const char* key; int v[3]; } k_presets[] = {
     /*                 Battery Performance Quality */
@@ -404,6 +415,7 @@ static const struct { const char* key; int v[3]; } k_presets[] = {
     {"lens_flare",     {0,     0,          1}},
     {"dof",            {0,     1,          1}},
     {"hud_res",        {1,     1,          1}},
+    {"density",        {0,     1,          1}},       /* (wcrowd1: the one game row here: CPU per update, docs/density.md) */
 };
 enum { N_PRESET_ROWS = sizeof k_presets / sizeof k_presets[0] };
 
@@ -651,7 +663,7 @@ void hulk_settings_load(void) {
  * session, wplay4) the menus leave them at their pinned values, so a session's menu presses replay the same */
 static int changes_game(const port_setting* s) {
     static const char* keys[] = {"aspect", "hud_frame", "draw_distance", "tutorial_skip", "remaster_moves", "developer",
-                                 "text_spacing", "comic_skins", "coop_skin"};
+                                 "text_spacing", "comic_skins", "coop_skin", "density", "military"};
     for (unsigned k = 0; k < sizeof keys / sizeof keys[0]; k++)
         if (!strcmp(s->key, keys[k])) return 1;
     return is_developer(s);
