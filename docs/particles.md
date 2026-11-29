@@ -32,8 +32,10 @@ dust cloud against the alley wall and the street), and a flash whose sprite reac
   so at the frame's first such draw the pass splits the world pass (`rm::viewsHere`) and copies the scene's depth so
   far into an R32F target (R16F where R32F can't be drawn) as linear camera depth (fs_rm_softdepth.sc, the world
   projection from `rm::frameCamera`; nothing drawn: 65,000). One copy a frame, one target of the scene's size.
-- **The program.** vs_px_ff (the faithful fixed-function transform) + fs_px_soft: the faithful generic combiner
-  (shaders/vp/fs_vp_stage.sh, stages from u_pddiFrag), alpha test and fog unchanged, then
+- **The program.** vs_px_ff (the faithful fixed-function transform) + shaders/px_soft.sh over the faithful combiner
+  (shaders/vp/fs_vp_stage.sh): wbatt1, fs_pxsoft_<hash> for the `simple` shader's five combiner keys, the stages as
+  constants as the faithful fs_cmb_<hash> has them; fs_px_soft, the generic combiner (stages from u_pddiFrag), for any
+  other key. Alpha test and fog unchanged, then
   - coverage x smoothstep((scene depth - sprite depth) / 1.0 unit) (the soft edge where it meets the scene) x
     smoothstep((sprite depth - 0.4) / 1.6) (near the camera);
   - smoke and dust (not additive) lit, at the combiner's output where the pixel shows: darkened by up to 30% in the sun's shadow (the shadow pass's atlas, a wide
@@ -89,6 +91,8 @@ On the M3 Air (~4x less GPU) that is ~1 ms on smoky frames, within the remastere
 - `HULK_SOFT=fade,nearStart,nearLength,cityLight,shadow,additiveHdrGain` (defaults 1, 0.4, 1.6, 0.35, 0.3, 0.6)
 - `HULK_SOFT_LOG=1`: soft draws, depth copies and rejected (not facing) draws every 300 frames
 - `HULK_SOFT_AB=N`: the pass off and on in turns of N presented frames, with its GPU cost line (`metal-ab`)
+- `HULK_SOFT_DBG=1|2|4` (wbatt1, cost probes): 1 the split and depth copy without the program swap, 2 the same with a
+  16x16 copy, 4 the program without a fresh copy (the picture is wrong in all three)
 
 ## Checking on Linux (Vulkan)
 

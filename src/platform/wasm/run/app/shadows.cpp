@@ -23,6 +23,7 @@
 #include <string.h>
 
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include <bgfx/bgfx.h>
@@ -137,8 +138,15 @@ class ShadowPass final : public rm::Pass {
             b.c[k] = 0.5f * (lo[k] + hi[k]), r2 += 0.25f * (hi[k] - lo[k]) * (hi[k] - lo[k]);
         b.r = sqrtf(r2);
         m_bounds[sinkBuffer] = b;
+        if (m_farDrawn.count(sinkBuffer))               // (wbatt1: a room in the kept far map changed)
+            m_farDirty = true;
     }
-    void buffersDropped(uint32_t sinkBuffer) override { m_bounds.erase(sinkBuffer); }
+    void buffersDropped(uint32_t sinkBuffer) override
+    {
+        m_bounds.erase(sinkBuffer);
+        if (m_farDrawn.count(sinkBuffer))               // (wbatt1: a room in the kept far map went)
+            m_farDirty = true;
+    }
     void packet(DrawPacket& p) override
     {
         // the game's stencil shadow: its darkening quad (a stencil-tested, blended draw) is hidden
@@ -166,6 +174,7 @@ class ShadowPass final : public rm::Pass {
     void frame() override
     {
         abCost();
+        farAbCost();
         if (logOn() && ++m_frames % 300 == 0) {
             fprintf(stderr, "hulk-app: shadows: %.1f casters a frame (%.1f world; %.1f cascade draws culled; far map %.1f, "
                     "%.1f culled), sun %.2f %.2f %.2f (%s)\n", m_casts / 300.0, m_worldCasts / 300.0, m_culled / 300.0,
@@ -174,14 +183,18 @@ class ShadowPass final : public rm::Pass {
             fprintf(stderr, "hulk-app: shadows: reuse: %u presents reused, %u drew the static layer; %.1f casters "
                     "a reused present (%.1f skipped)\n", m_nReuse, m_nSplit, m_nReuse ? m_reuseCasts / m_nReuse : 0.0,
                     m_nReuse ? m_reuseSkips / m_nReuse : 0.0);
+            fprintf(stderr, "hulk-app: shadows: far map drawn anew %u times in 300 frames (%u not covering, %u sun, %u "
+                    "rooms gone, %u age), %.1f rooms kept a frame\n", m_farRedraws, m_farWhy[0], m_farWhy[1], m_farWhy[2],
+                    m_farWhy[3], m_farKept / 300.0);
             m_casts = m_worldCasts = m_culled = m_farCasts = m_farCulled = 0;
             m_nReuse = m_nSplit = 0, m_reuseCasts = m_reuseSkips = 0;
+            m_farRedraws = m_farWhy[0] = m_farWhy[1] = m_farWhy[2] = m_farWhy[3] = 0, m_farKept = 0;
         }
         // winterp2: the record of what this update's last present drew stands for the next update's in-between presents
         if (m_mode == kSplit && m_ready && m_haveViews && m_atlas.fb != rm::kNoHandle && m_static.fb != rm::kNoHandle) {
             std::swap(m_rec, m_next);
             m_cacheSerial = m_rec.serial();
-            m_farCached = m_farOn && m_farSet;
+            m_farCached = m_farOn && m_farHas;          // (wbatt1: the kept map, whether drawn into this time or not)
             m_nSplit++;
         } else if (m_mode == kReuse && m_ready) {
             m_nReuse++;
@@ -342,21 +355,54 @@ class ShadowPass final : public rm::Pass {
         }
         // wrays2: the far map, one coarse square from the cascades' reach to the shafts' far end (rows u, v, depth and
         // the depth bias, camera space)
-        if (m_farOn && m_farEnd > splits[m_cascades] + 1.0f && m_farMap.ensure(kFarSize, kFarSize, bgfx::TextureFormat::D16)) {
+        // wbatt1: the map is kept in world space from frame to frame (only rooms new to it are drawn into it) while its
+        // square still holds the far slice of the view, the sun has not turned and none of its rooms changed or went;
+        // it is drawn anew otherwise. The square is kFarDraw / kFarSize of the slice's (the same texel as a square of
+        // kFarSize just holding it), which leaves the slice room to move and turn (HULK_RAYS_FARCACHE=0: drawn anew
+        // at every fit, as before)
+        if (m_farOn && m_farEnd > splits[m_cascades] + 1.0f && m_farMap.ensure(kFarDraw, kFarDraw, bgfx::TextureFormat::D16)) {
             float n = splits[m_cascades], f = m_farEnd, mid = 0.5f * (n + f);
             V3 centre = v3(cam.x + fwd.x * mid, cam.y + fwd.y * mid, cam.z + fwd.z * mid);
             float hx = f * m_tanX, hy = f * m_tanY, R = ceilf(sqrtf(0.25f * (f - n) * (f - n) + hx * hx + hy * hy));
-            float texel = 2.0f * R / kFarSize;
-            m_farR = R;
-            float cx = floorf(dot(centre, right) / texel) * texel, cy = floorf(dot(centre, up2) / texel) * texel;
-            float zr = R + 250.0f, cz = dot(centre, s);
-            m_farWr[0] = Row{v3(right.x / R, right.y / R, right.z / R), -cx / R};
-            m_farWr[1] = Row{v3(up2.x / R, up2.y / R, up2.z / R), -cy / R};
-            m_farWr[2] = Row{v3(s.x / (2 * zr), s.y / (2 * zr), s.z / (2 * zr)), (zr - cz) / (2 * zr)};
-            m_farConsts[3][0] = n;                                    // (where the far map takes over)
-            m_farConsts[3][1] = f;
-            m_farConsts[3][2] = 1.5f * texel / (2.0f * zr);          // (the depth bias: a texel and a half)
-            m_farConsts[3][3] = 0.0f;
+            int why = -1;
+            if (!farCache() || !m_farValid || m_farN != n || m_farF != f || m_farTex != m_farMap.tex)
+                why = 4;
+            else if (m_farDirty)
+                why = 2;
+            else if (m_farAge >= kFarMaxAge)
+                why = 3;
+            else if (dot(s, m_farSun) < kFarSunCos)
+                why = 1;
+            else {
+                // (the slice's sphere inside the kept square, across it and along the sun)
+                float x = dot(centre, m_farRight) - m_farC[0], y = dot(centre, m_farUp) - m_farC[1];
+                float z = dot(centre, m_farSun) - m_farC[2];
+                if (fabsf(x) + R > m_farR || fabsf(y) + R > m_farR || fabsf(z) + R > m_farR)
+                    why = 0;
+            }
+            if (why >= 0) {
+                float texel = 2.0f * R / kFarSize, Rd = 0.5f * texel * kFarDraw, zr = Rd + 250.0f;
+                m_farC[0] = floorf(dot(centre, right) / texel) * texel;
+                m_farC[1] = floorf(dot(centre, up2) / texel) * texel;
+                m_farC[2] = dot(centre, s);
+                m_farR = Rd;
+                m_farSun = s, m_farRight = right, m_farUp = up2;
+                m_farN = n, m_farF = f, m_farTex = m_farMap.tex;
+                m_farWr[0] = Row{v3(right.x / Rd, right.y / Rd, right.z / Rd), -m_farC[0] / Rd};
+                m_farWr[1] = Row{v3(up2.x / Rd, up2.y / Rd, up2.z / Rd), -m_farC[1] / Rd};
+                m_farWr[2] = Row{v3(s.x / (2 * zr), s.y / (2 * zr), s.z / (2 * zr)), (zr - m_farC[2]) / (2 * zr)};
+                m_farConsts[3][0] = n;                                    // (where the far map takes over)
+                m_farConsts[3][1] = f;
+                m_farConsts[3][2] = 1.5f * texel / (2.0f * zr);          // (the depth bias: a texel and a half)
+                m_farConsts[3][3] = 0.0f;
+                m_farValid = true, m_farDirty = false, m_farHas = false, m_farClear = true, m_farAge = 0;
+                m_farDrawn.clear();
+                m_farRedraws++;
+                if (why < 4)
+                    m_farWhy[why]++;
+            } else {
+                m_farAge++;
+            }
         } else {
             m_farOn = false;
         }
@@ -593,12 +639,18 @@ class ShadowPass final : public rm::Pass {
                 return;
             }
         }
+        if (farCache() && !m_farDrawn.insert(p.vertexBuffer).second) {  // (wbatt1: already in the kept map)
+            m_farKept++;
+            return;
+        }
         if (!m_farViewSet) {
             m_farSet = m_farViewSet = true;
             bgfx::setViewFrameBuffer(m_farView, bgfx::FrameBufferHandle{m_farMap.fb});
             bgfx::setViewMode(m_farView, bgfx::ViewMode::Sequential);
-            bgfx::setViewRect(m_farView, 0, 0, (uint16_t)kFarSize, (uint16_t)kFarSize);
-            bgfx::setViewClear(m_farView, m_mode == kReuse ? BGFX_CLEAR_NONE : BGFX_CLEAR_DEPTH, 0, 1.0f, 0);
+            bgfx::setViewRect(m_farView, 0, 0, (uint16_t)kFarDraw, (uint16_t)kFarDraw);
+            // (wbatt1: cleared once a map, when its first room is drawn; HULK_RAYS_FARCACHE=0: at every fit)
+            bgfx::setViewClear(m_farView, m_farClear ? BGFX_CLEAR_DEPTH : BGFX_CLEAR_NONE, 0, 1.0f, 0);
+            m_farClear = false;
             bgfx::setViewTransform(m_farView, nullptr, nullptr);
             rm::touch(m_farView);
         }
@@ -606,6 +658,8 @@ class ShadowPass final : public rm::Pass {
         rm::uniform("u_rmCast", &m_castFar[0][0], 4);
         rm::sinkDraw(q, "shadow casters");
         m_farCasts++;
+        m_farAbFrameCasts++;
+        m_farHas = true;
     }
 
   public:
@@ -629,7 +683,7 @@ class ShadowPass final : public rm::Pass {
     // wrays2: the far map's rows (null: none this frame)
     const float* farConstants(uint16_t* map) const
     {
-        if (!m_level || m_abOff || !m_ready || !m_farOn || !m_farSet || m_farMap.tex == rm::kNoHandle)
+        if (!m_level || m_abOff || !m_ready || !m_farOn || !m_farValid || !m_farHas || m_farMap.tex == rm::kNoHandle)
             return nullptr;
         *map = m_farMap.tex;
         return &m_farConsts[0][0];
@@ -713,13 +767,61 @@ class ShadowPass final : public rm::Pass {
     struct Sphere { float c[3], r; };
     std::unordered_map<uint32_t, Sphere> m_bounds;
     float m_R[2] = {1, 1};
-    // wrays2: the light shafts' far map
-    static const uint32_t kFarSize = 1024;
+    // wrays2: the light shafts' far map (wbatt1: kept in world space; kFarSize the texels a square just holding the
+    // far slice would have, kFarDraw the map's)
+    static const uint32_t kFarSize = 1024, kFarDraw = 1152, kFarMaxAge = 900;
+    static constexpr float kFarSunCos = 0.99999f;     // (~0.25 degrees)
+    bool farCache() const
+    {
+        static int on = -1;
+        if (on < 0)
+            on = !getenv("HULK_RAYS_FARCACHE") || atoi(getenv("HULK_RAYS_FARCACHE")) != 0;
+        return on && !m_farAbOff;
+    }
+    // HULK_FARMAP_AB=N: the kept far map off and on in turns of N presented frames (GPU, render thread, far casts)
+    void farAbCost()
+    {
+        static int n = -1;
+        if (n < 0)
+            n = getenv("HULK_FARMAP_AB") ? atoi(getenv("HULK_FARMAP_AB")) : 0;
+        if (n <= 0)
+            return;
+        const bgfx::Stats* st = bgfx::getStats();
+        int i = m_farAbOff ? 0 : 1;
+        if (st && m_farAbFrame > 2 && st->gpuTimerFreq > 0 && st->gpuTimeEnd > st->gpuTimeBegin) {
+            m_farAbGpu[i] += 1e3 * (double)(st->gpuTimeEnd - st->gpuTimeBegin) / (double)st->gpuTimerFreq;
+            m_farAbCpu[i] += 1e3 * (double)(st->cpuTimeEnd - st->cpuTimeBegin) / (double)st->cpuTimerFreq;
+            m_farAbCasts[i] += m_farAbFrameCasts;
+            m_farAbN[i]++;
+        }
+        m_farAbFrameCasts = 0;
+        if (++m_farAbFrame >= (unsigned)n) {
+            m_farAbFrame = 0;
+            m_farAbOff = !m_farAbOff;
+            if (++m_farAbTurns % 20 == 0 && m_farAbN[0] && m_farAbN[1])
+                fprintf(stderr, "hulk-app: far map cache cost: GPU %.3f ms off, %.3f ms on; render thread %.3f / %.3f ms; "
+                        "far casts %.1f / %.1f (%u / %u frames, %ux%u)\n", m_farAbGpu[0] / m_farAbN[0],
+                        m_farAbGpu[1] / m_farAbN[1], m_farAbCpu[0] / m_farAbN[0], m_farAbCpu[1] / m_farAbN[1],
+                        m_farAbCasts[0] / m_farAbN[0], m_farAbCasts[1] / m_farAbN[1], m_farAbN[0], m_farAbN[1],
+                        st ? (unsigned)st->width : 0, st ? (unsigned)st->height : 0);
+        }
+    }
+    bool m_farAbOff = false;
+    unsigned m_farAbFrame = 0, m_farAbTurns = 0, m_farAbN[2] = {0, 0}, m_farAbFrameCasts = 0;
+    double m_farAbGpu[2] = {0, 0}, m_farAbCpu[2] = {0, 0}, m_farAbCasts[2] = {0, 0};
     bool m_farOn = false, m_farSet = false;
     uint16_t m_farView = 0;
     float m_farEnd = 0, m_farR = 1, m_castFar[4][4] = {}, m_farConsts[4][4] = {};
     rm::Target m_farMap;
-    double m_farCasts = 0, m_farCulled = 0;
+    double m_farCasts = 0, m_farCulled = 0, m_farKept = 0;
+    // wbatt1: the kept map: what its square (world rows m_farWr) was drawn for, its centre in the sun's axes, the rooms
+    // in it
+    bool m_farValid = false, m_farDirty = false, m_farHas = false, m_farClear = true;
+    V3 m_farSun = v3(0, -1, 0), m_farRight = v3(1, 0, 0), m_farUp = v3(0, 0, 1);
+    float m_farC[3] = {0, 0, 0}, m_farN = 0, m_farF = 0;
+    uint16_t m_farTex = rm::kNoHandle;
+    unsigned m_farAge = 0, m_farRedraws = 0, m_farWhy[4] = {0, 0, 0, 0};
+    std::unordered_set<uint32_t> m_farDrawn;
 };
 HULK_RM_REGISTER_PASS(ShadowPass);
 

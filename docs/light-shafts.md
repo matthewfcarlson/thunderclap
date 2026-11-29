@@ -68,6 +68,13 @@ Two common ways to draw light shafts:
   view), at 0.35 of a near shadowed step, at most 10% (both x0.3 at night), and the map fades to lit over its last
   quarter. So a canyon rim's or a tower's shadow in the distant air reads as a faint darker band instead of stopping
   at 150 units (60 on Low).
+- **The far map is kept** (wbatt1, docs/performance.md section 12). It is drawn in world space (a 1152 square of the
+  same ~0.8 unit texels, so the far slice of the view can move ~12% of its radius and turn ~10 degrees inside it) and
+  kept from frame to frame: only a room not yet in it is drawn into it (no clear), and its rows are taken to camera
+  space every frame. It is drawn anew when the slice leaves the square, the sun turns more than ~0.25 degrees, a room
+  in it is re-written or dropped, or after 900 frames. play3 at 1920x1200: the far casters fell from ~125 to ~5 a
+  frame (anew 5-50 times in 300 frames while the Hulk runs through the city). `HULK_RAYS_FARCACHE=0` draws it anew every
+  frame (as before); `HULK_FARMAP_AB=N` times the two in turns; `HULK_SHADOW_LOG=1` counts redraws by cause.
 
 ## 2a. Smoke and dust in the light (wrays2)
 
@@ -159,6 +166,7 @@ translucent draw.
 
 - The smoke scatters the key light and the city/fire lights at the card (three points along the ray for the shadow),
   not the shafts' march itself: a cloud does not cast a shaft of its own or shadow the air behind it.
-- The far map holds the world's rooms only (no characters, props or cars past the reach) and is redrawn every frame
-  (its casters cost ~0.09 ms of render thread); a cached far map in world space would make it nearly free.
+- The far map holds the world's rooms only (no characters, props or cars past the reach); since wbatt1 it is kept in
+  world space and holds every room drawn into it since it was last drawn anew (a room behind the camera still shadows
+  the air in front of it).
 - Not run on Linux (Vulkan) or Android; the shaders build for spirv and essl.

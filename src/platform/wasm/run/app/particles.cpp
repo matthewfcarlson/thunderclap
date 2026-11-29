@@ -4,10 +4,11 @@
 // vertices already in camera space, fixed function, unlit, shader "simple", blended src-alpha / inv-src-alpha for smoke
 // and dust, one / one for fire and flashes, depth tested without depth writes), drawn in the world's pass after its
 // opaque traversal. Drawn flat, a sprite ends in a hard line where it cuts the ground or a wall. This pass gives those
-// draws the runner's program vs_px_ff + fs_px_soft (the faithful generic combiner, fog and alpha test, shaders/
-// fs_px_soft.sc), which fades a sprite's coverage where the scene behind it is near (a linear-depth copy of the scene
-// taken at the frame's first such draw, before the rest of the world pass) and near the camera, and lights the smoke:
-// a little darker in the sun's shadow (softly) (the shadow pass's atlas) and lit by the Night Lights' city lights as a volume. Additive
+// draws the runner's program vs_px_ff + fs_pxsoft_<combiner> (the faithful combiner with its stages as constants, fog
+// and alpha test; fs_px_soft with the generic combiner for other keys; shaders/px_soft.sh), which fades a sprite's
+// coverage where the scene behind it is near (a linear-depth copy of the scene taken at the frame's first such draw,
+// before the rest of the world pass) and near the camera, and lights the smoke: a little darker in the sun's shadow
+// (softly) (the shadow pass's atlas) and lit by the Night Lights' city lights as a volume. Additive
 // sprites take no light (they are light) and, under HDR, a gain below 1 so a big flash no longer whites out the frame.
 //
 // Only draws whose first triangle faces the camera are taken (a billboard): a decal or a trail lying on a surface would
@@ -17,6 +18,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include <unordered_map>
 
 #include <bgfx/bgfx.h>
 
@@ -70,20 +73,22 @@ class ParticlesPass final : public rm::Pass {
         }
         if (!sprite(p))
             return;
-        if (!m_copied && !copyDepth())
+        static const int dbg = getenv("HULK_SOFT_DBG") ? atoi(getenv("HULK_SOFT_DBG")) : 0;   // (wbatt1: cost probes)
+        if (!m_copied && (!(dbg & 4) || m_depth.tex == rm::kNoHandle) && !copyDepth(dbg))
+            return;
+        if (dbg & 3)
             return;
         if (m_depth.tex == rm::kNoHandle)
             return;
-        uint16_t prog = rm::program("vs_px_ff", "fs_px_soft");
+        uint16_t prog = programFor(p);
         if (prog == rm::kNoHandle)
             return;
         p.pipeline = prog;
-        m_prog = prog;
         m_draws++;
     }
     void draw(const DrawPacket& p) override
     {
-        if (!m_on || m_abOff || p.pipeline != m_prog || m_prog == rm::kNoHandle)
+        if (!m_on || m_abOff || !mine(p.pipeline))
             return;
         bind(p);
     }
@@ -99,11 +104,38 @@ class ParticlesPass final : public rm::Pass {
     // wlinux2: a copy of one of our draws submitted again by another pass: the samplers bound again
     void rebind(const DrawPacket& q)
     {
-        if (m_on && m_prog != rm::kNoHandle && q.pipeline == m_prog)
+        if (m_on && mine(q.pipeline))
             bind(q);
     }
 
   private:
+    // wbatt1: the program for the draw's combiner: the `simple` shader's keys have one each with the stages as constants
+    // (fs_pxsoft_<hash>, as the faithful fs_cmb_<hash>), others the generic combiner (fs_px_soft); the generic one
+    // samples all four stages and branches on each, which was most of the pass's cost
+    uint16_t programFor(const DrawPacket& p)
+    {
+        uint32_t key = p.generic ? 0 : p.combinerHash;
+        auto it = m_progs.find(key);
+        if (it != m_progs.end())
+            return it->second;
+        uint16_t prog = rm::kNoHandle;
+        if (key) {
+            char fs[32];
+            snprintf(fs, sizeof fs, "fs_pxsoft_%08x", key);
+            prog = rm::program("vs_px_ff", fs);
+        }
+        if (prog == rm::kNoHandle)
+            prog = rm::program("vs_px_ff", "fs_px_soft");
+        m_progs[key] = prog;
+        if (prog != rm::kNoHandle && prog < sizeof m_mine)
+            m_mine[prog] = true;
+        if (getenv("HULK_SOFT_LOG"))
+            fprintf(stderr, "hulk-app: particles: combiner %08x%s -> program %u\n", key, p.generic ? " (generic)" : "",
+                    prog);
+        return prog;
+    }
+    bool mine(uint32_t pipeline) const { return pipeline < sizeof m_mine && m_mine[pipeline]; }
+
     // a particle sprite of the world's pass (see the header)
     bool sprite(const DrawPacket& p)
     {
@@ -146,7 +178,7 @@ class ParticlesPass final : public rm::Pass {
     }
 
     // the scene's depth so far as linear camera depth (R32F, else R16F), in a view before the rest of the world pass
-    bool copyDepth()
+    bool copyDepth(int dbg)
     {
         m_copied = true;                                // (one try a frame)
         float view[3][4], inv[3][3], P[16];
@@ -173,7 +205,7 @@ class ParticlesPass final : public rm::Pass {
             return false;
         m_w = w, m_h = h;
         float a[4] = {P[10], P[11], P[14], P[15]};       // (c6.z, c6.w, c7.z, c7.w)
-        rm::viewInto(v, m_depth.fb, w, h);
+        rm::viewInto(v, m_depth.fb, (dbg & 2) ? 16 : w, (dbg & 2) ? 16 : h);
         rm::texture(0, (uint16_t)depth, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_POINT);
         rm::uniform("u_rmSoftCopy", a);
         rm::quad(v, prog, BGFX_STATE_WRITE_R);
@@ -260,7 +292,9 @@ class ParticlesPass final : public rm::Pass {
 
     int m_on = 0;
     bool m_hdr = false, m_up = false, m_worldKnown = false, m_copied = false;
-    uint16_t m_worldPass = 0xffff, m_prog = rm::kNoHandle;
+    uint16_t m_worldPass = 0xffff;
+    std::unordered_map<uint32_t, uint16_t> m_progs;    // (combiner hash, 0 generic -> program)
+    bool m_mine[4096] = {};
     uint32_t m_format = 0, m_w = 0, m_h = 0;
     rm::Target m_depth;
     bgfx::UniformHandle m_uSoft = BGFX_INVALID_HANDLE, m_sDepth = BGFX_INVALID_HANDLE;

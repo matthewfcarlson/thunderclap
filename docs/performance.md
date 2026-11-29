@@ -571,3 +571,105 @@ differences are the wet ground's reflections of moving smoke, debris and a swayi
 `HULK_RM_BIND_CHECK=1 HULK_HUD_RES=2` at 60 fps: 0 unbound (113070); a paced Metal co-op run at 60 fps with
 `HULK_COOP_MISPREDICT=7` and the remastered defaults: 491 rollbacks on the host, no desync; the host reused 128 of 158
 in-between presents in a log window and drew the rest in full after restores (113071).
+
+## 12. The handhelds' battery pass (wbatt1)
+
+wbatt1, 2026-11-29. What each handheld preset costs at a 30 fps picture and at "30 fps game, 60 fps picture", and two
+cuts that leave the picture as it was. Measured on the queue Macs (studio M2 Ultra unless noted), play3 replayed
+unpaced from boot, the night city of game frames 15,000-17,400, a hidden 1920x1200 window (the Ally X's size),
+`HULK_SETTINGS=remastered=1,quality_preset=N`, `HULK_DISPLAY_FPS=30|60`, `HULK_RM_PROF=600`, `HULK_GFX_STATS`
+(the means of its `gfxstats` / `rmprof` lines over the window). Run-to-run timing on a shared queue host differs by up to
+~50% (two runs of one executable in one job: 6.4 vs 10.4 ms/upd wall), so only the draw counts and the in-run A/B
+lines (`HULK_<PASS>_AB`, off and on in turns within one run) are firm; the rest are a run each.
+
+### 12.1 What the presets cost (HEAD cdd90b0c8, jobs 113005-113010)
+
+Per update (one present at 30, two at 60). Main thread = the runner's hooks + the sink submits + bgfx::frame (at 60
+all inside interp, with interp's own work); bgfx::frame includes waiting for bgfx's render thread. Render thread = bgfx's
+renderer CPU; GPU = bgfx's frame timer (reads high; per present x presents). Draws = bgfx draws a present.
+
+| preset | fps | main thread | render thread | GPU | draws a present |
+|---|---|---|---|---|---|
+| Handheld Battery | 30 | 1.9 ms | 1.1 ms | 0.8 ms | 617 |
+| | 60 | 2.0 | 1.2 | 1.6 | 631 + 631 |
+| Handheld Performance | 30 | 2.0 | 1.0 | 2.8 | 1,142 |
+| | 60 | 3.8 | 1.9 | 6.1 | 1,180 + 1,178 |
+| Handheld Quality | 30 | 2.6 | 1.4 | 4.6 | 1,474 |
+| | 60 | 6.3 | 2.9 | 9.4 | 1,529 + 1,527 |
+
+The game's own module time (~2-3 ms an update, the same work in every preset) comes on top. A 60 fps picture costs
+about twice the 30 fps one on every side: an in-between present draws everything the update's own present does (winterp2
+is making in-between presents reuse the update's shadow atlas, reflections G-buffer and HUD).
+
+Where a present's draws go (30 fps): the game's 428; window interiors 74 (every preset); the HUD tail twice, 2 x 38
+(HUD Resolution Display: at the present size and into the scene); Performance and Quality add TAA motion 65 and, while
+it rains (play3's night city does; Weather is on in both), the reflections G-buffer 259 even with Reflections Off
+(wrain1's wet look); Shadows Low 161 casters, High 454 (two cascades x two rows ~330, plus the light shafts' far map
+~125). Hooks: shadows 0.07 (Low) / 0.14 (High) ms, reflections 0.10, Night Lights 0.07, TAA 0.05, lighting 0.04,
+windows 0.03-0.05. Note: the Ally X measurement (section 3.1, build 14cb211) predates Weather (13522b095), so its
+Handheld Performance and Quality numbers had no G-buffer for the rain.
+
+### 12.2 The light shafts' far map is kept (shadows.cpp)
+
+See docs/light-shafts.md "The far map is kept": drawn in world space in a 1152 square of the same texel, kept while it
+holds the view's far slice, only rooms new to it drawn. Handheld Quality, play3 to 34,100, mac2, `HULK_FARMAP_AB=30`
+(job 113059): far casters 78 -> 5 a frame, bgfx render thread 1.416 -> 1.360 ms, GPU unchanged (5.21 / 5.24); in the
+night city window the shadow casters fell 454 -> 328 a present and the shadows' hooks 0.156 -> 0.127 ms (113011). The
+map is drawn anew 5-50 times in 300 frames while the Hulk runs (`HULK_SHADOW_LOG=1`: almost always because the slice
+left the square). On top of winterp2's reuse (11.1: in-between presents already draw only rooms new to the update), at
+60 fps (studio, 113199): far casters 16.7 -> 0.5 a present, render thread 0.772 -> 0.761 ms. Light Shafts are on only in
+Handheld Quality and Desktop.
+
+### 12.3 The soft particles' cost was the generic combiner (particles.cpp, shaders/px_soft.sh)
+
+`HULK_SOFT_DBG` probes (development; studio, Handheld Quality, 1920x1200, play3 to 56,000, `HULK_SOFT_AB=30`, bgfx
+timer): the whole pass +0.59 ms (113014); the world pass split and the full-size depth copy without the program swap
++0.02 (113015), the split with a 16x16 copy +0.02 (113016); the program without the copy +0.51 (113017). The depth copy
+and the split cost next to nothing: the cost was fs_px_soft's generic combiner, which samples all four texture stages
+and branches on the stage set-up at every pixel of the sprites' overdraw, where the faithful draws use a program per
+combiner key. The `simple` shader's five combiner keys (the sprites' shader) now have soft programs with their stages
+as constants (shaders/fs_pxsoft_<hash>.sc over px_soft.sh, the rule of rm_shaders.py's fs_pxcmb_<hash>); other keys and
+generic draws keep fs_px_soft.
+The cut is small: +0.59 -> +0.51 ms (113076, the same settings; the sprites' keys eb880166, a9f8c2d2 and 2b286276
+all take their own program). The rest is the smoke's lighting: with the city light and the shadow off
+(`HULK_SOFT=1,0.4,1.6,0,0,0.6`, 113129) the pass costs +0.05 ms, so ~0.45 of the ~0.5 ms (bgfx timer; ~0.25 ms real)
+is lighting smoke and dust (with Light Shafts on: the eight shadow taps along the ray and the city lights' forward
+lobes) over the sprites' overdraw at 1920x1200. Cutting that changes the picture (section 12.4).
+
+### 12.4 Proposals (for the lead: each changes a preset's look)
+
+- **Smoke lighting on handhelds** (12.3): ~0.25 ms real at the Ally X's size on smoky frames in Handheld Quality. A
+  cheaper smoke light (the wfx1 five-tap shadow at the card instead of the ray's eight, or no city lights) for the
+  handheld presets would need a Particles value; not changed here.
+- **Weather in Handheld Performance**: while it rains the reflections' G-buffer (259 draws a present, 23% of the
+  preset's draws, both presents at 60 fps until winterp2's reuse) is drawn for the wet look although Reflections is
+  Off. Weather Off there (as in Battery) saves that on every wet frame.
+- **Window interiors in Handheld Battery**: 74-79 draws a present (12% of Battery's 617) and ~0.05 ms of hooks.
+- **Shadows High's world row** (Handheld Quality, ~330 cascade casters): keeping the world row as the far map is kept
+  (section 10's open item) needs per-row receiver matrices in fs_px_stage.sh and touches winterp2's atlas reuse; left
+  for after it lands.
+- The HUD tail drawn twice (2 x 38 draws, every preset) is winterp2's (rm::tailPresented).
+
+### 12.5 Checks
+
+play3:60000 null with `remastered=1,quality_preset=3`, candidate against HEAD cdd90b0c8 (113001): records identical
+(113113); rebased on winterp2 (c4b3b368c), candidate 113192 against HEAD 113190: identical (113194). Metal pictures, Handheld Quality at 1920x1200: candidate vs HEAD (113130) and HEAD vs HEAD
+(113131) on mac2, `weather=0`, f2500 / 15630 / 34000 / 39000 / 45001 / 54000 (day, the far canyon, night, explosions,
+the smoke alley): means 0.029-0.099 and maxima 3-13 against HEAD's own 0.029-0.099 and 4-21: the same picture; records
+identical in both. Earlier, with Weather on (113011 against 113012), the same.
+Rebased (113192 against 113190, mac2, same shots): at 30 fps means 0.06-0.18, max 3-8 (113195); at 60 fps 0.06-0.14,
+max 4-8 (113196) against HEAD vs HEAD at 60 fps 0.05-0.15, max 4-10 (113197).
+`HULK_RM_BIND_CHECK=1 HULK_HUD_RES=2` over play3 to 56,100 (Handheld Quality): 0 unbound in all 188 windows (113128). Rebased, at 60 fps: 0 in all 375 (113198).
+Run-to-run Metal noise is large at night with Weather on (HEAD vs HEAD 113012: f15630 mean 12.2, max 115): the rain's
+picture differs run to run; the picture pairs pin `weather=0`.
+
+On the Ally X (lead, with the user's OK; nothing in this lane ran there), per preset N = 1, 2, 3 and FPS = 30, 60, with
+the bundle's hulk-app and its disc pack (as the determinism run in docs/wasm-port.md "The Linux app"):
+
+    gamescope --backend headless -W 1920 -H 1200 -- python3 tools/native_replay.py run --exe <bundle>/hulk-app \
+      --data <pack> --rec play3.hrp --out run-pN-FPS --frames 17400 --env HULK_GFX_RENDERER=vulkan \
+      --env HULK_GFX_STATS=300 --env HULK_RM_PROF=600 --env HULK_DISPLAY_FPS=FPS \
+      --env HULK_SETTINGS=remastered=1,quality_preset=N --env HULK_FARMAP_AB=30
+
+then the means of its `gfxstats` and `rmprof` lines over frames 15,000-17,400 (run-pN-FPS/stdout.txt). Linux's bgfx has no GPU
+timers, so the A/B lines (`HULK_FARMAP_AB`, or `HULK_SOFT_AB` for the particles) give the render thread only.
