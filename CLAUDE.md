@@ -843,6 +843,16 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   thread); `HULK_SAMPLE=U:S` (macOS) samples the app into the shot dir. A per-present hook never repeats work that changes
   only when its inputs do (Night Lights' place() did 25 lookups per shop front per present). Metal shots of one build differ
   run to run (mac2 mean ~0.06, max ~12 levels; studio max ~5): judge a "same picture" change against a HEAD-vs-HEAD pair.
+  In-between reuse (winterp2, D256b, docs/performance.md 11.1): at 60/120 fps the shadows' casters and the reflections'
+  G-buffer are drawn in full only at an update's own present; in-between presents reuse them when `rm::presentInfo().reuse`
+  and the pass's cache serial is `.prev` (`HULK_INTERP_REUSE=0` off). interp.cpp clears the chain at cuts, restores
+  (`interp_discontinuity`), direct presents and context loss; a pass drops its cache on settings, target or `_AB` changes.
+  reuse.h's `DrawCache` keys a pass's redraws by `rm::drawIndex`/`drawMatch` plus geometry and world placement. Shadows keep
+  the cascades' world-space fit and rebuild the camera-space rows each present (never re-fit on a reused present); unmoved
+  objects go into a static layer blitted into the objects' row, characters and moved draws are drawn over it each present.
+  Reflections reproject the kept G-buffer (fs_rm_ssrrepro.sc) and draw only moved draws over it, so `rm::ssrGbuffer` /
+  `ssrResult` handles change between presents. The HUD tail goes into the scene only when the present keeps the front
+  buffer. Shot pairs of remastered settings pin `HULK_WEATHER_SEED` (the weather's seed is drawn at launch).
   Foliage Wind (wsway1, D255, `rm::kFoliageWind` = 36, run/app/foliage.cpp, docs/foliage.md): trees bend in the draw's
   object space (vs_px_ff.sh `PX_WIND`, shaders/rm_wind.sh) with per-draw uniforms from `interp_display_time()` and the
   tree's place; the shadows' casters, the reflections' G-buffer and TAA's motion take the `_wind` shaders and
