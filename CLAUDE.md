@@ -807,6 +807,14 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   (build/wedr1/scripts/exr.py). `HULK_EDR_TEST=1` boosts every scene pixel (HUD check), `HULK_EDR_MAX`,
   `HULK_EDR_SPACE=srgb`, `HULK_EDR_LOG=1`. Upscaler outputs are half floats while EDR is on (RCAS clamps only at 0).
   Linux/Android HDR output: not built (docs/hdr-shadows.md).
+  Motion Blur (wblur1, D255, `rm::kMotionBlur` = 34, run/app/mblur.cpp, docs/hdr-shadows.md "Motion blur"): the motion is
+  TAA's (taa.cpp follows the camera and draws its velocity target with TAA off too when `rm::motionWanted`; no jitter or
+  resolve; `rm::frameMotion()` hands over reprojection, depth, velocity and reset). Velocity alpha is 1 an object, 2 a
+  skinned one (TAA tests > 0.5); skinned pixels take a quarter of their own motion and none of the camera's, so the Hulk
+  stays crisp. Drawn at the first effect between TAA (20) and HDR (30); never the tail, cutscenes (`rm::cameraState()`
+  bit 0), movies or cuts. Shutter 1/120 s of `interp_display_time`, at most 0.35 of a presented frame and 2.5 px at 480
+  lines (the user wants it very subtle: 1/100 s / 0.6 / 5 px was plainly visible). Knobs
+  `HULK_MBLUR=shutter,maxPx480,skinned,minPx480,maxShare`, `HULK_MBLUR_AB=N`, `HULK_MBLUR_LOG=1`.
   Grain without TAA (wlook3): under MSAA or no AA nothing resolves per-pixel noise, so a runner pass never relies on TAA
   to clean it (the reflections' blend gathers >= 1.25 trace texels on Low; AO's rotation is a 4x4 Bayer matrix its 4x4
   blur cancels). With AO on, grass blades draw after it (`rm::grassAfterAo`: an empty world-pass view after the apply);
