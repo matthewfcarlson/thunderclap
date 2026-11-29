@@ -488,14 +488,22 @@ multiple of the frame; 0: the largest rectangle of the frame's aspect in the win
   3x (1920x1440 window): byte-identical checkpoint records (`HULK_CKREF=1`). The game hash cannot show it with Metal
   (two runs at the same setting differ: the front end's pointers into the module's malloc heap, waud1). Screenshots
   at 1920x1440 show the frame, HUD and text at full resolution.
-- **Known: a scene-coloured line at the top and left edges under full-screen 2D** (wplay5, open). The pddi front
-  end's half-pixel offset (bgfx_context.cpp sky2, D3D's pixel centres) is half a *frame* pixel; at a render size of
-  s x the frame it moves the game's 2D quads by s/2 target pixels, so a quad from 0 to 640 leaves the first
-  floor(s/2) rows and columns uncovered: cutscene letterbox bars and fades to black show the scene through a 1-pixel
-  line at 2x (play4 66,900, 75,900, 76,500, 76,920, 77,700 at 1280x960; `HULK_GFX_HALFPIXEL=0` removes it, 112768;
-  Original 640x480 never shows it). The fix belongs in the runner (half a *target* pixel for a scaled pass: the
-  clip rows' x += (1 - s) / Vw x w, y -= (1 - s) / Vh x w, as taa.cpp jitters them; and again in hud.cpp's tail at the
-  present size), not in the front end (D194).
+- **The half-pixel offset at a render size** (wplay5 found, wfix1 fixed). The pddi front end's half-pixel offset
+  (bgfx_context.cpp sky2, D3D's pixel centres) is half a *frame* pixel; at a render size of s x the frame it moved the
+  game's 2D quads by s/2 target pixels, so a quad from 0 to 640 left the first floor(s/2) rows and columns uncovered:
+  cutscene letterbox bars and fades to black showed the scene through a 1-pixel line at 2x (play4 66,900, 75,900,
+  76,500, 76,920, 77,700 at 1280x960; `HULK_GFX_HALFPIXEL=0` removed it, 112768; Original 640x480 never showed it).
+  The runner now makes it half a *target* pixel (D194: the front end is unchanged): app.cpp's set_pass keeps each
+  scaled pass's scale and target viewport, and each of its draws (as recorded: every pass's hooks and the 60/120 fps
+  replays see the same constants) has its clip rows moved by x += (1 - kx) / Vw x w, y -= (1 - ky) / Vh x w
+  (rm::halfPixelRescale; Vw x Vh the pass's viewport in target pixels, the whole target for a pixel-mode projection),
+  the way taa.cpp jitters them; rm::drawTail does it again from the scene's pixels to the present's for whud1's kept
+  tail. Checked (play4 Metal, all remastered defaults, candidate 112885 against HEAD 112886 on studio, records
+  identical in every pair): 1280x960 with TAA and the auto upscaler (112887), 1920x1440 at 3x with no TAA or upscaler
+  and HULK_HUD_RES=2 (112889: 0 unbound samplers), 1920x1440 with Render Scale Auto (1267x950, temporal upscaler, the
+  HUD at the present size; 112891): the top row and left column of all five frames are black as the bars (row 0 was
+  15-161 in a channel's mean before), menu text as sharp (mean gradient 3.9 / 8.8 -> 3.9 / 8.9 at 2x), at 1x
+  nothing moves (kx = 1).
 - **Aspect.** At an aspect other than 4:3 (the next section) the render size keeps the game's 480 lines per multiple
   and takes the aspect's width (Original at 16:9: 853x480; 720p: 1280x720), and Window fills the window's rectangle of
   that aspect: the module's present rectangle (bgfx_display.cpp presentRect) and the runner's use the same formula.

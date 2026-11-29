@@ -35,12 +35,7 @@ extern "C" uint32_t hulk_gfx_sink_scene_hdr();
 
 namespace {
 
-// the first of the four clip-space rows in each vertex program's constants (bgfx_draw.cpp kPrograms; pddi shaders/vp)
-int clipRow(uint32_t vp)
-{
-    static const int kRow[7] = {4, 2, 2, 2, 2, 14, 4};    // ff, skin, onebone, refract, skin_refract, proximity, ff2s
-    return vp < 7 ? kRow[vp] : -1;
-}
+using rm::clipRow;  // (the first of the four clip-space rows in each vertex program's constants)
 float halton(uint32_t i, uint32_t b)
 {
     float f = 1.0f, r = 0.0f;

@@ -4343,3 +4343,21 @@ queue shots, the player's settings, TAA, 1280x960):
   the fastest frames and nothing on still ones (112857). Cost ~0.03 ms GPU at 1280x960 on studio (112862).
 - play3's replays step the display clock 1/60 s an update (`interp_display_time`), so a replay's blur runs at the 0.35
   cap; a 30 fps free run (1/30 s an update) takes 0.25.
+
+## 2026-11-28 wfix1: the sun's lens flare draws; no scene line under letterbox bars at a render scale
+
+- The flare's sun never drew because the game's small blended sky layers (the sun's disc and glow: a small buffer
+  and a transient quad, drawn after the dome and before the first room) write depth ~50-150 units out; the flare's
+  sky test wants view depth > 600. atmosphere.cpp now drops their depth writes when Atmosphere or Lens Flare is on
+  (a blended dome around the camera, the outskirts' clouds r 2,048, keeps its depth). Flare on against off at play4
+  79,136 / 79,151 now differs on 15 / 18% of pixels (before <= 0.02%). The same depth had put the air's fog and the
+  depth of field on those quads: a seam across the sky at their edge (76,500) and a whitish haze over the outskirts'
+  sky (red -6..-17), both gone (hdr-shadows.md "Lens flare").
+- The pddi half-pixel offset is half a frame pixel; at a render scale it left floor(s/2) target rows and columns
+  uncovered by full-screen 2D (letterbox bars, fades). app.cpp records each scaled pass's scale and the draws' clip
+  rows are moved to half a target pixel (rm::halfPixelRescale), and rm::drawTail does it again for the HUD at the
+  present size (wasm-port.md "Render resolution"). 2x (TAA + auto upscaler), 3x (no TAA, HULK_HUD_RES=2: 0 unbound
+  samplers) and 1920x1440 with Render Scale Auto (1267x950 + temporal upscaler): the top row and left column are
+  black under the bars; menu text equally sharp; 1x unchanged. Records identical to HEAD in every Metal pair and in
+  play3 to 60,000 with null.
+

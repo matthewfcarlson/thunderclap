@@ -2,6 +2,7 @@
 // options that are passes today (fog, texture quality, MSAA).
 #include "rm_pass.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -470,8 +471,38 @@ void holdDraw(const DrawPacket& p)
 
 bool holdingDraws() { return !s_hOps.empty(); }
 
+int clipRow(uint32_t vp)
+{
+    static const int kRow[7] = {4, 2, 2, 2, 2, 14, 4};    // ff, skin, onebone, refract, skin_refract, proximity, ff2s
+    return vp < 7 ? kRow[vp] : -1;
+}
+
+bool halfPixelRescale(DrawPacket& q, float* buf, float kx, float ky, float vw, float vh)
+{
+    static const bool on = !getenv("HULK_GFX_HALFPIXEL") || atoi(getenv("HULK_GFX_HALFPIXEL")) != 0;
+    if (!on || !q.vertexConstants || vw < 1.0f || vh < 1.0f || (fabsf(kx - 1.0f) < 1e-4f && fabsf(ky - 1.0f) < 1e-4f))
+        return false;
+    int r = clipRow(q.vertexProgram);
+    if (r < 0 || q.vertexConstantCount < (uint32_t)r + 4 || q.vertexConstantCount > kHalfPixelMaxConst)
+        return false;
+    float dx = (1.0f - kx) / vw, dy = -(1.0f - ky) / vh;
+    memcpy(buf, q.vertexConstants, (size_t)q.vertexConstantCount * 16);
+    float* x = buf + 4 * r;
+    const float* w = buf + 4 * (r + 3);
+    for (int i = 0; i < 4; i++) {
+        x[i] += dx * w[i];
+        x[4 + i] += dy * w[i];
+    }
+    q.vertexConstants = buf;
+    return true;
+}
+
 void drawTail(uint16_t& view, uint16_t fb, uint32_t w, uint32_t h, float sx, float sy)
 {
+    // (wfix1: the kept draws' half-pixel offsets are half a scene-target pixel: here half a present pixel)
+    static float hpBuf[kHalfPixelMaxConst * 4];
+    const float sceneW = (float)hulk_gfx_sink_target_width(), sceneH = (float)hulk_gfx_sink_target_height();
+    const SinkPass* curPass = nullptr;
     uint16_t map[256];
     memset(map, 0xff, sizeof map);
     uint16_t cur = kNoView;
@@ -485,6 +516,7 @@ void drawTail(uint16_t& view, uint16_t fb, uint32_t w, uint32_t h, float sx, flo
                 map[id] = view++;
             }
             cur = map[id];
+            curPass = &g;
             uint32_t x0 = (uint32_t)(g.x * sx + 0.5f), y0 = (uint32_t)(g.y * sy + 0.5f);
             uint32_t x1 = (uint32_t)((g.x + g.w) * sx + 0.5f), y1 = (uint32_t)((g.y + g.h) * sy + 0.5f);
             x1 = x1 > w ? w : x1, y1 = y1 > h ? h : y1;
@@ -502,6 +534,9 @@ void drawTail(uint16_t& view, uint16_t fb, uint32_t w, uint32_t h, float sx, flo
         if (!heldPacket(s_hDraws[o.index], q))
             continue;
         q.pass = cur;
+        if (curPass)                    // (pixel-mode projections take the whole frame's width: bgfx_context.cpp)
+            halfPixelRescale(q, hpBuf, sx, sy, q.viewMode == 2 ? sceneW : (float)curPass->w,
+                             q.viewMode == 2 ? sceneH : (float)curPass->h);
         tailBind(q);                    // (wvk1: no draw hook saw the kept draw)
         sinkDraw(q, "the HUD tail (drawTail)");
     }

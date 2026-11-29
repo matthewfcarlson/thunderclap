@@ -70,6 +70,7 @@ class AtmospherePass final : public rm::Pass {
         if (on != m_on)
             fprintf(stderr, "hulk-app: atmosphere %s\n", on ? "enhanced" : "original");
         m_on = on;
+        m_flare = s[rm::kLensFlare] != 0;
         // HULK_ATMOS=sky,stars,horizon,fogNight,fogDay,falloff,aerial,lamps (development tuning)
         if (const char* e = getenv("HULK_ATMOS"))
             sscanf(e, "%f,%f,%f,%f,%f,%f,%f,%f", &m_sky, &m_stars, &m_horizon, &m_fogNight, &m_fogDay, &m_falloff,
@@ -78,7 +79,9 @@ class AtmospherePass final : public rm::Pass {
     bool midFrame() const override { return m_on && !m_abOff; }
     void late(DrawPacket& p) override
     {
-        if (!m_on || m_abOff || p.viewMode != 0)
+        // (wfix1: the sky layers' depth also matters to the lens flare's sun, Atmosphere on or not)
+        bool sky = (m_on && !m_abOff) || m_flare;
+        if (!sky || p.viewMode != 0)
             return;
         if (p.combinerKey && !strcmp(p.combinerKey, "c4.0.2a4.0.2r1"))
             m_modHash = p.combinerHash, m_modKnown = true;
@@ -107,14 +110,30 @@ class AtmospherePass final : public rm::Pass {
             fflush(m_dump);
         }
         if (!cam && isDome(p)) {                       // (before the frame's first room draw)
-            uint16_t prog = rm::program("vs_px_ff", "fs_rm_sky");
+            m_skySeen = true;
+            uint16_t prog = m_on && !m_abOff ? rm::program("vs_px_ff", "fs_rm_sky") : rm::kNoHandle;
             if (prog != rm::kNoHandle) {
                 p.pipeline = prog;
                 p.state.depthWrite = 0;                 // (its pixels stay at the far plane: the air leaves them alone)
                 m_domeProg = prog;
                 m_domes++;
             }
+        } else if (!cam && m_skySeen && p.state.blend && p.state.depthWrite && !p.lighting && rm::passIsScene(p.pass) &&
+                   !aroundCamera(p, 800.0f)) {
+            // wfix1: the sky's small blended layers after the dome and before the first room draw (play4's outskirts:
+            // the sun's disc and glow, small or transient quads ~50-150 units out) wrote depth as drawn: the sun's
+            // pixels read as near geometry, so the lens flare's sky test (view depth > 600) never passed, and the
+            // air, the shafts and the soft particles took them for scenery. Without depth they keep what is behind
+            // them (the far plane or the cloud layer); the sky draws as before. A blended dome layer around the camera
+            // (the outskirts' clouds, r 2,048) keeps its depth, ~2,000 units out: the air's haze over it stays as it was.
+            p.state.depthWrite = 0;
+            m_layers++;
         }
+        if (!cam && m_dump && dumpOn(p.frame))
+            fprintf(m_dump, "   -> depth write %u (sky seen %d, around the camera %d)\n", p.state.depthWrite, m_skySeen,
+                    aroundCamera(p, 800.0f)), fflush(m_dump);
+        if (!m_on || m_abOff)
+            return;
         keyLight(p, cam ? inv : nullptr);
         if (cam && p.vertexProgram == 0 && !p.lighting && !p.state.blend && p.state.depthWrite &&
             (p.shaderKind == 1 || p.shaderKind == 2) && p.transient == kSinkNone && p.vertexConstants &&
@@ -199,12 +218,13 @@ class AtmospherePass final : public rm::Pass {
         }
         m_grounds.clear();
         if (envInt("HULK_ATMOS_LOG") > 0 && ++m_frames >= 300) {
-            fprintf(stderr, "hulk-app: atmosphere: %.2f sky draws, %u air runs in 300 frames; ground %.1f, camera "
-                    "height %.1f, night %.2f, key %s %.2f %.2f %.2f\n", m_domes / 300.0, m_runs, m_ground, m_camHeight,
-                    rm::nightAmount(), m_keyKnown ? "on" : "off", m_key[0], m_key[1], m_key[2]);
-            m_frames = 0, m_domes = 0, m_runs = 0;
+            fprintf(stderr, "hulk-app: atmosphere: %.2f sky draws, %.2f sky layers without depth, %u air runs in 300 "
+                    "frames; ground %.1f, camera height %.1f, night %.2f, key %s %.2f %.2f %.2f\n", m_domes / 300.0,
+                    m_layers / 300.0, m_runs, m_ground, m_camHeight, rm::nightAmount(), m_keyKnown ? "on" : "off",
+                    m_key[0], m_key[1], m_key[2]);
+            m_frames = 0, m_domes = 0, m_runs = 0, m_layers = 0;
         }
-        m_done = m_opaque = m_worldKnown = false;
+        m_done = m_opaque = m_worldKnown = m_skySeen = false;
     }
 
   private:
@@ -219,7 +239,15 @@ class AtmospherePass final : public rm::Pass {
             return false;
         if (p.shaderKind != 0)
             return false;                               // (rooms are kinds 1 and 2)
-        // a mesh around the camera: its bounds' centre, in camera space, well inside its radius
+        // (play3: the desert's two dome layers r 2,531 / 2,048 units, their centres 0.2 / 0.09 r from the camera; the
+        // canyon backdrop drawn next, r 568 with 5,047 vertices, is scenery)
+        return aroundCamera(p, 800.0f);
+    }
+    // a mesh around the camera: its bounds' radius in camera space over minR, their centre well inside it
+    bool aroundCamera(const DrawPacket& p, float minR) const
+    {
+        if (p.vertexProgram != 0 || !p.vertexConstants || p.vertexConstantCount < 4)
+            return false;                               // (the fixed function's constants start with the modelview)
         auto it = m_bounds.find(p.bufferOwner);
         if (it == m_bounds.end())
             return false;
@@ -231,9 +259,7 @@ class AtmospherePass final : public rm::Pass {
             s2 = fmaxf(s2, c[4 * i] * c[4 * i] + c[4 * i + 1] * c[4 * i + 1] + c[4 * i + 2] * c[4 * i + 2]);
         }
         float r = it->second.r * sqrtf(s2);
-        // (play3: the desert's two dome layers r 2,531 / 2,048 units, their centres 0.2 / 0.09 r from the camera; the
-        // canyon backdrop drawn next, r 568 with 5,047 vertices, is scenery)
-        return r > 800.0f && p.vertexCount <= 1024 && cc[0] * cc[0] + cc[1] * cc[1] + cc[2] * cc[2] < 0.09f * r * r;
+        return r > minR && p.vertexCount <= 1024 && cc[0] * cc[0] + cc[1] * cc[1] + cc[2] * cc[2] < 0.09f * r * r;
     }
     static bool sameView(const float* c, const float v[3][4])
     {
@@ -424,6 +450,7 @@ class AtmospherePass final : public rm::Pass {
     }
 
     int m_on = 0;
+    bool m_flare = false, m_skySeen = false;
     bool m_done = false, m_opaque = false, m_worldKnown = false, m_modKnown = false, m_roomProjKnown = false;
     bool m_keyKnown = false, m_groundKnown = false;
     uint16_t m_worldPass = 0, m_domeProg = rm::kNoHandle, m_fb = rm::kNoHandle, m_empty = rm::kNoHandle;
@@ -439,7 +466,7 @@ class AtmospherePass final : public rm::Pass {
     std::unordered_map<uint32_t, float> m_minY;        // big prim buffers' lowest point (model space = world for rooms)
     std::unordered_map<uint32_t, uint32_t> m_ownerOf;
     std::vector<float> m_grounds;
-    unsigned m_frames = 0, m_domes = 0, m_runs = 0;
+    unsigned m_frames = 0, m_domes = 0, m_runs = 0, m_layers = 0;
     bool m_abOff = false;
     unsigned m_abFrame = 0, m_abTurns = 0, m_abN[2] = {0, 0};
     double m_abGpu[2] = {0, 0}, m_abCpu[2] = {0, 0};

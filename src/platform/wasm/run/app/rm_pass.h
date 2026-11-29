@@ -170,6 +170,18 @@ int fogSetting();
 // 8..15 / 16..23 the camera's shake)
 uint32_t cameraState();
 
+// the first of the four clip-space rows in vertex program vp's constants (bgfx_draw.cpp kPrograms; pddi shaders/vp);
+// -1: none known
+int clipRow(uint32_t vp);
+// wfix1: the front end's half-pixel offset (bgfx_context.cpp sky2) is half a pixel of the game's 640x480 frame; drawn
+// at k x the frame (render resolution, render scale; the HUD tail at the present size) it is k/2 target pixels, and a
+// full-screen 2D quad left the first floor(k/2) rows and columns uncovered. halfPixelRescale moves q's clip rows by
+// (1 - kx) / vw (x) and -(1 - ky) / vh (y) in NDC, vw x vh the target pixels its offset was half a pixel of before:
+// half a pixel of the target it is drawn into. The constants are copied into buf (kHalfPixelMaxConst vec4s; valid
+// until the next call with it); false: nothing changed. HULK_GFX_HALFPIXEL=0 (no offset in the front end): none.
+enum { kHalfPixelMaxConst = 256 };
+bool halfPixelRescale(hulk::pddi::DrawPacket& q, float* buf, float kx, float ky, float vw, float vh);
+
 // a runner shader (run/app/shaders, tools/rm_shaders.py) by name for the renderer's profile; kNoView (0xffff): none
 uint16_t loadShader(const char* name);
 // wvk1 (rm_bind.cpp): sampler bindings. bgfx drops every texture binding at each submit and touch, and a sampler a

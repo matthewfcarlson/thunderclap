@@ -304,10 +304,21 @@ fs_rm_blur.sc); Depth of Field or Lens Flare on keeps the scene's depth readable
   is 2,996), not past 600: before the first room draw the game draws its sky layers with depth writes (the dome,
   which atmosphere.cpp turns off, then a blended cloud layer r 2,048 and blended / transient layers, d1..d3 in
   `HULK_ATMOS_DUMP`), and something among them at the sun's direction writes a near depth (112846, 112863). Adding the
-  far-plane / cleared-depth sky test of the other passes changes nothing (112821). Open: the sky test needs those
-  pre-room layers' depth gone (depth writes off for blended sky layers, as for the dome) or an occlusion test that
-  ignores them. `HULK_LENS_FORCE=2` (112371) shows the aberration at full strength: fringes of
-  ~7 px at the corners of 1280x960, none in the middle and none on the HUD.
+  far-plane / cleared-depth sky test of the other passes changes nothing (112821). Fixed (wfix1, atmosphere.cpp): after
+  the frame's dome and before its first room draw, a blended sky layer that is not itself a dome around the camera
+  (play4's outskirts: d2, a small buffer, and d3, a transient quad, the sun's disc and glow) draws without depth
+  writes whenever Atmosphere or Lens Flare is on (`HULK_ATMOS_DUMP` prints each one's `-> depth write`); the blended
+  cloud dome (d1, r 2,048) keeps its depth, ~2,000 units out. The layers draw as before (the game's sun halo stays;
+  with Atmosphere and Lens Flare off nothing changes: shots identical, 112916), and a room behind those quads is no
+  longer cut by them. Their near depth had
+  also put the air's fog, the depth of field and the soft particles on them: a hard seam across the sky at the quads'
+  edge (play4 76,500) and a whitish haze over the outskirts' sky wherever they cover it (flare off, against HEAD:
+  red -6..-17 / 255, blue unchanged), both gone. play4 at 1280x960, all remastered defaults, flare on against off:
+  pixels off by more than 8 at 79,136 15%, 79,151 18%, 81,665 4% (before: at most 0.02%): a soft glow at the sun,
+  the faint streak and the ghosts, subtle as designed; in the Abomination arena the lattice covers the sun (0.02%).
+  Records identical to HEAD in every pair (112887, 112888, 112935..112937; play3 null 112938).
+  `HULK_LENS_FORCE=2` (112371) shows the aberration at full strength: fringes of ~7 px at the corners of 1280x960,
+  none in the middle and none on the HUD.
 - **Cost** (metal-ab, studio, play3 to 25,000, 1280x960, all remastered defaults with TAA, `HULK_LENS_AB=30`, 11,340
   frames a side): the defaults (flare every frame, aberration on impacts, depth of field in cutscenes) 1.942 -> 2.100
   ms (+0.16 by bgfx's timer, which reads ~1.8x high: ~0.09 ms), render thread +0.04 ms (112376); with the depth of

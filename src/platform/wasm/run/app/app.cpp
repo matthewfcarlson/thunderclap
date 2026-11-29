@@ -546,6 +546,15 @@ static void refreshSinkOwned()
     if (s_res[3].kind == kResSinkOwned)
         s_res[3].id = hulk_gfx_sink_front_buffer();
 }
+// wfix1: a pass whose viewport was scaled to the render size (w2c_hulk_gfx_set_pass), by pass id: its draws' half-pixel
+// offsets become half a target pixel (rm::halfPixelRescale; the front end's is half a frame pixel). Kept as the draws
+// are recorded (interp.cpp copies their constants), so every pass's hooks and the 60/120 fps replays see the same.
+struct HalfPixel {
+    bool on;
+    float kx, ky, w, h;           // the scale; the viewport in target pixels
+};
+static HalfPixel s_halfPixel[256];
+static float s_hpConst[rm::kHalfPixelMaxConst * 4];   // (one draw's, until the next packet: the sink copies them)
 void w2c_hulk_gfx_set_pass(struct w2c_hulk*, u32 p)
 {
     GS_SCOPE(kGsPass);
@@ -556,11 +565,16 @@ void w2c_hulk_gfx_set_pass(struct w2c_hulk*, u32 p)
         Res* t = f->kind == kResFrameBuffer ? res(f->pair) : nullptr;
         scale = f->kind == kResSinkOwned || (t && t->kind == kResCopyTarget && t->scaled);
     }
+    HalfPixel& hp = s_halfPixel[pass.id & 255];
+    hp = HalfPixel{};
     if (scale && rrScaled()) {
         uint16_t x0 = rrX(pass.x), y0 = rrY(pass.y);
+        uint16_t lw = pass.w, lh = pass.h;
         pass.w = (uint16_t)(rrX((uint32_t)pass.x + pass.w) - x0);
         pass.h = (uint16_t)(rrY((uint32_t)pass.y + pass.h) - y0);
         pass.x = x0, pass.y = y0;
+        if (lw && lh && pass.w && pass.h)
+            hp = HalfPixel{true, (float)pass.w / lw, (float)pass.h / lh, (float)pass.w, (float)pass.h};
     }
     if (pass.target != kSinkTargetScene)
         pass.target = hostFrameBuffer(pass.target);
@@ -581,6 +595,16 @@ void w2c_hulk_gfx_copy_frame(struct w2c_hulk*, u32 pass, u32 dst)
 }
 u32 w2c_hulk_gfx_draw_resources(struct w2c_hulk*) { flush(); return hulk_gfx_sink_draw_resources(); }
 u32 w2c_hulk_gfx_has_vertex_program(struct w2c_hulk*, u32 vp) { return hulk_gfx_sink_has_vertex_program(vp); }
+
+static void halfPixel(DrawPacket* p)
+{
+    const HalfPixel& hp = s_halfPixel[p->pass & 255];
+    if (!hp.on)
+        return;
+    // (a pixel-mode projection's offset is half a pixel of the whole frame: bgfx_context.cpp vfunc_109)
+    bool pix = p->viewMode == 2;
+    rm::halfPixelRescale(*p, s_hpConst, hp.kx, hp.ky, pix ? (float)s_physW : hp.w, pix ? (float)s_physH : hp.h);
+}
 
 // a draw packet with host pointers (the out fields of preparePipeline go back)
 static void packet(const WDrawPacket* w, DrawPacket* p)
@@ -629,6 +653,7 @@ static void packet(const WDrawPacket* w, DrawPacket* p)
     p->ambient = w->ambient;
     p->lighting = w->lighting;
     p->fog = w->fog;
+    halfPixel(p);
     rm::packet(*p);                                                             // (the runner's passes: fog, ...)
     meshpack_draw(w->vertexBuffer, w->indexBuffer, w->query != kSinkNone, p);   // (model packs)
 }
