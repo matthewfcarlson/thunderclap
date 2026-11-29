@@ -27,6 +27,10 @@
 // - Motion: by the display clock (interp_display_time: the same at any display rate), gravity, a bounce on the
 //   ground height the module gave (the hit itself on a floor, else the main actor's feet), friction, rest; chunks
 //   shrink away over their last second, dust grows and thins. At most kChunks chunks and kPuffs puffs (the oldest go).
+//   wpol2: only while the game's time moves (gfx/debris.c's word 0x111: an UpdateSimulation with dt > 0 since the
+//   last present): in the pause menu chunks hang in the air and dust stays put.
+// - Shadows (wpol2): with Shadows on, the chunks (not the dust) are drawn into the sun's atlas's characters' and
+//   objects' row (rm::shadowCasters) at each present that casts, so they shade the ground and each other.
 //
 // Knobs: HULK_DEBRIS_LOG=1 (events, throws and repeats every 300 frames; 2: every event), HULK_DEBRIS=count,speed,
 // size,life,dust (scales, 1 each), HULK_DEBRIS_AB=N (drawing off and on in turns of N presented frames: GPU cost).
@@ -209,6 +213,12 @@ class DebrisPass final : public rm::Pass {
     }
 
     // ---- events (app.cpp)
+    void moving(uint32_t m)
+    {
+        if (logLevel() && (m != 0) != m_moving)
+            fprintf(stderr, "hulk-app: debris: game time %s\n", m ? "moves" : "stands (paused)");
+        m_moving = m != 0;
+    }
     void word(uint32_t i, uint32_t w)
     {
         if (i < 9)
@@ -316,9 +326,10 @@ class DebrisPass final : public rm::Pass {
         abCost();
         if (logLevel() && ++m_frames % 300 == 0) {
             fprintf(stderr, "hulk-app: debris: %u events, %u thrown (%u surface colours), %u repeats; %zu chunks, %zu "
-                    "puffs; %.2f draws a frame; sun %s\n", m_nEvents, m_nThrown, m_surfaceHits, m_nRepeats,
-                    m_chunks.size(), m_puffs.size(), m_draws / 300.0, m_sunSeen ? "key light" : "default");
-            m_nEvents = m_nThrown = m_nRepeats = m_surfaceHits = 0, m_draws = 0;
+                    "puffs; %.2f draws, %.2f shadow casts a frame; sun %s; time %s\n", m_nEvents, m_nThrown,
+                    m_surfaceHits, m_nRepeats, m_chunks.size(), m_puffs.size(), m_draws / 300.0, m_casts / 300.0,
+                    m_sunSeen ? "key light" : "default", m_moving ? "moves" : "stands");
+            m_nEvents = m_nThrown = m_nRepeats = m_surfaceHits = 0, m_draws = m_casts = 0;
         }
         m_done = m_haveView = m_scene = m_skin = m_quad = false;
     }
@@ -608,7 +619,7 @@ class DebrisPass final : public rm::Pass {
         double t = interp_display_time();
         float dt = m_lastT > 0 ? (float)(t - m_lastT) : 0.0f;
         m_lastT = t;
-        dt = dt < 0 ? 0 : dt > 0.1f ? 0.1f : dt;
+        dt = dt < 0 || !m_moving ? 0 : dt > 0.1f ? 0.1f : dt;     // (wpol2: the pause menu: no time passes)
         step(dt);
         if ((m_chunks.empty() && m_puffs.empty()) || m_abOff || view == rm::kNoView)
             return;
@@ -657,6 +668,11 @@ class DebrisPass final : public rm::Pass {
                 rm::nightLightsBind(none);
             }
         };
+        // wpol2: the sun's atlas (Shadows on, this present casting): its views and rows
+        uint16_t castViews[2] = {rm::kNoView, rm::kNoView};
+        const float* castRows = nullptr;
+        uint16_t pcast = rm::program("vs_rm_debriscast", "fs_rm_debriscast");
+        int nCast = pcast != rm::kNoHandle ? rm::shadowCasters(castViews, &castRows) : 0;
         // the chunks, one instanced draw a mesh
         const uint16_t stride = 48;
         for (int m = 0; m < MESH_COUNT; m++) {
@@ -680,6 +696,16 @@ class DebrisPass final : public rm::Pass {
                                  c.rgb[0], c.rgb[1], c.rgb[2], c.finish};
                 memcpy(o, row, sizeof row);
                 o += 12;
+            }
+            // wpol2: into the sun's atlas first (the characters' and objects' row, each cascade)
+            for (int k = 0; k < nCast; k++) {
+                rm::uniform("u_vc", &m_vc[0][0], 56);
+                rm::uniform("u_rmCast", castRows + 16 * k, 4);
+                bgfx::setVertexBuffer(0, bgfx::VertexBufferHandle{m_vb}, m_meshFirst[m], m_meshCount[m]);
+                bgfx::setInstanceDataBuffer(&idb);
+                bgfx::setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LEQUAL);
+                rm::submit(castViews[k], pcast, "debris casters");
+                m_casts++;
             }
             common();
             bgfx::setVertexBuffer(0, bgfx::VertexBufferHandle{m_vb}, m_meshFirst[m], m_meshCount[m]);
@@ -853,10 +879,12 @@ class DebrisPass final : public rm::Pass {
     bgfx::UniformHandle m_sShadow = BGFX_INVALID_HANDLE;
     float m_kCount = 1, m_kSpeed = 1, m_kSize = 1, m_kLife = 1, m_kDust = 1;
     unsigned m_frames = 0, m_surfaceHits = 0, m_nEvents = 0, m_nThrown = 0, m_nRepeats = 0;
-    double m_draws = 0;
+    double m_draws = 0, m_casts = 0;
+    bool m_moving = true;
 };
 HULK_RM_REGISTER_PASS(DebrisPass);
 
 } // namespace
 
 extern "C" void hulk_app_debris_word(uint32_t i, uint32_t word) { s_rmPass_DebrisPass.word(i, word); }
+extern "C" void hulk_app_debris_moving(uint32_t moving) { s_rmPass_DebrisPass.moving(moving); }

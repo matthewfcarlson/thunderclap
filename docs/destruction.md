@@ -373,7 +373,16 @@ at the world pass's end; with a room draw's vertex constants (view, projection, 
 lit by the frame's key light (strongest directional light of its lit draws) and ambient, the sun's shadow atlas (when
 Shadows are on) and the Night Lights' city lights; metal and glass take a highlight. Chunks bounce on the ground height
 the module gives (the hit on a floor, else the main actor's feet), settle and shrink away after 5-9 s; dust grows and
-thins over 1.6-3.4 s. Motion runs on `interp_display_time()`, the same at any display rate.
+thins over 1.6-3.4 s. Motion runs on `interp_display_time()`, the same at any display rate, but only while the game's
+time moves (wpol2): gfx/debris.c sends `gfx_quality` 0x111 (1 moving, 0 standing, at a change) at each present from an
+UpdateSimulation with dt > 0 since the last one (tutorial_skip.c's hook on 0x00088c30), so in the pause menu, the front
+end and loads chunks hang where they are and dust stays put. The flag is host state: a rollback's resimulated updates
+set it again before the frontier's present, the only present that sends it.
+With Shadows on, the chunks (not the dust) are also drawn into the sun's atlas, the characters' and objects' row of
+each cascade (`rm::shadowCasters`: vs_rm_debriscast / fs_rm_debriscast, the chunk's instance through the room view and
+the cascade's `u_rmCast` rows), so they shade the ground, the Hulk and each other; a chunk's own lookup takes the
+cascade's slope-scaled bias (fs_rm_debris.sc as fs_px_stage.sh's pxShadow). It casts at every present, the in-between ones
+too: winterp2's reused atlas keeps only the objects that did not move, and draws the rest where they are now.
 
 Checked (wdebris1): play3's records with the row on are identical to HEAD's (null to 60,000 and Metal to 56,560
 against a HEAD control); `HULK_RM_BIND_CHECK=1 HULK_HUD_RES=2` reports 0 unbound samplers; the cost on studio at

@@ -35,7 +35,8 @@
  * broken by a collision; 4..7 the material (DEB_* below); 8 the surface is a floor; 12..15 the damage type (world hits);
  * 16..23 the strength, 0..255), 1 the frame, 2 the identity, 3..5 the place (world), 6 the surface normal and 7 the
  * hit's direction (each 3 x 10-bit signed fractions), 8 the ground's height under it (float bits; the write of word 8
- * commits the event). HULK_DEBRIS_LOG=1 logs each event queued, 2 also the props whose name the table lacks, 3 each world hit's
+ * commits the event). What 0x111 (wpol2): 1 while the game's time moves, 0 while it stands (the pause menu).
+ * HULK_DEBRIS_LOG=1 logs each event queued, 2 also the props whose name the table lacks, 3 each world hit's
  * face words. */
 #include <math.h>
 #include <stdio.h>
@@ -140,8 +141,21 @@ static void push(uint32_t head, uint32_t id, const float* pos, const float* n, c
     e->w[8] = fbits(ground);
 }
 
+/* wpol2: whether the game's time moved since the last present (an UpdateSimulation with dt > 0: tutorial_skip.c's
+ * hook calls hulk_wasm_debris_update): none in the pause menu, the front end or a load, so the runner's debris stands
+ * still there (what 0x111, 1 moving, sent at a change). Host state like the queue: a rollback's resimulated updates
+ * set it again before the frontier's present, the only one that sends. */
+static int g_moved;
+void hulk_wasm_debris_update(float dt) {
+    if (dt > 0.0f) g_moved = 1;
+}
+
 /* the queue to the runner (gfx.c's present, not while resimulating) */
 void hulk_wasm_debris_flush(void) {
+    static uint32_t sent = ~0u;
+    uint32_t moving = g_on ? (uint32_t)g_moved : 1u;
+    if (moving != sent) hulk_wasm_quality_apply(0x111, (int)(sent = moving));
+    g_moved = 0;
     for (int k = 0; k < g_qn; k++)
         for (uint32_t i = 0; i < 9; i++) hulk_wasm_quality_apply((int)(0x105u + i), (int)g_q[k].w[i]);
     g_qn = 0;

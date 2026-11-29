@@ -766,6 +766,7 @@ extern "C" void hulk_app_menu_arrows(uint32_t state);     // run/app/menuarrows.
 extern "C" void hulk_app_lens_state(uint32_t state);      // run/app/lens.cpp
 extern "C" void hulk_app_lens_subject(uint32_t axis, uint32_t bits);
 extern "C" void hulk_app_debris_word(uint32_t i, uint32_t word);   // run/app/debris.cpp
+extern "C" void hulk_app_debris_moving(uint32_t moving);           // run/app/debris.cpp (wpol2)
 extern "C" void hulk_app_weather_location(uint32_t word);  // run/app/weather.cpp
 extern "C" void hulk_app_weather_clock(uint32_t ms);
 extern "C" void hulk_app_rumble_word(uint32_t i, uint32_t word);   // run/app/rumble.cpp (wrumble1)
@@ -790,6 +791,8 @@ void w2c_hulk_gfx_quality(struct w2c_hulk*, u32 what, u32 value)
         const uint32_t* w = (const uint32_t*)M(value);
         return hulk_app_break_block(w, w ? w[0] : 0);
     }
+    if (what == 0x111)                      // (debris.c, wpol2: the game's time moves, not a settings row)
+        return hulk_app_debris_moving(value);
     rm::setQuality(what, (int32_t)value);
 }
 // the Texture Pack setting (port_settings.c texture_pack; texpack.cpp): the installed packs, the chosen one

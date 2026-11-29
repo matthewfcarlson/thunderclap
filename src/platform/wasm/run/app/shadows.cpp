@@ -609,6 +609,23 @@ class ShadowPass final : public rm::Pass {
     }
 
   public:
+    // wpol2: a runner caster of its own (rm::shadowCasters)
+    int casters(uint16_t views[2], const float** rows)
+    {
+        if (!m_level || m_abOff || !m_ready || !m_haveViews || m_atlas.fb == rm::kNoHandle)
+            return 0;
+        if (m_mode == kFull && !m_viewsSet) {            // (as cast(); kSplit / kReuse set theirs in compute())
+            m_viewsSet = true;
+            for (int r = 0; r < 2; r++)
+                for (int c = 0; c < m_cascades; c++)
+                    viewOf(m_views[r * m_cascades + c], m_atlas.fb, c, r, true);
+        }
+        // (the objects' row: a moving caster goes in at every present, the in-between ones too: winterp2)
+        for (int c = 0; c < m_cascades; c++)
+            views[c] = m_views[c];
+        *rows = &m_cast[0][0][0];
+        return m_cascades;
+    }
     // wrays2: the far map's rows (null: none this frame)
     const float* farConstants(uint16_t* map) const
     {
@@ -722,3 +739,4 @@ const float* rm::shadowFarConstants(uint16_t* map)
     return s_pass ? s_pass->farConstants(map) : nullptr;
 }
 uint16_t rm::shadowDummy() { return s_pass ? s_pass->dummy() : rm::kNoHandle; }
+int rm::shadowCasters(uint16_t views[2], const float** rows) { return s_pass ? s_pass->casters(views, rows) : 0; }

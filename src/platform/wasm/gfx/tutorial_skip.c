@@ -206,6 +206,7 @@ void hulk_wasm_skins_update(int kind, float dt);
 void hulk_wasm_rumble_update(int kind, float dt);  /* rumble.c (wrumble1) */
 void hulk_wasm_density_pre_update(void);
 void hulk_wasm_break_update(int kind, float dt);             /* breakable.c (wbreak1) */
+void hulk_wasm_debris_update(float dt);
 void ffh_hulk_app_update_sim(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     hulk_wasm_coop_pre_update();               /* coop.c (wcoop1): the local view's camera back first */
     hulk_wasm_traversal_pre_update();          /* traversal.c (wtrav2): the game's camera back before the update */
@@ -216,6 +217,7 @@ void ffh_hulk_app_update_sim(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     hulk_wasm_skins_update(ARG(0) ? (int)*(int32_t*)PTR(ARG(0)) : 0, ARGF(1));       /* skins.c (wskin1) */
     hulk_wasm_rumble_update(ARG(0) ? (int)*(int32_t*)PTR(ARG(0)) : 0, ARGF(1));      /* rumble.c (wrumble1) */
     hulk_wasm_break_update(ARG(0) ? (int)*(int32_t*)PTR(ARG(0)) : 0, ARGF(1));       /* breakable.c (wbreak1) */
+    hulk_wasm_debris_update(ARGF(1));                                                /* debris.c (wpol2) */
     if (g_on) update();
 }
 

@@ -18,18 +18,23 @@ float debShadowTap(vec3 q)
                    shadow2D(s_rmShadow, vec3(q.x - t, q.y + t, q.z)) + shadow2D(s_rmShadow, vec3(q.x + t, q.y + t, q.z)));
 }
 
-// the sun's visibility at a camera-space point with normal n (fs_px_stage.sh pxShadow's lookup; 1: lit)
+// the sun's visibility at a camera-space point with normal n (fs_px_stage.sh pxShadow's lookup and its cascade's
+// bias: wpol2, the chunks cast into the atlas too, so a chunk's own depth is in it; 1: lit)
 float debShadow(vec3 pos, vec3 n)
 {
     if (u_rmShadow[8].x < 0.5 || pos.z > u_rmShadow[11].x)
         return 1.0;
-    vec4 p = vec4(pos + n * u_rmShadow[9].w * (1.0 + pos.z * 0.01), 1.0);
     bool second = u_rmShadow[8].x > 1.5 && pos.z > u_rmShadow[8].y;
+    vec4 b = second ? u_rmShadow[7] : u_rmShadow[3];
+    float ndl = abs(dot(n, u_rmShadow[9].xyz));
+    float sinT = sqrt(saturate(1.0 - ndl * ndl));
+    float tanT = min(sinT / max(ndl, 0.05), 4.0);
+    vec4 p = vec4(pos + n * (b.x + b.y * sinT), 1.0);
     vec3 q = second ? vec3(dot(p, u_rmShadow[4]), dot(p, u_rmShadow[5]), dot(p, u_rmShadow[6]))
                     : vec3(dot(p, u_rmShadow[0]), dot(p, u_rmShadow[1]), dot(p, u_rmShadow[2]));
     if (q.z >= 1.0 || q.z <= 0.0)
         return 1.0;
-    q.z -= u_rmShadow[10].z;
+    q.z -= b.z + b.w * tanT;
     float vis = debShadowTap(q);
     float fade = saturate((pos.z - u_rmShadow[11].x * 0.85) / (u_rmShadow[11].x * 0.15));
     return mix(vis, 1.0, fade);
