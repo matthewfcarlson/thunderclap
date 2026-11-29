@@ -595,7 +595,13 @@ fields against these before writing `sizeof(::Gen)`.
   reach the sink rows flipped, like GC. Replacements live beside the original (occlusion-query draws keep it), so game
   state is unchanged. Tests pin a pack with `HULK_SETTINGS=remastered=1,texture_pack=<hash>` (a remastered-only setting
   stays faithful in pinned runs unless `remastered=1` is pinned too). `HULK_PACK_DUMP=<dir>` dumps keys/PNGs/OBJs (player's
-  machine only); `texpack_convert.py pack` turns a Dolphin pack into an app pack (docs/texture-packs.md).
+  machine only); `texpack_convert.py pack` turns a Dolphin pack into an app pack (docs/texture-packs.md). A vid's sink texture changes behind it when a pack or
+  Mipmaps swaps its replacement: a pass keeping sink texture ids across frames follows `rm::textureRetarget(from, to)`
+  (Lasting Decals' copies drew a destroyed replacement and crashed bgfx Metal's TextureMtl::commit; wtex1); the replacement
+  cache is keyed per pack (`packKey`). wasm2c reports ANY SIGSEGV in the process (host code included) as "trap:
+  Out-of-bounds access in linear memory": `HULK_SEGV_BT=1` prints the native stack first. `HULK_SETTINGS_AT=F:key=v[+key=v];...`
+  chooses rows at frame ends as the menu does; `{RUN}` in a wasm_build_job `--test-env` value is the job's run directory.
+  Regression: tests/wasm/texpack_switch.py (Metal only; synthetic packs built from the player's disc into build/).
   **The player's folder is off limits to tests:** ~/Library/Application Support/HulkUD (saves, settings, game.txt, mods)
   belongs to the user. Lanes never read-modify, delete or write there; every test run sets its own `HULK_APP_DIR` and
   `HULK_SAVE_DIR` under build/<lane>/ (scripted runs never default to the player's folder) (user, 11-22).
