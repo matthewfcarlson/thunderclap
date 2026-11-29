@@ -826,6 +826,13 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   A runner pass's own world-space draws lit by the key light alone are too bright at night (the night key is a street rig;
   the city's light is baked into vertex colours): damp key and ambient by `rm::nightAmount` and scale by the rooms' baked
   light. Knobs `HULK_DEBRIS_LOG=1|2|3`, `HULK_DEBRIS=count,speed,size,life,dust`, `HULK_DEBRIS_AB=N`.
+  Sky depth and the half-pixel (wfix1): the game's small blended sky layers after the dome and before the first room
+  (the sun's disc and glow, ~50-150 units out) write depth; atmosphere.cpp drops those writes when Atmosphere or Lens Flare
+  is on (a blended dome around the camera keeps its depth), which the passes testing sky by depth (> 600) rely on
+  (`HULK_ATMOS_DUMP=a:b:/dev/stderr` prints each pre-room draw's depth write). The front end's half-pixel offset is half a
+  640x480 pixel: app.cpp's set_pass records each scaled pass and `rm::halfPixelRescale` moves its draws' clip rows to half a
+  target pixel before `rm::packet` (`rm::drawTail` again for the present size); a new path drawing held or kept game packets
+  at another size calls it with that size (`HULK_GFX_HALFPIXEL=0` off).
   Grain without TAA (wlook3): under MSAA or no AA nothing resolves per-pixel noise, so a runner pass never relies on TAA
   to clean it (the reflections' blend gathers >= 1.25 trace texels on Low; AO's rotation is a 4x4 Bayer matrix its 4x4
   blur cancels). With AO on, grass blades draw after it (`rm::grassAfterAo`: an empty world-pass view after the apply);
