@@ -18,7 +18,9 @@ repo root with `build/venv/bin/python`.
   `tools/equiv.py` (`docs/equivalence.md`). Tree headers: `include/common.h`, `include/tree_prelude.h`,
   `include/{game,engine,platform/xbox}/`; `src/link-order.txt` is the link order. MSVC `$L` labels are pinned as `$L#k@owner`.
 - Retired tools were removed (2026-11-18, clean1; last commit with them 945b0e1ab: tools/legacy/, the farm-era tools,
-  migrate_data/name_unify/rn_plan/rn_transform/rename_ids, experiments/). The per-function sources `matches/` and `equivalent/`
+  migrate_data/name_unify/rn_plan/rn_transform/rename_ids, experiments/; 2026-11-29, wclean1; last commit with them
+  3d2db694d: clone_matches, clone_equivalent, fix_relocs, format_matches, rn_map and the tools/native_*.py aliases of the
+  wine_* tools). The per-function sources `matches/` and `equivalent/`
   were removed at merge-once (d) (2026-11-13; last commit with them f98940cf5, `git show f98940cf5:matches/0x....cpp`).
 - `include/gen/`: the RTTI class headers, hand-maintained source since gen1 (2026-11-13; no longer generated). Edit
   them like `src/`; `tools/gen_headers.py --probe` checks every class's vftables, slots, base descriptors and sizeof
@@ -33,6 +35,8 @@ repo root with `build/venv/bin/python`.
 - `tools/`: all scripts. `tools/equiv_gen/` generators for near-identical function families; `tools/ghidra_scripts/`.
 - `config/`: `splits.json` (object ranges), `data.json` (data inventory, no game bytes). `tests/`: checker, backend, wasm,
   net and Android/Linux tests.
+- `.gitignore` covers built artifacts and game-derived content outside build/ and isos/ (wclean1): add a pattern rather
+  than relying on care.
 - `docs/`: design notes (`docs/journal.md` is the findings log). `build/` and `isos/` are local and ignored (compilers, Ghidra,
   venv, extracted disc, generated data TUs).
 - Retired: the model farm (archived 2026-11-13, last commit with `farm/` ac307cc62; its MSVC 7.1 pitfall recipes are
@@ -1332,8 +1336,8 @@ studio, one Metal job per host; hidden window, the job's own app/save dirs; shot
 with `--control`, per-shot diffs). The laptop's GPU is the player's: Metal there only for a one-off look or the
 frame-budget measurement on the target machine. Timing on a queue host is approximate (CPU shared): compare within one
 job on one host, and pin settings with `--test-env HULK_SETTINGS=...` (wqgpu1, docs/compute.md "Metal tests on the queue").
-Terms: the *Wine build* is the 32-bit clang image run under Wine (`tools/wine_*.py`, `docs/wine-*.md`, `HULK_WINE_*`; the old
-`native_*` names, `HULK_NATIVE_*` and `--native` still work as aliases; tools/native_replay.py is not one: it replays
+Terms: the *Wine build* is the 32-bit clang image run under Wine (`tools/wine_*.py`, `docs/wine-*.md`, `HULK_WINE_*`; `HULK_NATIVE_*`
+and `--native` still work as aliases (the tools/native_*.py alias scripts were removed 2026-11-29, wclean1); tools/native_replay.py is not one: it replays
 native/wasm builds). *Native* means the 64-bit builds for the supported targets.
 
 ## Hard rules
