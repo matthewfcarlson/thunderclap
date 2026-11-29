@@ -110,8 +110,8 @@ Not done:
 - Bushes baked into world-space buffers (the desert's sagebrush) only rustle: bending them about their own feet needs
   a per-vertex anchor (a runner copy of the buffer with each card's foot), which the sink's buffers do not carry.
 - Room geometry drawn by the rooms' world shaders (kinds 1/2) never sways.
-- The grass's pushers (grass.cpp) are the vertex program 6 draws' origins, which are trees and fences, not the
-  characters (whulk1): the blades lean away from tree trunks; unchanged here.
+- The grass's pushers (grass.cpp) were the vertex program 6 draws' origins, trees and fences (whulk1); since wpol2
+  they are the skinned characters and cars (docs/grass.md), and trees push nothing.
 - The blasts follow lens.cpp's heavy-shake level (> 0.4 units of camera shake); a landing with a light shake moves no
   tree.
 

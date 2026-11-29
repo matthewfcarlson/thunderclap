@@ -17,7 +17,8 @@
 //    clumps whose rank the density at its nearest point keeps; in the vertex shader a clump grows out of the ground as
 //    the density at its own distance passes its rank and shrinks away towards the far end, so nothing pops as the
 //    camera moves. Wind sways the blades from the display clock (interp_display_time: the same picture at any display
-//    rate); the characters (the two-sided draws' origins, last presented frame) bend them aside. The blades take the
+//    rate); the characters and cars (wpol2: skinned draws' bones, car-sized lit objects; last presented frame) bend
+//    them aside (trees, fences and poles, vertex program 6, push nothing). The blades take the
 //    sun's shadows (the characters' and objects' row) as the ground does, and the ground draw's fog.
 //    wlook3: with ambient occlusion on, the blades wait for it (ao.cpp hands them a view after its apply, before the
 //    rest of the world pass): thin blades in the depth read as occluders, and the lawns turned to dark stubble.
@@ -354,6 +355,16 @@ class GrassPass final : public rm::Pass {
     void vertices(uint32_t sinkBuffer, const SinkVertexData& d) override
     {
         dropScattersOf(sinkBuffer, false);
+        if (d.vertices && d.count) {                    // (wpol2: every buffer's box, for the cars that push)
+            Box& bx = m_box[sinkBuffer];
+            for (int k = 0; k < 3; k++)
+                bx.lo[k] = 1e30f, bx.hi[k] = -1e30f;
+            for (uint32_t i = 0; i < d.count; i++)
+                for (int k = 0; k < 3; k++)
+                    bx.lo[k] = fminf(bx.lo[k], d.vertices[i].pos[k]), bx.hi[k] = fmaxf(bx.hi[k], d.vertices[i].pos[k]);
+        } else {
+            m_box.erase(sinkBuffer);
+        }
         if (!d.vertices || !d.count || !d.owner || d.primKind > 1) {
             m_vb.erase(sinkBuffer);
             return;
@@ -384,6 +395,7 @@ class GrassPass final : public rm::Pass {
     void buffersDropped(uint32_t sinkBuffer) override
     {
         m_vb.erase(sinkBuffer);
+        m_box.erase(sinkBuffer);
         dropScattersOf(sinkBuffer, false);
     }
     void indices(uint32_t sinkIndexBuffer, const uint16_t* idx, uint32_t n) override
@@ -429,16 +441,19 @@ class GrassPass final : public rm::Pass {
     void postScene(const rm::Scene&, uint16_t&) override
     {
         flush(true);                                    // (ambient occlusion never ran: the ground draws' views)
-        // this frame's characters into world space by its view: they bend the grass from the next frame on
+        // this frame's characters and cars (world space): the nearest four bend the grass from the next frame on
         m_pushers.clear();
-        if (m_haveView) {
-            for (const Push& c : m_found) {
-                Push w;
-                float d[3] = {c.p[0] - m_view[0][3], c.p[1] - m_view[1][3], c.p[2] - m_view[2][3]};
-                for (int i = 0; i < 3; i++)
-                    w.p[i] = m_view[0][i] * d[0] + m_view[1][i] * d[1] + m_view[2][i] * d[2];
-                m_pushers.push_back(w);
-            }
+        if (m_haveView && !m_found.empty()) {
+            float cam[3];
+            for (int i = 0; i < 3; i++)
+                cam[i] = -(m_view[0][i] * m_view[0][3] + m_view[1][i] * m_view[1][3] + m_view[2][i] * m_view[2][3]);
+            auto d2 = [&](const Push& q) {
+                float dx = q.p[0] - cam[0], dz = q.p[2] - cam[2];
+                return dx * dx + dz * dz;
+            };
+            std::sort(m_found.begin(), m_found.end(), [&](const Push& a, const Push& b) { return d2(a) < d2(b); });
+            for (size_t i = 0; i < m_found.size() && i < 4; i++)
+                m_pushers.push_back(m_found[i]);
         }
         m_found.clear();
         m_haveView = false;
@@ -483,7 +498,10 @@ class GrassPass final : public rm::Pass {
         uint32_t ordinal = 0, format = 0, w = 0, h = 0;
     };
     struct Push {
-        float p[3];
+        float p[3], r;            // world space: the place (a character's lowest bone, a car's centre), the radius
+    };
+    struct Box {
+        float lo[3], hi[3];
     };
     static constexpr float kTexMin = 0.15f;        // (a texture is grass ground when this share of it reads as grass)
 
@@ -523,22 +541,92 @@ class GrassPass final : public rm::Pass {
             n += kv.second->frac >= kTexMin;
         return n;
     }
-    // a character (the two-sided fixed-function draws: the Hulk, people) bends the grass around its origin
+    // wpol2: what bends the grass: a character (a skinned draw: the Hulk, people; its bones' places, camera space, from
+    // c17 three rows a bone) at its first bone's x, z and its lowest bone's height, or a car (a lit opaque fixed-function
+    // draw whose prim buffer's box through its modelview is car-sized, as nightlights.cpp's wlook4 test) at its centre.
+    // Vertex program 6 (trees, fences, poles: the old pushers) pushes nothing: the grass leaned away from every trunk.
     void pusher(const DrawPacket& p)
     {
-        if (p.vertexProgram != 6 || p.state.blend || p.vertexConstantCount < 4 || m_found.size() >= 16)
+        if (!m_haveView || p.state.blend || !p.state.depthWrite || p.vertexConstantCount < 4 || m_found.size() >= 24 ||
+            !rm::passIsScene(p.pass))
             return;
         const float* c = p.vertexConstants;
-        float o[3] = {c[3], c[7], c[11]};
-        if (o[2] <= 0.0f || o[2] > m_set.farD + 10.0f)
-            return;
-        for (const Push& f : m_found)
-            if (fabsf(f.p[0] - o[0]) + fabsf(f.p[1] - o[1]) + fabsf(f.p[2] - o[2]) < 1.0f)
-                return;
         Push q;
-        memcpy(q.p, o, sizeof o);
+        if (p.vertexProgram == 1 || p.vertexProgram == 2) {
+            if (p.vertexConstantCount < 20)
+                return;
+            uint32_t bones = (p.vertexConstantCount - 17) / 3;
+            bones = bones > 64 ? 64 : bones;
+            float lowY = 1e30f;
+            for (uint32_t k = 0; k < bones; k++) {
+                const float* b = c + 4 * (17 + 3 * k);
+                float cp[3] = {b[3], b[7], b[11]}, w[3];
+                toWorld(cp, w);
+                if (!(fabsf(w[0]) < 1e6f && fabsf(w[1]) < 1e6f && fabsf(w[2]) < 1e6f))
+                    return;
+                if (k == 0)
+                    q.p[0] = w[0], q.p[2] = w[2];
+                lowY = fminf(lowY, w[1]);
+            }
+            q.p[1] = lowY;
+            q.r = p.stage[0].ordinal == kHulkTexture ? 1.7f : 1.0f;
+        } else if (p.vertexProgram == 0 && p.lighting && p.transient == kSinkNone) {
+            auto it = m_box.find(p.vertexBuffer);
+            if (it == m_box.end())
+                return;
+            const Box& b = it->second;
+            // the model's axes in world space (rows c0..c2 are model -> camera; the view's rotation transposed)
+            float ax[3][3], len[3], ext[3];
+            for (int k = 0; k < 3; k++) {
+                float cm[3] = {c[k], c[4 + k], c[8 + k]};
+                for (int i = 0; i < 3; i++)
+                    ax[k][i] = m_view[0][i] * cm[0] + m_view[1][i] * cm[1] + m_view[2][i] * cm[2];
+                len[k] = sqrtf(ax[k][0] * ax[k][0] + ax[k][1] * ax[k][1] + ax[k][2] * ax[k][2]);
+                ext[k] = (b.hi[k] - b.lo[k]) * len[k];
+            }
+            int u = 0;
+            for (int k = 1; k < 3; k++)
+                if (len[k] > 0 && fabsf(ax[k][1]) / len[k] > fabsf(ax[u][1]) / fmaxf(len[u], 1e-9f))
+                    u = k;
+            if (len[u] <= 0 || fabsf(ax[u][1]) / len[u] < 0.85f)
+                return;
+            float L = fmaxf(ext[(u + 1) % 3], ext[(u + 2) % 3]), W = fminf(ext[(u + 1) % 3], ext[(u + 2) % 3]);
+            if (L < 2.8f || L > 9.0f || W < 1.1f || W > 3.6f || ext[u] > 4.0f || ext[u] < 0.6f || L < 1.3f * W)
+                return;
+            float m[3], cp[3];
+            for (int i = 0; i < 3; i++)
+                m[i] = 0.5f * (b.lo[i] + b.hi[i]);
+            for (int i = 0; i < 3; i++)
+                cp[i] = c[4 * i] * m[0] + c[4 * i + 1] * m[1] + c[4 * i + 2] * m[2] + c[4 * i + 3];
+            toWorld(cp, q.p);
+            q.p[1] -= 0.5f * ext[u];                    // (its underside)
+            q.r = fminf(0.5f * L, 2.6f);
+        } else {
+            return;
+        }
+        // (far beyond the blades' reach: nothing to bend)
+        float cam[3], w0[3] = {0, 0, 0};
+        toWorld(w0, cam);
+        float dx = q.p[0] - cam[0], dz = q.p[2] - cam[2];
+        if (dx * dx + dz * dz > (m_set.farD + 10.0f) * (m_set.farD + 10.0f))
+            return;
+        for (Push& f : m_found)
+            if (fabsf(f.p[0] - q.p[0]) + fabsf(f.p[2] - q.p[2]) < 1.2f && fabsf(f.p[1] - q.p[1]) < 3.0f) {
+                if (q.r > f.r)
+                    f.r = q.r;                          // (a character's or car's other parts)
+                f.p[1] = fminf(f.p[1], q.p[1]);
+                return;
+            }
         m_found.push_back(q);
     }
+    // a camera-space point into world space by the frame's view
+    void toWorld(const float cp[3], float w[3]) const
+    {
+        float d[3] = {cp[0] - m_view[0][3], cp[1] - m_view[1][3], cp[2] - m_view[2][3]};
+        for (int i = 0; i < 3; i++)
+            w[i] = m_view[0][i] * d[0] + m_view[1][i] * d[1] + m_view[2][i] * d[2];
+    }
+    static const uint32_t kHulkTexture = 1209;      // (whulk1: the Hulk's skin texture ordinal in every location)
     void keep(const DrawPacket& p)
     {
         Scatter* s = scatterFor(p);
@@ -1138,7 +1226,7 @@ class GrassPass final : public rm::Pass {
         g[2][0] = 0.8f, g[2][2] = 0.6f, g[2][1] = m_wind, g[2][3] = 0.16f;
         for (size_t i = 0; i < m_pushers.size() && i < 4; i++)
             g[3 + i][0] = m_pushers[i].p[0], g[3 + i][1] = m_pushers[i].p[1], g[3 + i][2] = m_pushers[i].p[2],
-            g[3 + i][3] = 1.4f;
+            g[3 + i][3] = m_pushers[i].r;
         static const int show = getenv("HULK_GRASS_SHOW") ? atoi(getenv("HULK_GRASS_SHOW")) : 0;
         g[7][0] = (float)show;
         // (a blade at least ~0.7 pixels wide: the width scale per unit of distance)
@@ -1284,6 +1372,7 @@ class GrassPass final : public rm::Pass {
     bool m_haveView = false;
     float m_view[3][4];
     std::vector<Push> m_found, m_pushers;
+    std::unordered_map<uint32_t, Box> m_box;
     unsigned m_frames = 0;
     uint32_t m_frameNo = 2;
     double m_groundDraws = 0, m_cellDraws = 0, m_clumps = 0;

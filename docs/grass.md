@@ -73,9 +73,14 @@ colour) missed play3's dark night lawns: the plaza at 24,000 mirrored its tree t
 - Wind: two sines of the display clock (interp.h `interp_display_time`: seconds of the original's fields, between two
   updates' times at 60/120 fps, so a still picture is the same at any rate) and the clump's position, bending the
   blades with their height squared.
-- Characters bend the grass aside: the origins of the two-sided fixed-function draws (vertex program 6: the Hulk and the
-  people) in the last presented frame, into world space by that frame's view, up to 4; a clump within 1.4 units of one
-  leans away and flattens. Runner-only (positions from the draw stream).
+- Characters and cars bend the grass aside (wpol2): every skinned draw of the scene (vertex programs 1 / 2: the Hulk,
+  people, soldiers) at its first bone's x, z and its lowest bone's height (the bones are camera-space rows from c17, into
+  world space by the frame's view), radius 1.7 for the Hulk (skin texture 1209) and 1 for others, and every car (a lit
+  opaque fixed-function draw whose buffer's box through its modelview is car-sized: nightlights.cpp's wlook4 test) at its
+  underside, radius half its length (<= 2.6); the nearest four to the camera of the last presented frame. A clump within
+  the radius leans away and flattens. Vertex program 6 pushes nothing: those draws are trees, fences, poles and signs
+  (wsway1), and wgrass1's pushers made the grass lean away from every trunk. Runner-only (positions from the draw
+  stream).
 - Scene alpha stays the ground's (colour and depth written, no alpha). They cast no shadows and are not in the
   reflections' G-buffer (grass is matte).
 - **After ambient occlusion** (wlook3). With Ambient Occlusion on, a ground draw's blades wait (`rm::aoPending`): when
@@ -129,4 +134,4 @@ the blades magenta; `HULK_GRASS_AB=N` (cost turns).
 - The blades take no per-frame A/B on peak scenes yet; a density cap by on-screen clumps would bound the worst frame.
 - The blades are lit as the baked ground (its colour, the sun's shadows); per-pixel lights (health orbs) do not light
   them yet.
-- Pushers are the character draws' origins; cars and props do not bend the grass.
+- Pushers are characters (skinned draws) and cars; props and thrown objects do not bend the grass.
