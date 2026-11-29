@@ -1016,6 +1016,14 @@ fields against these before writing `sizeof(::Gen)`.
   or on the building. `dev_break=2` (Missions Too) turns protection off; `HULK_BREAK_MISSIONS=0|1`, `HULK_BREAK_SHOW=2`.
   Never call game code from a per-update hook check (`ff_call_this` writes the game's dead stack): read the game's tables. Natural-damage replays leave the recording's path: judge missions by
   protection, restore and determinism checks, not recorded completion.
+  Breakable Buildings player row (wbreak5, docs/destructible-buildings.md 12): `breakable` (Gameplay, Off/On with the
+  game's own strings, remastered-only, default Off, in no preset, `changes_game`/SIM_KEYS) and the developer twin `dev_break`
+  feed one value through port_settings.c `apply_break` (the developer row's value when not Off, else the player row's:
+  always missions protected). Damage is session-only (user, 11-29): an entry hook on FUN_000865d0 (GS_FRONTEND's entry)
+  forgets the table; the pause menu has no Load, so every load or new game finds the city whole, and nothing reaches the
+  save. Scripted front-end paths: pause > Exit to Main Menu is up, A, up, A (the quit confirm defaults to Cancel); pause >
+  Save is 5 downs, A, A (slot), up, A (Overwrite; Cancel is the default), then A at "Save Successful". A queue test starts
+  from a shipped save with `--files SRC=wbseed/U/...` plus `--test-env HULK_SAVE_DIR=../../../../wbseed`.
   Replays' no-fmv (QueueMovie 0x001b7310 queues nothing) never stops a movie, so its `fmvm_SetRumbleEvent` events pile
   up in CFMVManager +0x124. The buffer 0x001b7290 holds 80 events; port builds grow it (HULK_PORT_ABI, wcrash1,
   48bb390c2; free play frees it at each stop 0x001b7970; test tests/wasm/fmv_rumble_replay.sh). An "arena corrupt" crash in a diverged replay is not necessarily the lane's own code:
