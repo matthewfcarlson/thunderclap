@@ -908,6 +908,16 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   compiles on its own). Sound-only, each co-op player's own. `ff_audio_restored` also restores each voice's mix bins,
   spatial data and the HAL's I3DL2 settings (*0x004e5ce0 +0x38). Offline renders: `HULK_AUDIO=2 HULK_AUDIO_FRAMES=A:B
   HULK_AUDIO_CAPTURE=x.wav` in a play3 test; knobs `HULK_SPATIAL=pinna,er,air,rear,level`, `HULK_AUDIO_LOG=1`.
+  Breakable Buildings (wbreak1, D258 stage 1, `dev_break` developer row, gfx/breakable.c, gfx/break_geom.h,
+  run/app/breakable.cpp, docs/destructible-buildings.md): every collision test of a room mesh goes through two queries, the
+  box query `Range::FUN_002fa1f0` (ground, contacts, VisCache FUN_002fa290) and the top-level call of the segment query
+  `FUN_00307240` (rays: climbing, camera, sight, world hits), both filling DAT_00555440 (count at *DAT_0055543c, 0x400).
+  Entry hooks after the original drop a building's faces and append ours, which live in copies of the room's SharedData
+  arrays (+0x08 vertices, +0x18 faces) in `hulk_game_state`, the original pointers put back before `SharedData::vfunc_2`
+  0x002f3be0. VisCache reuses face lists while the mesh's +0xd0 stamp is unchanged: give the mesh a fresh one
+  (DAT_00555448 + 0x3d70000) after changing its faces. `hulk_game_state` statics sit above 1 GB: a pointer check up to
+  ARENA_HI rejects them. The runner gets the cell masks at each present (gfx_quality 0x110, a module address) and cuts room
+  draws in `late()` by break_geom.h's rule. Knobs `HULK_BREAK_LOG=1|2`, `HULK_BREAK_TEST=F[:G[:X:Y:Z]]`, `HULK_BREAK_AB=N`.
   Grain without TAA (wlook3): under MSAA or no AA nothing resolves per-pixel noise, so a runner pass never relies on TAA
   to clean it (the reflections' blend gathers >= 1.25 trace texels on Low; AO's rotation is a 4x4 Bayer matrix its 4x4
   blur cancels). With AO on, grass blades draw after it (`rm::grassAfterAo`: an empty world-pass view after the apply);
