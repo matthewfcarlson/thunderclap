@@ -39,6 +39,7 @@
 #include <bgfx/bgfx.h>
 
 #include "pddi/bgfx_bridge.h"
+#include "break_view.h"
 #include "interp.h"
 #include "rm_pass.h"
 #include "texpack.h"
@@ -85,7 +86,19 @@ struct Cached {
     float vel[3];
     float front[3];             // a tail light's headlight (the car's other end), world space
     bool hasFront;
+    // wbreak3: on a part of a building that broke (as of break_view.h's serial brokeAt; 0: not decided)
+    mutable uint32_t brokeAt = 0;
+    mutable bool broke = false;
 };
+// wbreak3 (D258 2c): a static light or a shop front on a broken part of a building goes with it (decided once per
+// change of the buildings: break_view.h's serial)
+inline bool lightBroke(const float* p, float r, uint32_t& at, bool& broke)
+{
+    uint32_t s = rm::breakSerial();
+    if (at != s)
+        at = s, broke = rm::breakAny() && rm::breakPointGone(p, r);
+    return broke;
+}
 
 class NightLightsPass final : public rm::Pass {
     struct Found;
@@ -1239,9 +1252,11 @@ class NightLightsPass final : public rm::Pass {
         for (const Cached& e : m_cache) {
             if (!city || e.fade <= 0.0f || n >= 1024)
                 continue;
+            bool isStatic = e.seen >= 4 && e.moved < kStill;
+            if (isStatic && !e.car && lightBroke(e.pos, 0.75f, e.brokeAt, e.broke))
+                continue;
             Pick k = {};
             toCam(e.pos, k.cam);
-            bool isStatic = e.seen >= 4 && e.moved < kStill;
             float r = fminf(m_maxR, fmaxf(m_minR, m_radiusScale * e.size));
             float gain = isStatic ? 1.0f : 0.5f;        // (moving glows: effects, markers; half as strong)
             k.kind = isStatic ? kLamp : kPoint;
@@ -1320,6 +1335,8 @@ class NightLightsPass final : public rm::Pass {
                         m_dbg[8]++;
                         continue;
                     }
+                    if (lightBroke(sh.c, 1.5f, sh.brokeAt, sh.broke))
+                        continue;
                     Pick k = {};
                     toCam(sh.c, k.cam);
                     float hl = sqrtf(sh.half[0] * sh.half[0] + sh.half[1] * sh.half[1] + sh.half[2] * sh.half[2]);
@@ -1519,6 +1536,8 @@ class NightLightsPass final : public rm::Pass {
         // winterp1: footNear(c) as of m_footGen (the grid only changes as buildings are read, not between presents)
         mutable float near = 0;
         mutable uint64_t nearGen = ~0ull;
+        mutable uint32_t brokeAt = 0;                   // (wbreak3: lightBroke)
+        mutable bool broke = false;
     };
     struct Built {
         uint32_t vb = 0, ib = 0, lastDrawn = 0;

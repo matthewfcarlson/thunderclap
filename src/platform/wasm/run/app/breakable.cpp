@@ -20,6 +20,10 @@
 // Drawn as Extra Debris draws (debris.cpp's placement: after the world's characters, before its translucents), with
 // the room draw's constants, the key light, shadows and city lights.
 //
+// - wbreak3: break_view.h hands the buildings to the passes that draw what a building holds (farfield.cpp's far rooms,
+//   decals.cpp, nightlights.cpp's lamps and shop fronts, shadows.cpp's kept far map); the chunks and dust follow Extra
+//   Debris (fewer with it off, as on Handheld Battery).
+//
 // Knobs: HULK_BREAK_LOG=1 (blocks, cut rooms, chunks), HULK_BREAK_AB=N (our drawing and the cut off and on in turns).
 #include <math.h>
 #include <stdio.h>
@@ -35,6 +39,7 @@
 #include <bgfx/bgfx.h>
 
 #include "../../gfx/break_geom.h"
+#include "break_view.h"
 #include "interp.h"
 #include "nightlights.h"
 #include "pddi/bgfx_bridge.h"
@@ -116,6 +121,8 @@ class BreakPass final : public rm::Pass {
   public:
     const char* name() const override { return "breakable"; }
     int order() const override { return 6; }
+    // wbreak3 (2f): the chunks and dust a broken cell throws follow Extra Debris (off on Handheld Battery: fewer)
+    void settingsChanged(const rm::Settings& s) override { m_rich = s[rm::kDebris] != 0; }
 
     // ---- the module's block (app.cpp)
     void block(const uint32_t* w, uint32_t n)
@@ -123,6 +130,7 @@ class BreakPass final : public rm::Pass {
         if (n < 2)
             return;
         m_armed = true;
+        m_rowOn = (w[1] & 0x80000000u) != 0;
         uint32_t nb = w[1] & 0xffffu;
         bool seen[kMaxB] = {};
         const uint32_t* r = w + 2;
@@ -162,6 +170,7 @@ class BreakPass final : public rm::Pass {
             B.hash = r[2];
             B.gridHash = gh;
             B.g = g;
+            int oldState = B.state;
             B.state = r[1] >> 16 & 0xff;
             memcpy(B.solid, &r[BK_REC_SOLID], sizeof B.solid);
             memcpy(B.removed, &r[BK_REC_SOLID + BK_MASKW], sizeof B.removed);
@@ -187,18 +196,45 @@ class BreakPass final : public rm::Pass {
                 fprintf(stderr, "hulk-app: break: building %d (key %08x): state %d, %dx%dx%d cells, %d broke now%s\n",
                         slot, key, B.state, g.n[0], g.n[1], g.n[2], broke, fresh ? " (new)" : "");
             m_meshDirty = true;
+            // (break_view.h: the masks or the state, not the collapse's progress, which moves every update)
+            if (fresh || oldState != B.state || memcmp(oldRemoved, B.removed, sizeof oldRemoved))
+                m_serial++;
+            if (fresh)
+                m_setSerial++;
         }
         for (int s = 0; s < kMaxB; s++)
             if (!seen[s] && m_b[s].present) {
                 m_b[s] = Building();
                 m_meshDirty = true;
+                m_serial++, m_setSerial++;
                 if (logLevel())
                     fprintf(stderr, "hulk-app: break: building %d gone\n", s);
             }
         m_any = false;
-        for (auto& b : m_b)
-            m_any |= b.present;
+        m_live.clear();
+        for (int i = 0; i < kMaxB; i++) {
+            const Building& B = m_b[i];
+            m_any |= B.present;
+            if (!B.present || B.show)
+                continue;
+            m_live.push_back(i);
+            rm::BreakBuilding& v = m_view[i];
+            v.state = B.state, v.g = B.g, v.foot = B.foot, v.solid = B.solid, v.removed = B.removed;
+            memcpy(v.lo, B.lo, sizeof v.lo), memcpy(v.hi, B.hi, sizeof v.hi);
+            v.gridHash = B.gridHash;
+        }
     }
+
+    // ---- break_view.h (the other passes' view of the buildings)
+    bool armed() const { return m_armed && m_rowOn; }
+    bool any() const { return m_any; }
+    uint32_t serial() const { return m_serial; }
+    uint32_t setSerial() const { return m_setSerial; }
+    const rm::BreakBuilding* slot(int i) const
+    {
+        return i >= 0 && i < kMaxB && m_b[i].present && !m_b[i].show ? &m_view[i] : nullptr;
+    }
+    const std::vector<int>& live() const { return m_live; }
 
     // ---- the rooms' buffers (kept once the module said the row is on)
     void vertices(uint32_t buf, const SinkVertexData& d) override
@@ -233,6 +269,11 @@ class BreakPass final : public rm::Pass {
     {
         if (!m_any || m_abOff || p.viewMode != 0 || p.vertexProgram != 0 || p.lighting || p.transient != kSinkNone ||
             p.query != kSinkNone || p.state.prim > 1)
+            return;
+        // wbreak3: the game's decals (66-vertex copies of the collision around a hit, blended, no depth writes) are
+        // decals.cpp's to hide; cutting one swapped its buffer under the Lasting Decals fit, which then never bound its
+        // depth copy for it (an unbound s_rmDecalDepth)
+        if (p.count == 66 && p.indexBuffer == kSinkNone && p.state.blend && !p.state.depthWrite)
             return;
         auto vi = m_vb.find(p.vertexBuffer);
         if (vi == m_vb.end())
@@ -634,7 +675,7 @@ class BreakPass final : public rm::Pass {
         float cmin = std::min(B.g.c[0], std::min(B.g.c[1], B.g.c[2]));
         float ground = B.g.o[1] + B.rub[z * B.g.n[0] + x] * 0.05f;
         Rng r = {hash32((uint32_t)cell * 0x9e3779b1u ^ B.gridHash ^ (uint32_t)slot)};
-        int n = B.state == BK_STANDING ? 5 : 3;
+        int n = B.state == BK_STANDING ? (m_rich ? 5 : 2) : (m_rich ? 3 : 1);
         for (int i = 0; i < n; i++) {
             Chunk c;
             float big = i == 0 ? r.range(0.22f, 0.32f) : r.range(0.06f, 0.14f);
@@ -661,11 +702,11 @@ class BreakPass final : public rm::Pass {
             float vb = r.range(0.75f, 1.05f);
             for (int k = 0; k < 3; k++)
                 c.rgb[k] = B.rgb[k] * vb;
-            if (m_chunks.size() >= 600)
+            if (m_chunks.size() >= (m_rich ? 600u : 200u))
                 m_chunks.erase(m_chunks.begin());
             m_chunks.push_back(c);
         }
-        for (int i = 0; i < (B.state == BK_STANDING ? 3 : 2); i++) {
+        for (int i = 0; i < (B.state == BK_STANDING ? (m_rich ? 3 : 1) : (m_rich ? 2 : 1)); i++) {
             Puff f;
             for (int k = 0; k < 3; k++)
                 f.p[k] = ctr[k] + B.g.c[k] * r.range(-0.4f, 0.4f);
@@ -678,7 +719,7 @@ class BreakPass final : public rm::Pass {
             for (int k = 0; k < 3; k++)
                 f.rgb[k] = 0.4f * B.rgb[k] + 0.6f * (k == 0 ? 0.74f : k == 1 ? 0.71f : 0.66f);
             f.seed = r.unit(), f.turn = r.range(0, 6.28f);
-            if (m_puffs.size() >= 240)
+            if (m_puffs.size() >= (m_rich ? 240u : 80u))
                 m_puffs.erase(m_puffs.begin());
             m_puffs.push_back(f);
         }
@@ -1099,8 +1140,12 @@ class BreakPass final : public rm::Pass {
     struct Rock {
         float p[3], q[4], size, rgb[3];
     };
-    bool m_armed = false, m_any = false, m_meshDirty = false;
+    bool m_rich = true;                  // (Extra Debris on)
+    bool m_armed = false, m_rowOn = false, m_any = false, m_meshDirty = false;
+    uint32_t m_serial = 0, m_setSerial = 0;
     Building m_b[kMaxB];
+    rm::BreakBuilding m_view[kMaxB];
+    std::vector<int> m_live;             // (the slots holding a damaged building, not a show record)
     std::unordered_map<uint32_t, VB> m_vb;
     std::unordered_map<uint32_t, std::vector<uint16_t>> m_ib;
     std::map<CutKey, Cut> m_cuts;
@@ -1125,3 +1170,58 @@ HULK_RM_REGISTER_PASS(BreakPass);
 } // namespace
 
 extern "C" void hulk_app_break_block(const uint32_t* w, uint32_t n) { s_rmPass_BreakPass.block(w, n); }
+
+// ------------------------------------------------------------------------------------------ break_view.h (wbreak3)
+namespace rm {
+bool breakArmed() { return s_rmPass_BreakPass.armed(); }
+bool breakAny() { return !s_rmPass_BreakPass.live().empty(); }
+uint32_t breakSerial() { return s_rmPass_BreakPass.serial(); }
+uint32_t breakSetSerial() { return s_rmPass_BreakPass.setSerial(); }
+const BreakBuilding* breakSlot(int i) { return s_rmPass_BreakPass.any() ? s_rmPass_BreakPass.slot(i) : nullptr; }
+bool breakSurfaceGone(const float* ctr, const float* nrm)
+{
+    if (!breakAny())
+        return false;
+    for (int i : s_rmPass_BreakPass.live()) {
+        const BreakBuilding* B = breakSlot(i);
+        if (!B)
+            continue;
+        bool inBox = true;
+        for (int k = 0; k < 3; k++)
+            inBox &= ctr[k] >= B->lo[k] - 1.0f && ctr[k] <= B->hi[k] + 1.0f;
+        if (!inBox || !bk_owns(&B->foot, ctr, nrm))
+            continue;
+        int s[4];
+        bk_samples(&B->g, ctr, nrm, s);
+        if (bk_piece_dropped(B->state, s, bk_ground_piece(&B->g, ctr, nrm), B->solid, B->removed))
+            return true;
+    }
+    return false;
+}
+bool breakPointGone(const float* p, float r)
+{
+    if (!breakAny())
+        return false;
+    static const float k_off[5][2] = {{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+    for (int i : s_rmPass_BreakPass.live()) {
+        const BreakBuilding* B = breakSlot(i);
+        if (!B)
+            continue;
+        if (p[0] < B->lo[0] - r || p[0] > B->hi[0] + r || p[2] < B->lo[2] - r || p[2] > B->hi[2] + r ||
+            p[1] < B->lo[1] || p[1] > B->hi[1] + 2.0f)
+            continue;
+        for (int k = 0; k < (r > 0 ? 5 : 1); k++) {
+            float q[3] = {p[0] + k_off[k][0] * r, p[1], p[2] + k_off[k][1] * r};
+            if (B->state == BK_RUBBLE) {
+                if (bk_foot_has(&B->foot, q[0], q[2]) && q[1] > B->foot.ground + 1.0f)
+                    return true;
+                continue;
+            }
+            int c = bk_cell_of(&B->g, q);
+            if (c >= 0 && bk_bit(B->solid, c) && bk_bit(B->removed, c))
+                return true;
+        }
+    }
+    return false;
+}
+} // namespace rm

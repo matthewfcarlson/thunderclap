@@ -36,9 +36,12 @@
  *   (gfx_quality 0x110: a block of words in module memory, break_geom.h); it cuts the room's render triangles by the
  *   same ownership test and rule and draws the inside, the falling chunks, dust and the rubble.
  *
- * Not yet (docs/destructible-buildings.md §8): the far field still draws a broken building from rooms.rcf beyond the
- * loaded rooms (2c); decals and window interiors on removed walls (2c); props on a building (2d); saving (2e); tuning
- * (2f); missions don't know (3a).
+ * - wbreak3 (2d, 2f): smart props standing on, in or hung from a broken part take the game's own break path
+ *   (props_step); explosions (rumble.c's hook on the explosion pool) damage the buildings within their reach; the
+ *   tuning (bk_tune, HULK_BREAK_TUNE) sets the damage by hit type, the neighbours' shares, explosions and the collapse.
+ *   The runner's other passes follow the masks too (run/app/break_view.h: the far field, decals, night lights).
+ *
+ * Not yet (docs/destructible-buildings.md §8): saving (2e); missions don't know (3a).
  *
  * Knobs: HULK_BREAK_LOG=1 (index, entries, removals, collapses, rebuilds, binds; the state hash every 300 updates), 2
  * (also query statistics and the main actor's place); HULK_BREAK_TEST=F[:G[:X:Y:Z]] (tests): from present F the building
@@ -46,13 +49,18 @@
  * building collapses; HULK_BREAK_HITS=F:X:Y:Z[:C],... (tests): from present F the building wall nearest (X, Y, Z) takes a
  * hole, or the building whose footprint holds the point (C=1: and its building collapses); HULK_BREAK_NATURAL=0 (tests): the game's own world hits break nothing (only the
  * knobs do, so a replay keeps its path); HULK_BREAK_FROM=F (tests): the row takes hold from present F; HULK_BREAK_SHOW=1 (picture only): the runner colours every indexed building of
- * the rooms in use by its number. */
+ * the rooms in use by its number; HULK_BREAK_MANY=F:D0:D1:N[:C],... (tests): at present F the N buildings nearest the
+ * main actor D0..D1 units away take a hole (C=1: collapse); HULK_BREAK_TUNE=key=value,... (tuning runs: bk_tune's
+ * keys); HULK_BREAK_WALL=F,... (tests): at each present F the wall nearest the main actor takes a hole;
+ * HULK_BREAK_PROPS=0 (tests): props on broken parts are left alone; HULK_BREAK_LOG=3 also logs every world hit (type,
+ * scale, owner) and explosion. */
 #include <math.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "../host/hulk_host.h"
 #include "../host/sim.h"
 #include "break_geom.h"
@@ -93,6 +101,56 @@ void hulk_wasm_quality_apply(int what, int value);     /* gfx.c */
 #define BIN_Z 32
 #define NBIN (BIN_X * BIN_Y * BIN_Z)
 
+/* The tuning (wbreak3, D258 2f; docs/destructible-buildings.md 10.3): the damage a world hit does by type (times its
+ * scale, clamped), the share its neighbours take, explosions, the collapse. HULK_BREAK_TUNE=key=value,... (tests and
+ * tuning runs only: every peer must run the same values) overrides any of them. */
+typedef struct {
+    float dmg[9];                /* by DAT_004c8070's type: Fire, Bullet, Crush, Crack, Treadmark, Footprint, Rain, Debris,
+                                    PropImpact (in a cell's hit points: 3 remove it) */
+    float smin, smax;            /* the hit's scale is clamped to these */
+    float face, edge;            /* the share of the six face and twelve edge neighbours */
+    float exp_d, exp_dk;         /* an explosion of size k: exp_d + k exp_dk hit points at its centre ... */
+    float exp_r, exp_rk;         /* ... falling off (1 - (d/r)^2) to nothing at exp_r + k exp_rk units */
+    float base, all;             /* collapse when this share of the two ground layers, or of all, is gone */
+    float fall, fall_k;          /* the collapse's time: fall + fall_k x its height (seconds, top to bottom) */
+    float prop_grace;            /* (2d) seconds a broken support's prop has to fall before it is taken to its end */
+} bk_tune;
+static const bk_tune* tune(void) {
+    static bk_tune t;
+    static int done;
+    if (done) return &t;
+    done = 1;
+    /* (2f, docs/destructible-buildings.md 10.3: play3's hits are punches (Crack) at scale 0.5..1.4, landings and stomps
+     * (Crush) 1..2, thrown props (PropImpact) 0.5..2, explosions of size 0..3) */
+    static const bk_tune k_def = {{0.15f, 0.05f, 2.0f, 1.6f, 0, 0, 0, 0.3f, 2.2f}, 0.25f, 4.0f, 0.35f, 0.12f,
+                                  3.5f, 0.7f, 4.0f, 1.5f, 0.35f, 0.5f, 2.0f, 0.03f, 1.5f};
+    t = k_def;
+    const char* e = getenv("HULK_BREAK_TUNE");
+    static const struct { const char* k; float* v; } keys[] = {
+        {"fire", &t.dmg[0]}, {"bullet", &t.dmg[1]}, {"crush", &t.dmg[2]}, {"crack", &t.dmg[3]}, {"debris", &t.dmg[7]},
+        {"prop", &t.dmg[8]}, {"smin", &t.smin}, {"smax", &t.smax}, {"face", &t.face}, {"edge", &t.edge},
+        {"expd", &t.exp_d}, {"expdk", &t.exp_dk}, {"expr", &t.exp_r}, {"exprk", &t.exp_rk}, {"base", &t.base},
+        {"all", &t.all}, {"fall", &t.fall}, {"fallk", &t.fall_k}, {"grace", &t.prop_grace}};
+    while (e && *e) {
+        char k[16];
+        float v;
+        int n = 0;
+        if (sscanf(e, "%15[a-z]=%f%n", k, &v, &n) == 2) {
+            for (unsigned i = 0; i < sizeof keys / sizeof keys[0]; i++)
+                if (!strcmp(keys[i].k, k)) *keys[i].v = v;
+        }
+        const char* c = strchr(e, ',');
+        if (!c) break;
+        e = c + 1;
+    }
+    if (t.fall < 0.5f) t.fall = 0.5f;
+    return &t;
+}
+static float fall_time(const bk_grid* g) {
+    float t = tune()->fall + tune()->fall_k * g->c[1] * (float)g->n[1];
+    return t < 0.5f ? 0.5f : t > 12.0f ? 12.0f : t;
+}
+
 typedef struct {                 /* a damaged building */
     uint16_t used, loc, bid, pad;
     uint32_t bhash;              /* the index building's hash (a check) */
@@ -102,6 +160,7 @@ typedef struct {                 /* a damaged building */
     uint32_t removed[BK_MASKW];
     uint8_t taken[BK_CELLS];     /* the damage each cell took, in sixty-fourths (HP_FULL removes it) */
     uint8_t rub[BK_NX * BK_NZ];
+    uint32_t changed_at;         /* (wbreak3) the update its cells last changed */
 } bk_dmg;
 
 typedef struct {                 /* a loaded room mesh with damaged buildings */
@@ -123,13 +182,21 @@ typedef struct {                 /* a loaded room mesh with damaged buildings */
 } bk_room;
 
 typedef struct { uint32_t mesh, face, type; float p[3], n[3], scale; } bk_hit;
+typedef struct { float p[3]; uint32_t type; } bk_blast;      /* (wbreak3) an explosion, for the update's end */
+typedef struct { uint32_t prop, at; int32_t stage; uint32_t seen; } bk_prop;   /* (wbreak3 2d) a prop losing its support */
+#define MAX_BLASTS 16
+#define MAX_PROPS 64
 
 static struct {
     int32_t on;
     uint32_t updates, seq;
-    int32_t test_seeded, test_collapsed, hits_done;
+    int32_t test_seeded, test_collapsed, hits_done, many_done, walls_done;
     int32_t npending;
     bk_hit pending[MAX_PENDING];
+    int32_t nblasts;
+    bk_blast blasts[MAX_BLASTS];
+    bk_prop props[MAX_PROPS];
+    uint32_t props_broken, props_ended;
     struct { uint32_t mesh, sd; } seen[32];
     uint32_t seen_at;
     uint32_t checked[32];        /* SharedData already compared with the table */
@@ -291,7 +358,7 @@ static void rubble_heights(bk_dmg* D, const bk_grid* g, const uint32_t* solid) {
     float height = g->c[1] * (float)g->n[1];
     float hr = fminf(fmaxf(0.2f * height, 1.5f), 6.0f);
     float minext = fminf(g->c[0] * (float)g->n[0], g->c[2] * (float)g->n[2]);
-    float prog = D->state == BK_RUBBLE ? 1.0f : D->state == BK_COLLAPSING ? fminf(D->collapse_t / 3.0f, 1.0f) : 0.0f;
+    float prog = D->state == BK_RUBBLE ? 1.0f : D->state == BK_COLLAPSING ? fminf(D->collapse_t / fall_time(g), 1.0f) : 0.0f;
     for (int z = 0; z < g->n[2]; z++)
         for (int x = 0; x < g->n[0]; x++) {
             int any = 0, gone = 0, bottom_gone = 0;
@@ -393,9 +460,17 @@ static void cut_face(bk_room* R, int face, const float* tri, const float* nrm, c
 }
 
 /* the room's copy made again: the room's own faces (those of its damaged buildings dropped from queries), then ours */
+static double now_ms(void) {           /* (host time: logs only) */
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
+}
+static double s_rebuild_ms;
+static uint32_t s_rebuilds;
 static void rebuild(bk_room* R) {
     const bki_index* x = bki_get(R->loc);
     if (!x) return;
+    double t0 = log_level() ? now_ms() : 0;
     int local = R->room - x->room0;
     const uint16_t* own = local >= 0 && local < x->nrooms ? x->owner[local] : 0;
     memcpy(R->faces + 4, PTR(R->orig_faces), 24u * (uint32_t)R->nf);
@@ -542,10 +617,13 @@ static void rebuild(bk_room* R) {
         *(uint32_t*)PTR(MESH_COUNTER) = id;
         *(uint32_t*)PTR(R->mesh + CM_VERSION) = id;
     }
-    if (log_level())
+    if (log_level()) {
+        double ms = now_ms() - t0;
+        s_rebuild_ms += ms, s_rebuilds++;
         blog("hulk: break: update %u: room %s (slot %d) rebuilt: %d damaged buildings, %d faces of ours "
-                "(%d vertices)\n", G.updates, bki_room_at(R->room) ? bki_room_at(R->room)->name : "?", (int)(R - G.room),
-                R->ndmg, R->nrep, R->ndv - R->nv);
+                "(%d vertices) in %.2f ms\n", G.updates, bki_room_at(R->room) ? bki_room_at(R->room)->name : "?",
+                (int)(R - G.room), R->ndmg, R->nrep, R->ndv - R->nv, ms);
+    }
 }
 static uint32_t built_sum(const bk_room* R) {
     uint32_t sum = (uint32_t)R->ndmg;
@@ -774,6 +852,7 @@ static void remove_cell(bk_dmg* D, const uint32_t* solid, int c) {
     if (c < 0 || !bk_bit(solid, c) || bk_bit(D->removed, c)) return;
     bk_set(D->removed, c);
     D->version++;
+    D->changed_at = G.updates;
 }
 /* cells no longer joined to the ground through standing cells fall */
 static void support(bk_dmg* D, const bk_grid* g, const uint32_t* solid) {
@@ -814,7 +893,7 @@ static void check_collapse(bk_dmg* D, const bk_grid* g, const uint32_t* solid) {
         all++, gone += r;
         if (y < 2) base++, base_gone += r;
     }
-    if ((base && base_gone * 100 >= base * 35) || gone * 2 >= all) {
+    if ((base && (float)base_gone >= tune()->base * (float)base) || (all && (float)gone >= tune()->all * (float)all)) {
         D->state = BK_COLLAPSING;
         D->collapse_t = 0;
         D->version++;
@@ -827,8 +906,8 @@ static void collapse_step(bk_dmg* D, const bk_grid* g, const uint32_t* solid, fl
     if (D->state != BK_COLLAPSING) return;
     float before = D->collapse_t;
     D->collapse_t += dt > 0 && dt < 0.25f ? dt : 1.0f / 30.0f;
-    /* the layers from the top, over 3 s; every 0.2 s the pile grows (a new build) */
-    float per = 3.0f / (float)g->n[1];
+    /* the layers from the top, over fall_time (2 s + 0.03 s a unit of height); every 0.2 s the pile grows (a new build) */
+    float per = fall_time(g) / (float)g->n[1];
     int keep = g->n[1] - 1 - (int)floorf(D->collapse_t / per);
     for (int c = 0; c < ncells_of(g); c++) {
         int x, y, z;
@@ -836,7 +915,7 @@ static void collapse_step(bk_dmg* D, const bk_grid* g, const uint32_t* solid, fl
         if (y > keep) remove_cell(D, solid, c);
     }
     if (floorf(before / 0.2f) != floorf(D->collapse_t / 0.2f)) D->version++;
-    if (D->collapse_t >= 3.0f) {
+    if (D->collapse_t >= fall_time(g)) {
         for (int c = 0; c < ncells_of(g); c++) remove_cell(D, solid, c);
         D->state = BK_RUBBLE;
         D->version++;
@@ -847,10 +926,7 @@ static void collapse_step(bk_dmg* D, const bk_grid* g, const uint32_t* solid, fl
 }
 /* the damage of a world hit by type (DAT_004c8070: Fire, Bullet, Crush, Crack, Treadmark, Footprint, Rain, Debris,
  * PropImpact) */
-static float type_damage(uint32_t t) {
-    static const float k[9] = {0.1f, 0.05f, 1.6f, 1.0f, 0, 0, 0, 0.3f, 1.5f};
-    return t < 9 ? k[t] : 0;
-}
+static float type_damage(uint32_t t) { return t < 9 ? tune()->dmg[t] : 0; }
 /* the table entry of (location, building): found, or made (made: -1 when the table is full) */
 static int entry_of(int loc, int bid, uint32_t bhash, int make) {
     int fr = -1;
@@ -902,13 +978,78 @@ static int hit_entry(uint32_t mesh, uint32_t face, uint32_t type) {
     }
     return e;
 }
+/* a cell's damage this update (the largest of the hits aimed at it: a cone of rays of one punch counts once) */
+enum { MAXT = 4096 };
+static struct { uint16_t e, c; float v; } s_t[MAXT];
+static int s_nt;
+static void aim(int e, int c, float v) {
+    int j = 0;
+    while (j < s_nt && !(s_t[j].e == e && s_t[j].c == c)) j++;
+    if (j == s_nt) {
+        if (s_nt >= MAXT) return;
+        s_t[s_nt].e = (uint16_t)e, s_t[s_nt].c = (uint16_t)c, s_t[s_nt].v = 0, s_nt++;
+    }
+    s_t[j].v = fmaxf(s_t[j].v, v);
+}
+/* an explosion: every building of the location the game plays within its reach takes damage in each solid cell by the
+ * cell's distance (made an entry when any cell takes a quarter of a hit point) */
+static void blast(const bk_blast* X) {
+    const bk_tune* T = tune();
+    float k = (float)(X->type < 6 ? X->type : 5);
+    float d0 = T->exp_d + k * T->exp_dk, r = T->exp_r + k * T->exp_rk;
+    if (!(d0 > 0) || !(r > 0)) return;
+    int loc = game_loc();
+    const bki_index* x = loc >= 0 ? bki_get(loc) : 0;
+    for (int i = 0; x && i < x->nb; i++) {
+        const bki_building* b = &x->b[i];
+        const bk_grid* g = &b->g;
+        float lo[3], hi[3];
+        for (int a = 0; a < 3; a++) lo[a] = g->o[a], hi[a] = g->o[a] + g->c[a] * (float)g->n[a];
+        int meets = 1;
+        for (int a = 0; a < 3; a++) meets &= X->p[a] >= lo[a] - r && X->p[a] <= hi[a] + r;
+        if (!meets) continue;
+        const uint32_t* solid = bki_solid(x, b);
+        int e = -1;
+        int c0[3], c1[3];
+        for (int a = 0; a < 3; a++) {
+            c0[a] = (int)floorf((X->p[a] - r - g->o[a]) / g->c[a]), c1[a] = (int)floorf((X->p[a] + r - g->o[a]) / g->c[a]);
+            if (c0[a] < 0) c0[a] = 0;
+            if (c1[a] >= g->n[a]) c1[a] = g->n[a] - 1;
+        }
+        for (int cz = c0[2]; cz <= c1[2]; cz++)
+            for (int cy = c0[1]; cy <= c1[1]; cy++)
+                for (int cx = c0[0]; cx <= c1[0]; cx++) {
+                    int c = bk_cell_at(g, cx, cy, cz);
+                    if (c < 0 || !bk_bit(solid, c)) continue;
+                    int ii[3] = {cx, cy, cz};
+                    float dd = 0;
+                    for (int a = 0; a < 3; a++) {
+                        float l = g->o[a] + g->c[a] * (float)ii[a], h = l + g->c[a];
+                        float q = fminf(fmaxf(X->p[a], l), h) - X->p[a];
+                        dd += q * q;
+                    }
+                    float f = 1.0f - dd / (r * r);
+                    if (f <= 0) continue;
+                    float v = d0 * f;
+                    if (v < 0.25f) continue;
+                    if (e < 0) e = entry_of(loc, i, b->hash, 1);
+                    if (e < 0) return;
+                    if (G.dmg[e].state != BK_STANDING || bk_bit(G.dmg[e].removed, c)) continue;
+                    aim(e, c, v);
+                }
+        if (e >= 0 && log_level())
+            blog("hulk: break: update %u: an explosion (size %u) at %.1f %.1f %.1f reaches building %s.%d\n", G.updates,
+                 X->type, (double)X->p[0], (double)X->p[1], (double)X->p[2], bki_loc_name(loc), i);
+    }
+}
 static void process_hits(void) {
-    enum { MAXT = 2048 };
-    static struct { uint16_t e, c; float v; } t[MAXT];
-    int nt = 0;
+    const bk_tune* T = tune();
+    s_nt = 0;
+    for (int i = 0; i < G.nblasts; i++) blast(&G.blasts[i]);
+    G.nblasts = 0;
     for (int i = 0; i < G.npending; i++) {
         const bk_hit* H = &G.pending[i];
-        float d = type_damage(H->type) * fminf(fmaxf(H->scale, 0.25f), 4.0f);
+        float d = type_damage(H->type) * fminf(fmaxf(H->scale, T->smin), T->smax);
         if (d <= 0) continue;
         int e = !H->mesh ? (int)H->face : ok(H->mesh) ? hit_entry(H->mesh, H->face, H->type) : -1;   /* (mesh 0: a knob's) */
         if (e < 0 || e >= BK_TABLE || !G.dmg[e].used) continue;
@@ -936,29 +1077,23 @@ static void process_hits(void) {
                 for (int dx = -1; dx <= 1; dx++) {
                     int c = bk_cell_at(&b->g, cx + dx, cy + dy, cz + dz);
                     int far = abs(dx) + abs(dy) + abs(dz);
-                    if (c < 0 || far > 1 || !bk_bit(solid, c) || bk_bit(D->removed, c)) continue;
-                    float v = far == 0 ? d : 0.3f * d;
-                    int j = 0;
-                    while (j < nt && !(t[j].e == e && t[j].c == c)) j++;
-                    if (j == nt) {
-                        if (nt >= MAXT) continue;
-                        t[nt].e = (uint16_t)e, t[nt].c = (uint16_t)c, t[nt].v = 0, nt++;
-                    }
-                    t[j].v = fmaxf(t[j].v, v);
+                    if (c < 0 || far > 2 || !bk_bit(solid, c) || bk_bit(D->removed, c)) continue;
+                    float v = far == 0 ? d : far == 1 ? T->face * d : T->edge * d;
+                    if (v > 0) aim(e, c, v);
                 }
     }
     G.npending = 0;
     static uint8_t hit[BK_TABLE];
     memset(hit, 0, sizeof hit);
-    for (int j = 0; j < nt; j++) {
-        bk_dmg* D = &G.dmg[t[j].e];
+    for (int j = 0; j < s_nt; j++) {
+        bk_dmg* D = &G.dmg[s_t[j].e];
         const bki_index* x;
         const bki_building* b = building(D, &x);
         if (!b) continue;
-        int q = (int)(t[j].v * 64.0f + 0.5f), was = D->taken[t[j].c];
+        int q = (int)(s_t[j].v * 64.0f + 0.5f), was = D->taken[s_t[j].c];
         int now = was + q > 255 ? 255 : was + q;
-        D->taken[t[j].c] = (uint8_t)now;
-        if (now >= HP_FULL && !bk_bit(D->removed, t[j].c)) remove_cell(D, bki_solid(x, b), t[j].c), hit[t[j].e] = 1;
+        D->taken[s_t[j].c] = (uint8_t)now;
+        if (now >= HP_FULL && !bk_bit(D->removed, s_t[j].c)) remove_cell(D, bki_solid(x, b), s_t[j].c), hit[s_t[j].e] = 1;
     }
     for (int e = 0; e < BK_TABLE; e++) {
         if (!hit[e]) continue;
@@ -977,6 +1112,21 @@ void hulk_wasm_break_world_hit(uint32_t face, uint32_t obj, const float* p, cons
                                float scale) {
     static int natural = -1;
     if (natural < 0) natural = !getenv("HULK_BREAK_NATURAL") || atoi(getenv("HULK_BREAK_NATURAL")) != 0;
+    if (log_level() >= 3 && active() && ok(obj) && ok(face)) {    /* (2f: what the game's hits are) */
+        int owner = -1;
+        uint32_t sd0 = rd(obj + CM_SD), f0 = ok(sd0) ? rd(sd0 + SD_FACES) : 0;
+        int room = ok(sd0) ? room_ident(obj, sd0) : -1;
+        const bki_room* CR = bki_room_at(room);
+        const bki_index* x = CR ? bki_get(CR->loc) : 0;
+        if (x && f0 && face >= f0 && (face - f0) % 24u == 0 && (face - f0) / 24u < CR->nf && room - x->room0 >= 0 &&
+            room - x->room0 < x->nrooms) {
+            uint16_t b = x->owner[room - x->room0][(face - f0) / 24u];
+            owner = b == BKI_NONE ? -1 : (int)b;
+        }
+        blog("hulk: break: hit: present %u update %u type %u scale %.3f at %.1f %.1f %.1f n %.2f %.2f %.2f building %d\n",
+             SIM->frame, G.updates, type, (double)scale, (double)p[0], (double)p[1], (double)p[2], (double)n[0],
+             (double)n[1], (double)n[2], owner);
+    }
     if (!natural || !active() || !ok(obj) || !ok(face) || G.npending >= MAX_PENDING) return;
     uint32_t sd = rd(obj + CM_SD), faces = ok(sd) ? rd(sd + SD_FACES) : 0;
     if (!faces || face < faces || (face - faces) % 24u) return;
@@ -988,6 +1138,128 @@ void hulk_wasm_break_world_hit(uint32_t face, uint32_t obj, const float* p, cons
     H->mesh = obj, H->face = idx, H->type = type;
     memcpy(H->p, p, 12), memcpy(H->n, n, 12);
     H->scale = scale;
+}
+
+/* the explosion pool's start (rumble.c's hook on FUN_001b4620, after the original, when one started): queued for the
+ * update's end (wbreak3, 2f) */
+void hulk_wasm_break_explosion(const float* p, uint32_t type) {
+    static int natural = -1;
+    if (natural < 0) natural = !getenv("HULK_BREAK_NATURAL") || atoi(getenv("HULK_BREAK_NATURAL")) != 0;
+    if (log_level() >= 3 && active())
+        blog("hulk: break: explosion: present %u update %u size %u at %.1f %.1f %.1f\n", SIM->frame, G.updates, type,
+             (double)p[0], (double)p[1], (double)p[2]);
+    if (!natural || !active() || G.nblasts >= MAX_BLASTS) return;
+    bk_blast* X = &G.blasts[G.nblasts++];
+    memcpy(X->p, p, 12);
+    X->type = type;
+}
+
+/* ------------------------------------------------------------------------------- props on a broken building (2d) */
+/* The smart props (CSPHulkPropInstance, vftable 0x00422f3c) instantiated now: CSPManager (the World's +0x0c; its update
+ * FUN_001e6f10 walks them) +0x1e620 a list of 128, +0x1e820 its count. A prop standing on, in or hanging from a broken
+ * part of a damaged building (a water tower or an AC unit on a roof that went, a sign on a wall that went, anything over
+ * rubble) takes the game's own break path: damage beyond its hit points (FUN_001d6ec0(amount, 0, forced), then the
+ * CSPManager's next update fires its out-of-hit-points transition 13 through FUN_001d7d50: its debris, effects and
+ * sounds, as when the Hulk breaks it); a prop with no hit points, or still unsupported after the tuning's grace, goes to
+ * the end of its transition-13 chain (FUN_001d6770, PropDestroyTrack's walk: destroyed / gone). Indestructible props
+ * (+0x194: mission props, killBuild's) and carried or flying ones are left alone. All of it is game state and game
+ * functions, so every peer and every rollback does the same. */
+#define SPM_OBJS 0x1e620u
+#define SPM_COUNT 0x1e820u
+#define HULK_PROP_VFT 0x00422f3cu
+static int prop_pos(uint32_t prop, float* p) {
+    uint32_t pi = rd(prop + 0xa0), m0 = pi ? rd(pi + 0x10) : 0;
+    if (!ok(m0)) return 0;
+    for (int i = 0; i < 3; i++) p[i] = rf(m0 + 0x40u + 4u * (uint32_t)i);
+    return fabsf(p[0]) < 1e6f && fabsf(p[1]) < 1e6f && fabsf(p[2]) < 1e6f;
+}
+/* the damaged building whose broken part held the prop at p, or -1 */
+static int unsupported(const float* p, int here) {
+    for (int e = 0; e < BK_TABLE; e++) {
+        const bk_dmg* D = &G.dmg[e];
+        if (!D->used || D->loc != here) continue;
+        const bki_index* x;
+        const bki_building* b = building(D, &x);
+        if (!b) continue;
+        const bk_grid* g = &b->g;
+        const bk_foot* f = &b->f;
+        if (p[0] < g->o[0] - 1.5f || p[2] < g->o[2] - 1.5f || p[0] > g->o[0] + g->c[0] * (float)g->n[0] + 1.5f ||
+            p[2] > g->o[2] + g->c[2] * (float)g->n[2] + 1.5f || p[1] < f->ground + 1.0f || p[1] > f->roof + 6.0f)
+            continue;
+        if (D->state == BK_RUBBLE) {
+            if (bk_foot_has(f, p[0], p[2])) return e;
+            continue;
+        }
+        const uint32_t* solid = bki_solid(x, b);
+        float at[3] = {p[0], p[1] + 0.3f, p[2]}, below[3] = {p[0], p[1] - 0.8f, p[2]};
+        int ca = bk_cell_of(g, at), cb = bk_cell_of(g, below);
+        if ((bk_bit(solid, ca) && bk_bit(D->removed, ca)) || (bk_bit(solid, cb) && bk_bit(D->removed, cb))) return e;
+        /* (hung on a wall, outside it: the cell behind it went; a prop standing on the building is the case above) */
+        if (bk_bit(solid, cb) || p[1] < f->ground + 2.5f) continue;
+        static const float k_off[4][2] = {{1.2f, 0}, {-1.2f, 0}, {0, 1.2f}, {0, -1.2f}};
+        for (int k = 0; k < 4; k++) {
+            float q[3] = {p[0] + k_off[k][0], p[1], p[2] + k_off[k][1]};
+            int c = bk_cell_of(g, q);
+            if (bk_bit(solid, c) && bk_bit(D->removed, c) && bk_foot_has(f, q[0], q[2])) return e;
+        }
+    }
+    return -1;
+}
+static void props_step(void) {
+    int here = game_loc(), any = 0;
+    for (int e = 0; e < BK_TABLE && !any; e++) any = G.dmg[e].used && G.dmg[e].loc == here;
+    if (!any) return;
+    uint32_t w = rd(WORLD_PTR), spm = w ? rd(w + 0x0c) : 0;
+    if (!ok(spm)) return;
+    int32_t n = (int32_t)rd(spm + SPM_COUNT);
+    if (n <= 0 || n > 128) return;
+    uint32_t mark = G.updates | 1u;
+    for (int32_t i = 0; i < n; i++) {
+        uint32_t prop = rd(spm + SPM_OBJS + 4u * (uint32_t)i);
+        if (!ok(prop) || rd(prop) != HULK_PROP_VFT) continue;
+        if (*(const uint8_t*)PTR(prop + 0x194) || rd(prop + 0x148)) continue;       /* (indestructible; carried) */
+        int32_t mode = (int32_t)rd(prop + 0xfc);
+        if (mode == 2 || mode == 3) continue;                                     /* (thrown, flying) */
+        float p[3];
+        if (!prop_pos(prop, p)) continue;
+        int k = -1, fr = -1;
+        for (int j = 0; j < MAX_PROPS; j++) {
+            if (G.props[j].prop == prop) k = j;
+            if (!G.props[j].prop && fr < 0) fr = j;
+        }
+        if (k >= 0) G.props[k].seen = mark;
+        if (k >= 0 && G.props[k].stage >= 2) continue;
+        int e = unsupported(p, here);
+        if (e < 0) continue;
+        if (k < 0) {
+            if (fr < 0) continue;
+            k = fr;
+            G.props[k].prop = prop, G.props[k].stage = 0, G.props[k].at = G.updates, G.props[k].seen = mark;
+        }
+        bk_prop* P = &G.props[k];
+        const bk_dmg* D = &G.dmg[e];
+        int has_hp = *(const uint8_t*)PTR(prop + 0x110) != 0 && (int32_t)rd(prop + 0x108) > 0;
+        /* (a building that went long before the prop streamed in: no break to watch, it is simply gone) */
+        int quiet = D->state == BK_RUBBLE && G.updates - D->changed_at > 300 && P->at == G.updates;
+        float grace = tune()->prop_grace * 30.0f;
+        if (P->stage == 0 && has_hp && !quiet) {
+            ff_call_this(0x001d6ec0u, prop, 3, 1000000u, 0u, 1u);
+            P->stage = 1, P->at = G.updates;
+            G.props_broken++;
+            if (log_level())
+                blog("hulk: break: update %u: prop 0x%08x at %.1f %.1f %.1f lost its support (building %d.%d): "
+                     "broken\n", G.updates, prop, (double)p[0], (double)p[1], (double)p[2], D->loc, D->bid);
+        } else if (P->stage == 0 || (float)(G.updates - P->at) >= grace) {
+            ff_call_this(0x001d6770u, prop, 0);
+            P->stage = 2, P->at = G.updates;
+            G.props_ended++;
+            if (log_level())
+                blog("hulk: break: update %u: prop 0x%08x at %.1f %.1f %.1f lost its support (building %d.%d): taken "
+                     "to its end\n", G.updates, prop, (double)p[0], (double)p[1], (double)p[2], D->loc, D->bid);
+        }
+    }
+    for (int j = 0; j < MAX_PROPS; j++)          /* (props no longer instantiated: their slot is free) */
+        if (G.props[j].prop && G.props[j].seen != mark) memset(&G.props[j], 0, sizeof G.props[j]);
 }
 
 /* ----------------------------------------------------------------------------------------------- the knobs */
@@ -1105,6 +1377,104 @@ static void test_knob(void) {
                             SIM->frame, G.dmg[e].loc, G.dmg[e].bid);
             }
     }
+    /* HULK_BREAK_MANY=F:D0:D1:N[:C[:A]],... (wbreak3, tests): at present F the N indexed buildings of the location
+     * nearest the main actor whose box centre is D0..D1 units from him (horizontally) take a hole at their middle (C=1:
+     * collapse, C=2: rubble at once), within A degrees of his scene node's z row (A < 0: of the opposite way, which is the
+     * way he faces and the camera looks in play3; 0: all round);
+     * each spec fires once, in order (G.many_done: game state) */
+    static char many[256] = {1};
+    if (many[0] == 1) {
+        const char* e = getenv("HULK_BREAK_MANY");
+        snprintf(many, sizeof many, "%s", e ? e : "");
+    }
+    const char* ms = many;
+    for (int si = 0; *ms; si++) {
+        int mf = 0, mn = 0, mc = 0;
+        float md0 = 0, md1 = 0, ma = 0;
+        int got = sscanf(ms, "%d:%f:%f:%d:%d:%f", &mf, &md0, &md1, &mn, &mc, &ma);
+        float h[3];
+        int loc = game_loc();
+        const bki_index* x = loc >= 0 ? bki_get(loc) : 0;
+        if (got >= 4 && si == G.many_done && SIM->frame >= (uint32_t)mf && x && hulk_pos(h)) {
+            G.many_done++;
+            /* (the scene node's transform, its z row before the translation at +0x40: it points behind him) */
+            float fx = 0, fz = 0, ca = -2.0f;
+            uint32_t w0 = rd(WORLD_PTR), am = w0 ? rd(w0 + 0x20) : 0, actor = am ? rd(am + 0x124) : 0;
+            uint32_t node = actor ? rd(actor + 0x10) : 0, t = node ? rd(node + 0x18) : 0;
+            if (t && ma != 0) {
+                fx = rf(t + 0x30), fz = rf(t + 0x38);
+                float l = sqrtf(fx * fx + fz * fz);
+                if (l > 1e-6f) fx /= l, fz /= l;
+                if (ma < 0) fx = -fx, fz = -fz, ma = -ma;
+                ca = cosf(ma * 3.14159265f / 180.0f);
+                if (log_level())
+                    blog("hulk: break: test: the sector's axis %.2f %.2f\n", (double)fx, (double)fz);
+            }
+            static struct { float d; int i; } near[4096];
+            int nn = 0;
+            for (int i = 0; i < x->nb && nn < 4096; i++) {
+                const bk_grid* g = &x->b[i].g;
+                float cx = g->o[0] + 0.5f * g->c[0] * (float)g->n[0], cz = g->o[2] + 0.5f * g->c[2] * (float)g->n[2];
+                float d = sqrtf((cx - h[0]) * (cx - h[0]) + (cz - h[2]) * (cz - h[2]));
+                if (ca > -2.0f && d > 1e-3f && ((cx - h[0]) * fx + (cz - h[2]) * fz) / d < ca) continue;
+                if (d >= md0 && d <= md1) near[nn].d = d, near[nn].i = i, nn++;
+            }
+            for (int a2 = 1; a2 < nn; a2++)          /* (nearest first; ties by number: an ordered insertion sort) */
+                for (int b2 = a2; b2 > 0 && (near[b2].d < near[b2 - 1].d ||
+                                             (near[b2].d == near[b2 - 1].d && near[b2].i < near[b2 - 1].i)); b2--) {
+                    float td = near[b2].d;
+                    int ti = near[b2].i;
+                    near[b2] = near[b2 - 1], near[b2 - 1].d = td, near[b2 - 1].i = ti;
+                }
+            int done = 0;
+            for (int k = 0; k < nn && done < mn; k++) {
+                int i = near[k].i;
+                const bk_grid* g = &x->b[i].g;
+                int e = entry_of(loc, i, x->b[i].hash, 1);
+                if (e < 0) break;
+                done++;
+                if (mc) {
+                    if (G.dmg[e].state == BK_STANDING)
+                        G.dmg[e].state = BK_COLLAPSING, G.dmg[e].collapse_t = mc == 2 ? fall_time(g) : 0,
+                        G.dmg[e].version++;
+                    continue;
+                }
+                /* (a hole: the solid cells of the middle columns' lower half) */
+                const uint32_t* solid = bki_solid(x, &x->b[i]);
+                int mx = g->n[0] / 2, mz = g->n[2] / 2;
+                for (int y = 1; y < g->n[1] / 2 + 1; y++)
+                    for (int dz = -1; dz <= 0; dz++)
+                        for (int dx = -1; dx <= 0; dx++) remove_cell(&G.dmg[e], solid, bk_cell_at(g, mx + dx, y, mz + dz));
+                support(&G.dmg[e], g, solid);
+            }
+            if (log_level())
+                blog("hulk: break: test: update %u (present %u): %d buildings %s %.0f..%.0f units from %.0f %.0f\n",
+                     G.updates, SIM->frame, done, mc ? "collapse" : "take a hole", (double)md0, (double)md1,
+                     (double)h[0], (double)h[2]);
+        }
+        const char* c = strchr(ms, ',');
+        if (!c) break;
+        ms = c + 1;
+    }
+    /* HULK_BREAK_WALL=F,... (wbreak3, tests): at each present F the building wall nearest the main actor takes a hole
+     * (as HULK_BREAK_TEST's first step; in order, G.walls_done) */
+    static char walls[256] = {1};
+    if (walls[0] == 1) {
+        const char* e = getenv("HULK_BREAK_WALL");
+        snprintf(walls, sizeof walls, "%s", e ? e : "");
+    }
+    const char* ws = walls;
+    for (int i = 0; *ws; i++) {
+        int fr = atoi(ws);
+        float h[3];
+        if (i == G.walls_done && SIM->frame >= (uint32_t)fr && hulk_pos(h)) {
+            float p[3] = {h[0], h[1] + 2.0f, h[2]};
+            if (test_hit(p, 0, 0) || SIM->frame > (uint32_t)fr + 60) G.walls_done++;
+        }
+        const char* c = strchr(ws, ',');
+        if (!c) break;
+        ws = c + 1;
+    }
     /* HULK_BREAK_HITS=F:X:Y:Z[:C],...: each fires once, in order (G.hits_done: game state) */
     static char hits[512] = {1};
     if (hits[0] == 1) {
@@ -1139,6 +1509,7 @@ static uint32_t state_hash(void) {
     }
     for (int s = 0; s < BK_ROOMS; s++)
         if (G.room[s].used) h = (h ^ (uint32_t)G.room[s].room ^ (uint32_t)G.room[s].nrep << 12) * 16777619u;
+    h = (h ^ G.props_broken ^ G.props_ended << 16) * 16777619u;
     return h;
 }
 static void watch(void) {        /* (HULK_BREAK_LOG=2 before HULK_BREAK_FROM: where the replay is) */
@@ -1174,6 +1545,9 @@ void hulk_wasm_break_update(int frame, float dt) {
         bk_room* R = &G.room[s];
         if (R->used && R->bound && R->built != built_sum(R)) rebuild(R);
     }
+    static int props_on = -1;                   /* (HULK_BREAK_PROPS=0, tests: props are left alone) */
+    if (props_on < 0) props_on = !getenv("HULK_BREAK_PROPS") || atoi(getenv("HULK_BREAK_PROPS")) != 0;
+    if (props_on && G.updates % 3 == 0) props_step();       /* (2d) */
     if (log_level() && G.updates % 300 == 0) {
         /* (the buildings' state and the index's hash: peers and rollbacks compare them) */
         int nd = 0, nr = 0, loc = -1;
@@ -1188,16 +1562,17 @@ void hulk_wasm_break_update(int frame, float dt) {
                 }
         const bki_index* x = loc >= 0 ? bki_get(loc) : 0;
         blog("hulk: break: update %u (present %u): state %08x index %s %08x (%d buildings), %d damaged, %d "
-                "rooms bound\n", G.updates, SIM->frame, state_hash(), x ? bki_loc_name(loc) : "-", x ? x->hash : 0,
-                x ? x->nb : 0, nd, nr);
+                "rooms bound, %u props broken, %u taken to their end\n", G.updates, SIM->frame, state_hash(),
+                x ? bki_loc_name(loc) : "-", x ? x->hash : 0, x ? x->nb : 0, nd, nr, G.props_broken, G.props_ended);
         float h[3];
         if (log_level() > 1 && hulk_pos(h))
             blog("hulk: break: update %u: the main actor at %.1f %.1f %.1f\n", G.updates, (double)h[0],
                     (double)h[1], (double)h[2]);
     }
     if (log_level() > 1 && G.updates % 300 == 0)
-        blog("hulk: break: update %u (present %u): %u box and %u segment queries, %u faces dropped, %u added\n",
-                G.updates, SIM->frame, s_box_q, s_seg_q, s_dropped, s_added);
+        blog("hulk: break: update %u (present %u): %u box and %u segment queries, %u faces dropped, %u added; %u rebuilds "
+                "(%.2f ms each)\n", G.updates, SIM->frame, s_box_q, s_seg_q, s_dropped, s_added, s_rebuilds,
+                s_rebuilds ? s_rebuild_ms / s_rebuilds : 0.0);
 }
 
 /* the setting (port_settings.c dev_break): off puts every room's own arrays back and forgets the buildings */
@@ -1208,6 +1583,8 @@ void hulk_wasm_break_apply(int value) {
     }
     if (!value) {
         G.npending = 0;
+        G.nblasts = 0;
+        memset(G.props, 0, sizeof G.props);
         memset(G.seen, 0, sizeof G.seen);
         memset(G.checked, 0, sizeof G.checked);
     }
@@ -1228,7 +1605,7 @@ static uint32_t put_record(uint32_t* r, uint32_t room, uint32_t key, const bki_i
     r[1] = key;
     for (int k = 0; k < 3; k++) memcpy(&r[3 + k], &b->g.o[k], 4), memcpy(&r[6 + k], &b->g.c[k], 4);
     r[9] = (uint32_t)b->g.n[0] | (uint32_t)b->g.n[1] << 8 | (uint32_t)b->g.n[2] << 16;
-    float prog = !D ? 0.0f : D->state == BK_RUBBLE ? 1.0f : D->state == BK_COLLAPSING ? D->collapse_t / 3.0f : 0.0f;
+    float prog = !D ? 0.0f : D->state == BK_RUBBLE ? 1.0f : D->state == BK_COLLAPSING ? D->collapse_t / fall_time(&b->g) : 0.0f;
     memcpy(&r[10], &prog, 4);
     r[11] = (uint32_t)b->f.x0, r[12] = (uint32_t)b->f.z0, r[13] = (uint32_t)b->f.w | (uint32_t)b->f.h << 16;
     memcpy(&r[14], &b->f.ground, 4), memcpy(&r[15], &b->f.roof, 4);

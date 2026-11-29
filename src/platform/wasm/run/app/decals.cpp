@@ -38,6 +38,7 @@
 
 #include <bgfx/bgfx.h>
 
+#include "break_view.h"
 #include "interp.h"
 #include "nightlights.h"
 #include "pddi/bgfx_bridge.h"
@@ -95,7 +96,32 @@ struct Slot {
     int look = -1;                        // how it was last drawn (m_looks)
     uint32_t drawnAt = 0;                 // the world frame it was last drawn in (0: not since its last write)
     bool kept = false;                    // copied (or cleared): never copied again until rewritten
+    uint32_t goneSerial = 0;              // (wbreak3: the break serial `gone` was decided at; 0: not yet)
+    bool gone = false;
 };
+
+// wbreak3 (D258 2c): a decal (66 vertices, the collision triangles around a hit clipped to its square) whose surface a
+// broken building no longer has: most of its area on surfaces break_view.h calls gone
+bool decalGone(const SinkVertex* v, uint32_t n)
+{
+    float all = 0, gone = 0;
+    for (uint32_t i = 0; i + 2 < n; i += 3) {
+        float e1[3], e2[3], c[3], ctr[3];
+        for (int k = 0; k < 3; k++)
+            e1[k] = v[i].pos[k] - v[i + 1].pos[k], e2[k] = v[i].pos[k] - v[i + 2].pos[k],
+            ctr[k] = (v[i].pos[k] + v[i + 1].pos[k] + v[i + 2].pos[k]) / 3.0f;
+        c[0] = e1[1] * e2[2] - e1[2] * e2[1], c[1] = e1[2] * e2[0] - e1[0] * e2[2], c[2] = e1[0] * e2[1] - e1[1] * e2[0];
+        float a = sqrtf(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]);
+        if (!(a > 1e-8f))
+            continue;
+        for (int k = 0; k < 3; k++)
+            c[k] /= a;
+        all += a;
+        if (rm::breakSurfaceGone(ctr, c))
+            gone += a;
+    }
+    return all > 0 && gone * 2 > all;
+}
 
 struct Ghost {
     SinkVertex v[kDecalVerts];
@@ -228,6 +254,22 @@ class DecalsPass final : public rm::Pass {
 
     void late(DrawPacket& p) override
     {
+        // wbreak3: the game's own decal on a wall that broke goes with it, whether or not its copies are kept: drawn as
+        // ever (the fit's program and bindings are unchanged for the draws after it) but written nowhere
+        bool hide = false;
+        if (rm::breakAny() && p.viewMode == 0 && p.count == kDecalVerts && p.indexBuffer == kSinkNone &&
+            p.transient == kSinkNone && p.state.blend && !p.state.depthWrite && p.bufferOwner) {
+            auto it = m_slots.find(p.bufferOwner);
+            hide = it != m_slots.end() && it->second.sinkBuffer == p.vertexBuffer && slotGone(it->second);
+        }
+        lateLive(p);
+        if (hide) {
+            p.state.writeMask = 0;
+            m_brokeHidden++;
+        }
+    }
+    void lateLive(DrawPacket& p)
+    {
         if (!m_on)
             return;
         if (!m_wantOrd.empty())
@@ -310,6 +352,8 @@ class DecalsPass final : public rm::Pass {
     {
         flushRun();
         abCost();
+        if (m_on)
+            dropBroken();
         // a world frame with no decal drawn, three in a row after some were: the game cleared its queue
         if (m_on && m_worldKnown) {
             if (m_frameDecals == 0) {
@@ -331,6 +375,9 @@ class DecalsPass final : public rm::Pass {
                     m_live / 300.0, (unsigned)m_order.size(), pages, m_looks.size(), m_fell, m_rewriteKeeps,
                     m_fallenDraws, m_ghostDraws / 300.0, m_clears, m_unknown, (unsigned)m_slots.size(), m_slept,
                     m_revived);
+            if (m_brokeHidden || m_brokeDropped)
+                fprintf(stderr, "hulk-app: decals: on broken walls: %u live draws hidden, %u copies dropped\n",
+                        m_brokeHidden, m_brokeDropped);
             m_live = m_ghostDraws = 0;
         }
         m_worldKnown = m_copied = m_copyOk = m_fitLive = m_worldSeen = false;
@@ -535,10 +582,36 @@ class DecalsPass final : public rm::Pass {
     }
 
     // ---- the copies
+    bool slotGone(Slot& s)
+    {
+        uint32_t ser = rm::breakSerial();
+        if (s.goneSerial != ser && s.v.size() == kDecalVerts)
+            s.goneSerial = ser, s.gone = decalGone(s.v.data(), kDecalVerts);
+        return s.gone && s.goneSerial == ser;
+    }
+    // wbreak3: the copies whose wall broke since the last look go
+    void dropBroken()
+    {
+        uint32_t ser = rm::breakSerial();
+        if (ser == m_breakSeen)
+            return;
+        m_breakSeen = ser;
+        if (!rm::breakAny())
+            return;
+        std::vector<uint64_t> ids;
+        for (auto& e : m_ghosts)
+            if (decalGone(e.second.v, kDecalVerts))
+                ids.push_back(e.first);
+        for (uint64_t id : ids)
+            dropGhost(id);
+        m_brokeDropped += (uint32_t)ids.size();
+        if (logLevel() && !ids.empty())
+            fprintf(stderr, "hulk-app: decals: %zu copies on broken walls dropped (frame %u)\n", ids.size(), m_frames);
+    }
     void keep(Slot& s)
     {
         s.kept = true;
-        if (s.look < 0 || s.v.size() != kDecalVerts)
+        if (s.look < 0 || s.v.size() != kDecalVerts || (rm::breakAny() && slotGone(s)))
             return;
         uint64_t id = ++m_nextGhost;
         Ghost& g = m_ghosts[id];
@@ -829,6 +902,7 @@ class DecalsPass final : public rm::Pass {
     // log counters
     unsigned m_slept = 0, m_revived = 0;
     unsigned m_fell = 0, m_rewriteKeeps = 0, m_fallenDraws = 0, m_clears = 0, m_unknown = 0, m_noRoom = 0;
+    uint32_t m_breakSeen = 0, m_brokeHidden = 0, m_brokeDropped = 0;   // (wbreak3)
     unsigned m_detail = 0;
     std::unordered_set<int> m_detailLooks;
     double m_live = 0, m_ghostDraws = 0;

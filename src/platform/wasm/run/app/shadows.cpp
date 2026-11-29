@@ -29,6 +29,7 @@
 #include <bgfx/bgfx.h>
 
 #include "pddi/bgfx_bridge.h"
+#include "break_view.h"
 #include "rm_pass.h"
 #include "rm_post.h"
 #include "rays.h"
@@ -175,6 +176,12 @@ class ShadowPass final : public rm::Pass {
     {
         abCost();
         farAbCost();
+        // wbreak3: a building broke (its room draws are cut: new buffers of breakable.cpp's, while the kept far map still
+        // holds the whole room): the far map is drawn anew
+        if (rm::breakSerial() != m_breakSeen) {
+            m_breakSeen = rm::breakSerial();
+            m_farDirty = true;
+        }
         if (logOn() && ++m_frames % 300 == 0) {
             fprintf(stderr, "hulk-app: shadows: %.1f casters a frame (%.1f world; %.1f cascade draws culled; far map %.1f, "
                     "%.1f culled), sun %.2f %.2f %.2f (%s)\n", m_casts / 300.0, m_worldCasts / 300.0, m_culled / 300.0,
@@ -817,6 +824,7 @@ class ShadowPass final : public rm::Pass {
     // wbatt1: the kept map: what its square (world rows m_farWr) was drawn for, its centre in the sun's axes, the rooms
     // in it
     bool m_farValid = false, m_farDirty = false, m_farHas = false, m_farClear = true;
+    uint32_t m_breakSeen = 0;                    // (wbreak3: break_view.h's serial)
     V3 m_farSun = v3(0, -1, 0), m_farRight = v3(1, 0, 0), m_farUp = v3(0, 0, 1);
     float m_farC[3] = {0, 0, 0}, m_farN = 0, m_farF = 0;
     uint16_t m_farTex = rm::kNoHandle;

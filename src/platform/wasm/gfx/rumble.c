@@ -339,10 +339,12 @@ void ffh_hulk_app_prop_throw_fight(uint32_t ecx, uint32_t edx, void* st, void* r
 
 /* FUN_001b4620 (thiscall: the explosion pool; (x, y, z, type, entity, entity) -> bool started) */
 void ffgo_001b4620(uint32_t, uint32_t, void*, void*);
+void hulk_wasm_break_explosion(const float* p, uint32_t type);                              /* breakable.c */
 void ffh_hulk_app_explosion(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     float p[3] = {ARGF(0), ARGF(1), ARGF(2)};
     uint32_t type = ARG(3);
     ffgo_001b4620(ecx, edx, st, rb);
+    if ((*(uint32_t*)rb & 0xff) && finite3(p)) hulk_wasm_break_explosion(p, type);    /* (wbreak3: buildings) */
     if (!enhanced() || !(*(uint32_t*)rb & 0xff) || !finite3(p)) return;
     uint32_t id;
     memcpy(&id, &p[0], 4);

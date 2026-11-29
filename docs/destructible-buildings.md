@@ -1,4 +1,4 @@
-# Destructible buildings (wbreak1, D258 stage 1: feasibility and a prototype; wbreak2: stage 2a/2b)
+# Destructible buildings (wbreak1, D258 stage 1: feasibility and a prototype; wbreak2: stage 2a/2b; wbreak3: 2c/2d/2f)
 
 The user's goal (D258): ideally every building in the city can be destroyed. Sections 1-8 are stage 1: how the game
 represents buildings and how its collision is queried, what can be hooked to cut and replace geometry and collision,
@@ -6,7 +6,8 @@ a working prototype (developer mode > Gameplay Options > Breakable Buildings, `d
 plan for stage 2 (every building, persistence) and stage 3 (polish, mission protection). The background on how the
 original breaks things (smart props, decals) is [destruction.md](destruction.md) 1.1-1.6; this page does not repeat it.
 Section 9 is stage 2a/2b (wbreak2): a building index per location and storage for any number of damaged buildings; it
-replaces the prototype's flood fill and two slots (sections 3.1, 3.9 and 7.1-7.2 describe what it replaced).
+replaces the prototype's flood fill and two slots (sections 3.1, 3.9 and 7.1-7.2 describe what it replaced). Section 10
+is stage 2c/2d/2f (wbreak3): everything drawn follows the damage, props on a broken part break, and the tuning.
 
 Remastered only: the row is a developer row (off in faithful sessions, replays and tests unless pinned), it changes the
 game, so it is per session, and with it off play3's records are unchanged (section 6).
@@ -167,7 +168,7 @@ Crops (build/wbreak1/crops): 1-before-2300, 2-hole-2380, 3-collapsing-2460, 4-ru
 
 ## 7. What blocks stage 2
 
-(Items 1 and 2 are stage 2a/2b, done in §9; 3-7 stand.)
+(Items 1 and 2 are stage 2a/2b, done in §9; 3 and 7 are stage 2c/2d, done in §10; 4-6 stand.)
 
 1. **No building segmentation.** Stage 1 finds a building by flood-filling collision faces from a hit. It works on
    free-standing blocks; it merges row buildings that share walls, takes in sunken yards (a 15-unit pit by the proving
@@ -200,10 +201,10 @@ Estimates are one lane, as wdest0's table (destruction.md 6) counts them.
 |---|---|---|
 | 2a | **done (wbreak2, §9.1: computed in the module from the disc at run time, collision only, no cache)** the building index: per location, render + collision triangles grouped into buildings by footprint and connectivity across rooms; per building its rooms, faces, box and cell grid; built offline from the player's rooms.rcf into build/ (as the far field's index), loaded by the module at location load (a host file read into the arena, so peers with the same disc agree) | 2-3 weeks |
 | 2b | **done (wbreak2, §9.2)** storage per room mesh instead of per building: one copy of a room's arrays holding every building of that room; slots for the 20 loaded rooms; cells and damage per building in a table keyed by (location, building), independent of rooms | 1-2 weeks |
-| 2c | the far field, decals and window interiors follow the masks (the far field drops a destroyed building's triangles from its location buffer by the same rule; decals on removed faces fade) | 1 week |
-| 2d | props on a building: the smart props whose base lies in broken cells take the game's own damage (`FUN_001d6ec0`) and fall | 1 week |
+| 2c | **done (wbreak3, §10.1)** the far field, decals and window interiors follow the masks (the far field drops a destroyed building's triangles from its location buffer by the same rule; decals on removed faces fade) | 1 week |
+| 2d | **done (wbreak3, §10.2)** props on a building: the smart props whose base lies in broken cells take the game's own damage (`FUN_001d6ec0`) and fall | 1 week |
 | 2e | persistence: the damage table written beside the save (`HULK_SAVE_DIR`, a port file named after the slot) and in the co-op join package (already, being game state) | 1 week |
-| 2f | tuning: hit points by building size and material, the Hulk's attacks (charged hits, thrown cars, landings) scaled, cells sized for picture and collision cost | 1 week |
+| 2f | **done (wbreak3, §10.3; first pass)** tuning: hit points by building size and material, the Hulk's attacks (charged hits, thrown cars, landings) scaled, cells sized for picture and collision cost | 1 week |
 
 **Stage 3: polish and mission protection (6-8 weeks).**
 
@@ -348,13 +349,133 @@ Crops (build/wbreak2/crops, local only): show-game-2000/2400 (desert), show-game
 hub-game-13650..14000 (the church hub: the damaged buildings are out of the camera's view there), dmg2-game-15890..16150
 (b477 by the Hulk: hole, the collapse's dust and lumps at 16,060, rubble).
 
-### 9.4 Next (2c-2f, not started)
+### 9.4 Next (2c-2f; done in §10 but 2e)
 
-- 2c: the far field still draws a broken building from rooms.rcf (it can read the same records: the damaged buildings of
-  the location with their footprints and masks); Lasting Decals, the game's decals and window interiors on removed
-  walls stay.
-- 2d: smart props on a broken building float.
 - 2e: the table is session-only; it is 7 KB an entry and keyed by (location, building number), so a port file beside the
   save (and the join package, already: game state) holds it as it is. The index's hash should go in that file.
-- 2f: hit points, cell sizes and attack scaling untuned (a punch is still 1 of a cell's 3 hit points).
 - The index: roof-step splits of one building, merged same-height row buildings, a few rock edges in the outskirts.
+
+## 10. Stage 2c/2d/2f (wbreak3)
+
+Files: run/app/break_view.h (new: the runner's view of the damaged buildings), run/app/breakable.cpp (it), farfield.cpp,
+decals.cpp, nightlights.cpp, shadows.cpp (2c); gfx/breakable.c (2d, 2f, test knobs), gfx/rumble.c (explosions forwarded).
+Still the developer row `dev_break`, off by default; with it off nothing here runs (every hook returns at a pointer
+compare or a serial of zero) and play3's records are unchanged.
+
+### 10.1 Everything drawn follows the damage (2c)
+
+**The view.** breakable.cpp keeps the module's records (§9.2 "Export") per slot; `break_view.h` hands them to the other
+passes: per damaged building its state, grid, footprint and masks (show records left out), two serials (`breakSerial`
+moves when any mask, state or the set changes, never with the collapse's progress, which moves every update;
+`breakSetSerial` when a building comes, goes or its grid changes), `breakSurfaceGone(centroid, normal)` (owned by
+`bk_owns` and dropped by `bk_piece_dropped`: the same test the room cut and the collision use) and
+`breakPointGone(p, r)` (in a broken solid cell, within r horizontally, or above a rubble footprint). Each consumer
+decides once per serial, never per present (winterp1).
+
+| what | where | how |
+|---|---|---|
+| near room draws (shadows' casters, reflections' G-buffer, AO, TAA, contact shadows, window interiors) | breakable.cpp `late()` (stage 1) | they all take the packet after `late()`, which already swaps in the cut buffers; windows.cpp keys its interiors on the packet's buffer owner, which the cut keeps, so a removed wall's windows go with it and the standing part keeps its interiors (verified in the crops) |
+| the far field | farfield.cpp | with the row on the location's vertices and indices stay in host memory (downtown night: 313k vertices, 12 MB + 2 MB; only while Far Field is on, which no preset turns on); at a set change every far triangle a damaged building owns is made degenerate in a copy of the index buffer and cut by its grid into pieces (its own vertex buffer); at a mask change the pieces the rule keeps become index ranges per bucket and room, drawn after each bucket's own runs for the far rooms only. A building that is rubble when cut keeps only its street triangles. Insides and rubble are breakable.cpp's meshes, drawn at any distance. If the row comes on after the location was made, the location is made again keeping its geometry |
+| the game's live decals | decals.cpp `late()` | a decal (the 66-vertex slot) more than half of whose area is on gone surfaces is drawn as ever (the fit's program and bindings unchanged for the draws after it) with its colour, alpha and depth writes masked off; whether Lasting Decals is on or not |
+| Lasting Decals' copies | decals.cpp `frame()` / `keep()` | at a serial change every copy on a gone surface is dropped; a fallen decal on one is never copied |
+| Night Lights | nightlights.cpp `place()` | a static lamp within 0.75 units of a broken cell, or a shop front within 1.5, is not placed (moving glows and cars are left alone: they belong to props and vehicles) |
+| the light shafts' kept far map | shadows.cpp `frame()` | redrawn at a serial change (the cut rooms are new buffers; the kept map still held the whole room) |
+
+**Cost of the far cut** (studio): one building, 82 far triangles into 989 pieces, 0.6 ms once; twelve, 842 triangles
+into 11,685 pieces, 3.9 ms; the test's 150 collapsed buildings, 15,163 triangles into 177k pieces (692k vertices,
+25 MB), 87 ms once (a hitch, at a set change only; a player breaks buildings one at a time). Draws: one more per
+bucket that holds pieces of a far room (a few).
+
+### 10.2 Props on a broken part (2d)
+
+The module walks the CSPManager's instantiated props (the World's +0x0c; FUN_001e6f10 walks the same list: +0x1e620
+pointers, +0x1e820 count) every third update while the location has a damaged building. A `CSPHulkPropInstance` (vftable
+0x00422f3c) not carried (+0x148), not thrown or flying (+0xfc mode 2/3) and not indestructible (+0x194: mission props,
+killBuild's) is unsupported when its pivot (its physics instance's translation, +0xa0 > +0x10 > +0x40) lies in a broken
+solid cell, or 0.8 units below it does (it stood on what went), or, hung outside a wall above the street, the cell 1.2
+units behind it went; over a rubble footprint everything above the street is. Such a prop takes the game's own break
+path: `FUN_001d6ec0(1000000, 0, forced)` (beyond any hit points; the CSPManager's next update fires its transition 13
+through FUN_001d7d50, with its debris bodies, effects, sounds and score, as when the Hulk breaks it). A prop without hit
+points, or still unsupported after the grace (1.5 s), is taken to the end of its transition-13 chain (`FUN_001d6770`,
+PropDestroyTrack's walk: destroyed / gone); a prop that streams in over rubble that settled long ago (300 updates) goes
+straight there, quietly. The 64-entry table of props in progress is game state (rollbacks and peers agree; the state
+hash counts the broken and ended props). The game's own debris bodies fall in its physics; the prop itself does not
+tumble off the roof (a falling body of the whole prop is stage 3c).
+
+Seen in play3: the null natural run (113281) broke a prop on building 386 (it exploded: two size-0 explosions at its
+place, then fell 2.3 units before it was taken to its end); the near Metal run (113293) a roof prop of b477 as it
+collapsed; the far run (113294) eight roof props of collapsed towers as they streamed in (water towers and AC units at
+78-96 units up), all quietly to their ends.
+
+### 10.3 Tuning (2f)
+
+play3's own world hits (null run 113279, HULK_BREAK_LOG=3, 8,853 hits to 34,000; most on faces a building owns):
+
+| type | hits (owned / other) | scale |
+|---|---|---|
+| Crack (punches, the cone of rays of one punch) | 778 / 67 | 0.5-1.4 (mostly 0.7, 1.0, 1.2) |
+| Crush (landings, stomps) | 363 / 37 | 1.0-2.0 |
+| PropImpact (thrown props, cars) | 436 / 81 | 0.5-2.0 |
+| Bullet | 121 / 175 | 1.0 |
+| Footprint, Rain | 363, 6,242 / 190 | 1.0 (no damage) |
+| explosions (the pool, FUN_001b4620; new: they damage buildings) | 49 | sizes 0 (24), 1 (19), 2 (2), 3 (4) |
+
+The values (gfx/breakable.c `bk_tune`; a cell has 3 hit points; each cell takes the largest hit aimed at it in an
+update; `HULK_BREAK_TUNE=key=value,...` overrides any of them in tuning runs, the same on every peer):
+
+| key | value | what it gives |
+|---|---|---|
+| `crack` | 1.6 (was 1.0) | a plain punch (scale 1.0) breaks a cell in two; a heavy combo hit (1.2-1.4) in two with more spill; a weak jab (0.5-0.7) in three or four |
+| `crush` | 2.0 (was 1.6) | a landing or ground pound (1.0-2.0) breaks the cell under it at 1.5+, and with `face` its neighbours crack |
+| `prop` | 2.2 (was 1.5) | a thrown car (2.0) breaks its cell at once and cracks the six around it |
+| `debris`, `fire`, `bullet` | 0.3, 0.15, 0.05 | debris chips; fire and bullets mark (bullets never start a building's damage) |
+| `smin`, `smax` | 0.25, 4 | the scale's clamp |
+| `face`, `edge` | 0.35, 0.12 (was 0.3, 0) | the share of the six face and twelve edge neighbours: a strong hit opens a hole of 1-3 cells, a weak one cracks one |
+| `expd`, `expdk` | 3.5, 0.7 | an explosion of size k does 3.5 + 0.7k hit points at its centre ... |
+| `expr`, `exprk` | 4, 1.5 | ... falling off as 1 - (d/r)^2 to nothing at 4 + 1.5k units: a size-0 barrel breaks the cell it is in, a size-2 car a ball of about three cells, size 3 more |
+| `base`, `all` | 0.35, 0.5 | the collapse: 35% of the two ground layers or half of the building gone |
+| `fall`, `fallk` | 2.0 s, 0.03 s a unit (was 3 s flat) | a small house falls in ~2.5 s, a 70-unit tower in ~4 s (layers from the top, the mound growing) |
+| `grace` | 1.5 s | 2d's wait before a broken prop is taken to its end |
+
+In play3 with the row on from 13,300 (null run 113281, natural hits), the Hulk damaged 13 buildings by 34,000 and
+collapsed one (35 of 96 ground cells gone, at update 17,831 after a long fight beside it); in the Metal run from 15,800
+(113285) four buildings took holes within the first 600 updates of his fight. The picture's chunks and dust follow
+Extra Debris (off, as on Handheld Battery: 2 chunks and 1 puff a cell instead of 5 and 3; caps 200 / 80 instead of 600
+/ 240).
+
+**Cost.** Module: a room rebuild (copy, cut, bins) takes 0.05-0.55 ms (studio, wasm2c; 231 rebuilds over 20,000 updates
+in the natural run); the props walk is ~128 pointer reads every third update. The cut far field only matters with
+Far Field on (no preset). GPU on Handheld Quality at 1920x1200 (studio, `HULK_BREAK_AB=30`, b477 and twelve buildings
+round the Hulk collapsed: 2,960 resting lumps, the inside walls and mounds): 5.06 / 4.88 ms off against 5.43 / 5.27 ms on
+(+0.37-0.39 ms by bgfx's frame timer, which reads ~1.8x high: ~0.2 ms), render thread 1.82 / 1.77 against 1.88 / 1.84
+ms (+0.06-0.08) (job 113308). The lumps are most of it; Extra Debris off (Handheld Battery) throws fewer.
+
+### 10.4 Checks (wbreak3)
+
+| check | result | job |
+|---|---|---|
+| play3 to 60,000, null renderer, row off, against a HEAD control (c389afbc3, job 113278) | records identical ("no divergence") | 113314, the landed tree (also 113304, 113297, 113280) |
+| HULK_ROLLTEST 1,890..2,150 (gameplay input) across three desert buildings' holes (1,900, `HULK_BREAK_MANY`) and their collapse (2,000) | identical game hash | 113298 |
+| co-op `coop:3200`, `HULK_COOP_MISPREDICT=5`, the same holes at 1,700 and collapse at 1,900 | no desync, 103 / 103 rollbacks; both peers' building state 415f5027 and index 0fd6dde1 from update 900 on | 113299 |
+| `HULK_RM_BIND_CHECK=1 HULK_HUD_RES=2`, Metal, Desktop preset with Far Field, through a hole, b477's collapse, twelve collapses round the Hulk and a wall broken under his decals | 0 unbound samplers in all 113 windows | 113305 |
+| (found and fixed on the way) breakable.cpp cut the game's decal draws too (they are world-space 66-vertex buffers): the cut swapped a decal's buffer under the Lasting Decals fit, which then never bound its depth copy (up to 8,755 unbound a window) | decals are left to decals.cpp | 113300 -> 113305 |
+| Metal: a wall the Hulk is punching (decals, lit window interiors above) broken under him (`HULK_BREAK_WALL=16452`) | the decals on the removed part go, those on the standing part stay; the windows above keep their interiors; the hole shows the inside and lumps | 113305; crop wall-decals-16448-before-16456-hole |
+| Metal: the far field, 240 buildings 150-2,500 units behind the camera's way turned to rubble at 17,095 (`HULK_BREAK_PROPS=0`, so the path is the control's) against the same run without | the far shoreline's blocks across the harbour are gone (rubble mounds), the rest of the picture identical; with the sector the other way, the picture is identical | 113312 vs 113313 (113311); crops far-17100/17110 |
+| props on broken parts | b477's roof prop broken as it collapsed (113305), b213's water tower at 78 units broken then taken to its end (113309), eight streamed-in roof props of rubble towers taken quietly to their ends (113294), a prop that exploded and fell 2.3 units (null natural run 113281) | logs; no shot caught one in view |
+| natural play with the row on (null, from 13,300 to 34,000) | 13 buildings damaged, one collapsed, 1 prop broken; 231 room rebuilds at 0.55 ms each | 113281 |
+
+Crops (build/wbreak3/crops, local only): near-15880 (before), near-15960 (b477's hole), near-16300 (rubble of the twelve),
+near-16500, wall-decals-16448-before-16456-hole, far-17100/17110-base-top-broken-bottom.
+
+Night Lights' lamps and shop fronts on broken parts were not caught in a shot (the code path is break_view.h's point
+test, decided once per change).
+
+### 10.5 Ready for players?
+
+Not yet. The picture now follows the damage everywhere and natural play breaks buildings at a pace that feels like the
+Hulk (a punch or two a cell, a thrown car or a landing a hole, a fight beside a small block brings it down), and the
+cost is low. What a player row still needs: mission protection (3a: play3's natural run damaged 13 buildings, any of
+which could be an objective, a trigger volume or a scripted climb), the 2e decision (session-only damage would surprise
+a player who saves), and the look of the cut (3b: box-shaped holes, the rubble's flat slabs at a footprint's edge). Props
+break but do not tumble off a roof (3c). The proposal: after 3a, a remastered-only Gameplay row "Breakable Buildings
+(Experimental)", off by default.

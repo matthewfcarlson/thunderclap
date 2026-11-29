@@ -21,9 +21,15 @@
 //    frames whose bounds are beyond the draw distance (+ the fade band, x1.3 for downtown's height scaling)
 //    horizontally. Downtown night: ~6,700 room groups (before, a buffer pair each: only the biggest ~1,500 fitted
 //    bgfx's pools) in 40 buckets; ~85 draws a frame.
+// 5. Broken buildings (wbreak3, D258 2c; docs/destructible-buildings.md 10.1): with Breakable Buildings on, the
+//    location's vertices and indices stay in host memory; every far triangle a damaged building owns (break_geom.h
+//    bk_owns, break_view.h) is made degenerate in a copy of the index buffer and cut by the building's grid into pieces
+//    (a vertex buffer of their own), and the pieces the rule keeps are drawn per bucket and room like the rest, so a
+//    broken building has the same holes in the distance as near (its inside walls and rubble are breakable.cpp's,
+//    drawn at any distance).
 // Limits (the prototype): one template per frame (its combiner: a `simple` far group drawn by a `layered` template
 // gets white for the detail stage), no fade at the handover, the game's fog hides most of it unless Fog is Reduced or
-// Off, destroyed buildings stand intact at distance.
+// Off.
 #include <fcntl.h>
 #include <math.h>
 #include <stdio.h>
@@ -46,6 +52,7 @@
 #include <bgfx/bgfx.h>
 
 #include "pddi/bgfx_bridge.h"
+#include "break_view.h"
 #include "interp.h"
 #include "rm_pass.h"
 #include "rm_post.h"
@@ -312,6 +319,23 @@ struct Location {
     uint32_t nverts = 0, nidx = 0;
     uint16_t vb = 0xffff, ib = 0xffff;
     bool made = false;
+    // wbreak3: kept while Breakable Buildings is on (verts / idx as uploaded), and the broken buildings' cut
+    bool kept = false;
+    std::vector<FarVertex> keepVerts;
+    std::vector<uint32_t> keepIdx;
+    struct Piece {
+        uint32_t v0;
+        uint8_t n, ground;
+        uint16_t slot;                // (break_view.h's)
+        int16_t cell[4];
+        uint16_t bucket, room;
+    };
+    uint32_t cutSet = 0, cutSerial = 0;
+    std::vector<FarVertex> cutVerts;
+    std::vector<Piece> pieces;        // by bucket, then in the bucket's room order
+    std::vector<std::vector<FarRange>> cutRanges;   // per bucket: the pieces kept, by room
+    uint16_t mainIb = 0xffff, cutVb = 0xffff, cutIb = 0xffff;
+    uint32_t owned = 0;               // far triangles the damaged buildings own (degenerate in mainIb)
 };
 const uint16_t kNoBgfx = 0xffff;
 const uint32_t kMaxLayers = 256;     // (every renderer's minimum: Vulkan's maxImageArrayLayers, GLES 3)
@@ -745,6 +769,12 @@ void freeLocation(Location* L)
     for (auto& a : L->arrays)
         if (a.handle != kNoBgfx)
             bgfx::destroy(bgfx::TextureHandle{a.handle});
+    if (L->mainIb != kNoBgfx)
+        bgfx::destroy(bgfx::IndexBufferHandle{L->mainIb});
+    if (L->cutVb != kNoBgfx)
+        bgfx::destroy(bgfx::VertexBufferHandle{L->cutVb});
+    if (L->cutIb != kNoBgfx)
+        bgfx::destroy(bgfx::IndexBufferHandle{L->cutIb});
     delete L;
 }
 
@@ -836,6 +866,11 @@ void makePending()
         if (!bgfx::isValid(vb) || !bgfx::isValid(ib))
             why = "its buffers could not be made";
     }
+    if (!why && rm::breakArmed()) {                  // (wbreak3: the cut needs them)
+        L->keepVerts.swap(L->verts);
+        L->keepIdx.swap(L->idx);
+        L->kept = true;
+    }
     std::vector<FarVertex>().swap(L->verts);
     std::vector<uint32_t>().swap(L->idx);
     L->textures.clear();
@@ -849,6 +884,211 @@ void makePending()
     s_loadState = 3;
     fprintf(stderr, "hulk-app: far field: made in %.0f ms (%zu texture arrays, %u vertices, one vertex and one index "
             "buffer; bgfx's pools keep %u for the game)\n", nowMs() - t0, L->arrays.size(), L->nverts, kGameReserve);
+}
+
+// ------------------------------------------------------------------------- wbreak3: broken buildings in the distance
+bgfx::VertexLayout farLayout()
+{
+    bgfx::VertexLayout layout;
+    layout.begin()
+        .add(bgfx::Attrib::Position, 3, bgfx::AttribType::Float)
+        .add(bgfx::Attrib::Color0, 4, bgfx::AttribType::Uint8, true)
+        .add(bgfx::Attrib::TexCoord0, 2, bgfx::AttribType::Float)
+        .add(bgfx::Attrib::TexCoord1, 2, bgfx::AttribType::Float)
+        .add(bgfx::Attrib::Weight, 2, bgfx::AttribType::Float)
+        .end();
+    return layout;
+}
+FarVertex farLerp(const FarVertex& a, const FarVertex& b, float t)
+{
+    FarVertex r = a;
+    for (int k = 0; k < 3; k++)
+        r.pos[k] = a.pos[k] + (b.pos[k] - a.pos[k]) * t;
+    for (int k = 0; k < 2; k++)
+        r.uv0[k] = a.uv0[k] + (b.uv0[k] - a.uv0[k]) * t, r.uv1[k] = a.uv1[k] + (b.uv1[k] - a.uv1[k]) * t;
+    r.colour = 0;
+    for (int i = 0; i < 32; i += 8) {
+        float u = (float)(a.colour >> i & 0xff), v = (float)(b.colour >> i & 0xff);
+        r.colour |= (uint32_t)(u + (v - u) * t + 0.5f) << i;
+    }
+    return r;                                     // (the layers: the triangle's, the same at every corner)
+}
+void farSplit(const std::vector<FarVertex>& in, int axis, float at, std::vector<FarVertex>& lo, std::vector<FarVertex>& hi)
+{
+    lo.clear(), hi.clear();
+    size_t n = in.size();
+    for (size_t i = 0; i < n; i++) {
+        const FarVertex& a = in[i];
+        const FarVertex& b = in[(i + 1) % n];
+        float da = a.pos[axis] - at, db = b.pos[axis] - at;
+        if (da <= 0)
+            lo.push_back(a);
+        if (da >= 0)
+            hi.push_back(a);
+        if ((da < 0 && db > 0) || (da > 0 && db < 0)) {
+            FarVertex p = farLerp(a, b, da / (da - db));
+            p.pos[axis] = at;
+            lo.push_back(p), hi.push_back(p);
+        }
+    }
+}
+bool boxesMeet(const float* alo, const float* ahi, const float* blo, const float* bhi)
+{
+    for (int k = 0; k < 3; k++)
+        if (alo[k] > bhi[k] + 0.5f || blo[k] > ahi[k] + 0.5f)
+            return false;
+    return true;
+}
+// the set of damaged buildings changed: the far triangles they own leave the index buffer (made degenerate in a copy)
+// and are cut by their grids into pieces (breakable.cpp cutTri's cut, the same rule)
+void cutTriangles(Location* L)
+{
+    if (L->mainIb != kNoBgfx)
+        bgfx::destroy(bgfx::IndexBufferHandle{L->mainIb});
+    if (L->cutVb != kNoBgfx)
+        bgfx::destroy(bgfx::VertexBufferHandle{L->cutVb});
+    L->mainIb = L->cutVb = kNoBgfx;
+    L->pieces.clear(), L->cutVerts.clear(), L->owned = 0;
+    std::vector<int> slots;
+    for (int i = 0; i < rm::kBreakSlots; i++)
+        if (rm::breakSlot(i))
+            slots.push_back(i);
+    if (slots.empty() || !L->kept)
+        return;
+    double t0 = nowMs();
+    std::vector<uint32_t> idx;
+    std::vector<std::vector<FarVertex>> cur, nxt;
+    std::vector<FarVertex> lo, hi;
+    const std::vector<FarVertex>& V = L->keepVerts;
+    for (size_t bi = 0; bi < L->buckets.size(); bi++)
+        for (const FarRange& g : L->buckets[bi].ranges) {
+            const FarRoom& room = L->rooms[g.room];
+            bool meets = false;
+            for (int s : slots)
+                meets |= boxesMeet(room.lo, room.hi, rm::breakSlot(s)->lo, rm::breakSlot(s)->hi);
+            if (!meets)
+                continue;
+            for (uint32_t t = g.first; t + 2 < g.first + g.count && t + 2 < L->keepIdx.size(); t += 3) {
+                const FarVertex* tv[3] = {&V[L->keepIdx[t]], &V[L->keepIdx[t + 1]], &V[L->keepIdx[t + 2]]};
+                float tlo[3], thi[3], ctr[3], e1[3], e2[3], n[3];
+                for (int k = 0; k < 3; k++) {
+                    tlo[k] = std::min(tv[0]->pos[k], std::min(tv[1]->pos[k], tv[2]->pos[k]));
+                    thi[k] = std::max(tv[0]->pos[k], std::max(tv[1]->pos[k], tv[2]->pos[k]));
+                    ctr[k] = (tv[0]->pos[k] + tv[1]->pos[k] + tv[2]->pos[k]) / 3.0f;
+                    e1[k] = tv[0]->pos[k] - tv[1]->pos[k], e2[k] = tv[0]->pos[k] - tv[2]->pos[k];
+                }
+                n[0] = e1[1] * e2[2] - e1[2] * e2[1], n[1] = e1[2] * e2[0] - e1[0] * e2[2], n[2] = e1[0] * e2[1] - e1[1] * e2[0];
+                float l = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+                if (!(l > 1e-12f))
+                    continue;
+                for (int k = 0; k < 3; k++)
+                    n[k] /= l;
+                int hit = -1;
+                for (int s : slots) {
+                    const rm::BreakBuilding* B = rm::breakSlot(s);
+                    if (boxesMeet(tlo, thi, B->lo, B->hi) && bk_owns(&B->foot, ctr, n)) {
+                        hit = s;
+                        break;
+                    }
+                }
+                if (hit < 0)
+                    continue;
+                if (idx.empty())
+                    idx = L->keepIdx;
+                idx[t + 1] = idx[t + 2] = idx[t];
+                L->owned++;
+                const rm::BreakBuilding* B = rm::breakSlot(hit);
+                if (B->state == BK_RUBBLE) {
+                    // (rubble already: nothing of it stands but the street, kept whole; no pieces to cut)
+                    if (bk_ground_piece(&B->g, ctr, n)) {
+                        Location::Piece P = {(uint32_t)L->cutVerts.size(), 3, 2, (uint16_t)hit, {-1, -1, -1, -1},
+                                             (uint16_t)bi, g.room};
+                        L->cutVerts.push_back(*tv[0]), L->cutVerts.push_back(*tv[1]), L->cutVerts.push_back(*tv[2]);
+                        L->pieces.push_back(P);
+                    }
+                    continue;
+                }
+                cur.assign(1, std::vector<FarVertex>{*tv[0], *tv[1], *tv[2]});
+                for (int axis = 0; axis < 3; axis++) {
+                    nxt.clear();
+                    for (auto& poly : cur) {
+                        std::vector<FarVertex> rest = poly;
+                        for (int k = 0; k <= B->g.n[axis] && rest.size() >= 3; k++) {
+                            farSplit(rest, axis, B->g.o[axis] + B->g.c[axis] * (float)k, lo, hi);
+                            if (lo.size() >= 3)
+                                nxt.push_back(lo);
+                            rest = hi;
+                        }
+                        if (rest.size() >= 3)
+                            nxt.push_back(rest);
+                    }
+                    cur.swap(nxt);
+                    if (cur.size() > 4096)
+                        break;
+                }
+                for (auto& poly : cur) {
+                    float c[3] = {0, 0, 0};
+                    for (auto& v : poly)
+                        for (int k = 0; k < 3; k++)
+                            c[k] += v.pos[k] / (float)poly.size();
+                    Location::Piece P;
+                    P.v0 = (uint32_t)L->cutVerts.size();
+                    P.n = (uint8_t)std::min<size_t>(poly.size(), 255);
+                    P.slot = (uint16_t)hit, P.bucket = (uint16_t)bi, P.room = g.room;
+                    int sm[4] = {-1, -1, -1, -1};
+                    bool inside = c[0] >= B->lo[0] && c[0] <= B->hi[0] && c[1] >= B->lo[1] && c[1] <= B->hi[1] + 0.01f &&
+                                  c[2] >= B->lo[2] && c[2] <= B->hi[2];
+                    if (inside) {
+                        bk_samples(&B->g, c, n, sm);
+                        P.ground = (uint8_t)bk_ground_piece(&B->g, c, n);
+                    } else {
+                        P.ground = 2;                    // (outside the grid: always kept)
+                    }
+                    for (int k = 0; k < 4; k++)
+                        P.cell[k] = (int16_t)sm[k];
+                    L->cutVerts.insert(L->cutVerts.end(), poly.begin(), poly.begin() + P.n);
+                    L->pieces.push_back(P);
+                }
+            }
+        }
+    if (!idx.empty())
+        L->mainIb = bgfx::createIndexBuffer(bgfx::copy(idx.data(), (uint32_t)(idx.size() * sizeof(uint32_t))),
+                                            BGFX_BUFFER_INDEX32).idx;
+    if (!L->cutVerts.empty())
+        L->cutVb = bgfx::createVertexBuffer(
+                       bgfx::copy(L->cutVerts.data(), (uint32_t)(L->cutVerts.size() * sizeof(FarVertex))), farLayout())
+                       .idx;
+    L->cutSerial = ~rm::breakSerial();               // (the pieces' indices follow)
+    fprintf(stderr, "hulk-app: far field: %zu damaged buildings own %u far triangles: %zu pieces (%zu vertices) in "
+            "%.1f ms\n", slots.size(), L->owned, L->pieces.size(), L->cutVerts.size(), nowMs() - t0);
+}
+// the buildings' masks changed: the pieces the rule keeps, as index ranges per bucket and room
+void cutIndices(Location* L)
+{
+    if (L->cutIb != kNoBgfx)
+        bgfx::destroy(bgfx::IndexBufferHandle{L->cutIb});
+    L->cutIb = kNoBgfx;
+    L->cutRanges.assign(L->buckets.size(), {});
+    std::vector<uint32_t> ix;
+    for (const Location::Piece& P : L->pieces) {
+        const rm::BreakBuilding* B = rm::breakSlot(P.slot);
+        if (!B)
+            continue;
+        int s[4] = {P.cell[0], P.cell[1], P.cell[2], P.cell[3]};
+        if (P.ground != 2 && bk_piece_dropped(B->state, s, P.ground, B->solid, B->removed))
+            continue;
+        uint32_t first = (uint32_t)ix.size();
+        for (int k = 1; k + 1 < P.n; k++)
+            ix.push_back(P.v0), ix.push_back(P.v0 + k), ix.push_back(P.v0 + k + 1);
+        std::vector<FarRange>& r = L->cutRanges[P.bucket];
+        if (!r.empty() && r.back().room == P.room && r.back().first + r.back().count == first)
+            r.back().count += (uint32_t)ix.size() - first;
+        else
+            r.push_back(FarRange{first, (uint32_t)ix.size() - first, P.room});
+    }
+    if (!ix.empty())
+        L->cutIb = bgfx::createIndexBuffer(bgfx::copy(ix.data(), (uint32_t)(ix.size() * sizeof(uint32_t))),
+                                           BGFX_BUFFER_INDEX32).idx;
 }
 
 // ------------------------------------------------------------------------------------------- the pass
@@ -1004,11 +1244,22 @@ class FarFieldPass final : public rm::Pass {
         }
         if (m_prog == kNoBgfx || s_cur->vb == kNoBgfx)
             return;
+        if (s_cur->kept) {                                // (wbreak3: the damaged buildings' cut)
+            // (a building that turns to rubble later keeps its pieces until the next cut: the rule drops them all)
+            if (s_cur->cutSet != rm::breakSetSerial()) {
+                s_cur->cutSet = rm::breakSetSerial();
+                cutTriangles(s_cur);
+            }
+            if (s_cur->cutSerial != rm::breakSerial()) {
+                s_cur->cutSerial = rm::breakSerial();
+                cutIndices(s_cur);
+            }
+        }
         // the template: the room draw's packet, the far field's program, buffers and arrays
         DrawPacket q = p;
         q.pipeline = m_prog;
         q.vertexBuffer = s_cur->vb;
-        q.indexBuffer = s_cur->ib;
+        q.indexBuffer = s_cur->mainIb != kNoBgfx ? s_cur->mainIb : s_cur->ib;
         q.vertexCount = s_cur->nverts;
         q.query = kSinkNone;
         q.state.prim = 0;
@@ -1025,13 +1276,15 @@ class FarFieldPass final : public rm::Pass {
             rm::sinkDraw(q, "far field rooms");
             n++;
         };
-        for (const FarBucket& b : s_cur->buckets) {
+        auto runs = [&](const FarBucket& b, const std::vector<FarRange>& ranges) {
             uint32_t first = 0, count = 0;
-            for (const FarRange& g : b.ranges) {
-                if (m_far[g.room]) {
-                    if (!count)
-                        first = g.first;
+            for (const FarRange& g : ranges) {
+                if (m_far[g.room] && count && first + count == g.first) {
                     count += g.count;
+                } else if (m_far[g.room]) {
+                    if (count)
+                        submit(b, first, count);
+                    first = g.first, count = g.count;
                 } else if (count) {
                     submit(b, first, count);
                     count = 0;
@@ -1039,6 +1292,17 @@ class FarFieldPass final : public rm::Pass {
             }
             if (count)
                 submit(b, first, count);
+        };
+        for (const FarBucket& b : s_cur->buckets)
+            runs(b, b.ranges);
+        // wbreak3: the pieces of the damaged buildings' far triangles still standing
+        if (s_cur->cutIb != kNoBgfx && s_cur->cutVb != kNoBgfx && s_cur->cutRanges.size() == s_cur->buckets.size()) {
+            q.vertexBuffer = s_cur->cutVb;
+            q.indexBuffer = s_cur->cutIb;
+            q.vertexCount = (uint32_t)s_cur->cutVerts.size();
+            for (size_t bi = 0; bi < s_cur->buckets.size(); bi++)
+                if (!s_cur->cutRanges[bi].empty())
+                    runs(s_cur->buckets[bi], s_cur->cutRanges[bi]);
         }
         m_lastDraws = n;
         if (abOn())
@@ -1061,6 +1325,12 @@ class FarFieldPass final : public rm::Pass {
                     r.drawnRecently++;
         if (s_loadState == 2)
             makePending();
+        // wbreak3: Breakable Buildings came on after the location was made: made again, keeping its geometry
+        if (s_cur && s_cur->made && !s_cur->kept && s_loadState == 3 && s_cur->loc == s_wantLoc && rm::breakArmed()) {
+            s_loadState = 1;
+            int li = s_cur->loc;
+            std::thread([li] { loadLocation(li); }).detach();
+        }
         if (s_wantLoc >= 0 && (!s_cur || s_cur->loc != s_wantLoc) && s_loadState != 1 && s_loadState != 2) {
             s_loadState = 1;
             int li = s_wantLoc;
