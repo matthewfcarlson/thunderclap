@@ -840,6 +840,15 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   thread); `HULK_SAMPLE=U:S` (macOS) samples the app into the shot dir. A per-present hook never repeats work that changes
   only when its inputs do (Night Lights' place() did 25 lookups per shop front per present). Metal shots of one build differ
   run to run (mac2 mean ~0.06, max ~12 levels; studio max ~5): judge a "same picture" change against a HEAD-vs-HEAD pair.
+  Foliage Wind (wsway1, D255, `rm::kFoliageWind` = 36, run/app/foliage.cpp, docs/foliage.md): trees bend in the draw's
+  object space (vs_px_ff.sh `PX_WIND`, shaders/rm_wind.sh) with per-draw uniforms from `interp_display_time()` and the
+  tree's place; the shadows' casters, the reflections' G-buffer and TAA's motion take the `_wind` shaders and
+  `rm::windBind` (prev = the last presented frame), so they stay attached. Vertex program 6 is mostly fences, wire, poles
+  and signs in play3: a model (the buffers drawn in a row under one modelview, one shared box and foot) sways only when a
+  texture is leafy (>= 10% alpha-tested holes, green or a red crown; sampled at upload). The desert's sagebrush is vp0 in
+  world-space buffers of many bushes (no foot): it only rustles. Blasts come from lens.cpp's heavy-shake level
+  (`rm::lensImpact`) at the Hulk's skin draw. Knobs `HULK_WIND=bend,flutter,dirDeg,blast,leafSat`, `HULK_WIND_LOG=1..3`,
+  `HULK_WIND_AB=N`. grass.cpp's pushers take vp6 origins (trees and fences, not characters).
   Grain without TAA (wlook3): under MSAA or no AA nothing resolves per-pixel noise, so a runner pass never relies on TAA
   to clean it (the reflections' blend gathers >= 1.25 trace texels on Low; AO's rotation is a 4x4 Bayer matrix its 4x4
   blur cancels). With AO on, grass blades draw after it (`rm::grassAfterAo`: an empty world-pass view after the apply);
