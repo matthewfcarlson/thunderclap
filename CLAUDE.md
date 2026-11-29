@@ -888,6 +888,15 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   a preset; a preset change then changes the game, like any per-session row). A replay with a game-changing row on leaves
   the recording's path: test with `HULK_DENSITY_FROM=F` from a city frame and judge counts, heaps and hashes, not records.
   More than 20 pedestrians/vehicles needs larger CAmbientsManager lists (HULK_PORT_ABI). `HULK_DENSITY_LOG=1|2|3`.
+  Rumble (wrumble1, D257c, gfx/rumble.c, run/app/rumble.cpp, docs/rumble.md): before it the app had no rumble at all
+  (host/input.c XInputSetState returned at once). `rumble` Off/Original/Enhanced plus `rumble_strength`: feel only, each
+  player's own (not in `hulk_settings_line`). XInputSetState keeps the motor words (+0x42/+0x44) in `ff_xinput_motor` and
+  writes nothing back. Events: damage formula 0x13f20 (traversal.c's hook), world hits 0x1f6cd0 and prop transitions 0x27d4f0
+  (debris.c's hooks), attach 0x1ead0, fight PropThrowAction 0x182490 (play3's throws; CSmartPropThrowAction 0x16120 never runs
+  there), explosion pool 0x1b4620, plus polled motion/health in hulk_game_state. Keys (frame, kind, id) live in a host-side
+  ring and flush from `ff_frame_checkpoint`, never while resimulating; a new felt-event source pushes through `push()` with a
+  stable identity. gfx_quality words 0x120..0x124 are taken. Pads play the mix on the macOS pad thread, elsewhere on the main
+  thread at pad reads and paces; a DualSense gets right-trigger resistance via `SDL_SendGamepadEffect`. `HULK_RUMBLE_LOG=1..3`.
   Grain without TAA (wlook3): under MSAA or no AA nothing resolves per-pixel noise, so a runner pass never relies on TAA
   to clean it (the reflections' blend gathers >= 1.25 trace texels on Low; AO's rotation is a 4x4 Bayer matrix its 4x4
   blur cancels). With AO on, grass blades draw after it (`rm::grassAfterAo`: an empty world-pass view after the apply);
