@@ -84,6 +84,7 @@ static void apply_water(int value) { hulk_wasm_quality_apply(31, value); }
 static void apply_light_shafts(int value) { hulk_wasm_quality_apply(32, value); }   /* (wrays1: run/app/rays.cpp) */
 static void apply_hdr_out(int value) { hulk_wasm_quality_apply(33, value); }        /* (wedr1: run/app/edr.cpp) */
 static void apply_motion_blur(int value) { hulk_wasm_quality_apply(34, value); }    /* (wblur1: run/app/mblur.cpp) */
+void hulk_wasm_break_apply(int value);                                  /* breakable.c (wbreak1) */
 void hulk_wasm_debris_apply(int value);                                 /* debris.c (wdebris1) */
 static void apply_debris(int value) { hulk_wasm_debris_apply(value); }            /* (rm_pass.h kDebris = 35) */
 static void apply_foliage_wind(int value) { hulk_wasm_quality_apply(36, value); }   /* (wsway1: run/app/foliage.cpp) */
@@ -388,6 +389,11 @@ static port_setting k_settings[] = {
      0, 0, 0, hulk_wasm_traversal_force_fling},
     {"dev_air", "Force Air Control", PS_SCREEN_GAMEPLAY, PS_CHOICE, 4, {0, 1, 2, 3}, {"Off", "I", "II", "III"},
      0, 0, 0, hulk_wasm_traversal_force_air},
+    /* (wbreak1, D258 stage 1; breakable.c, run/app/breakable.cpp, docs/destructible-buildings.md) the walls the Hulk
+     * hits break cell by cell, the collision with them, and a building collapses into rubble: changes the game, per
+     * session; a prototype, so developer mode only */
+    {"dev_break", "Breakable Buildings", PS_SCREEN_GAMEPLAY, PS_CHOICE, 2, {0, 1}, {"Off", "On"}, 0, 0, 0,
+     hulk_wasm_break_apply},
     {"dev_coop_local", "Co-op Hulks", PS_SCREEN_GAMEPLAY, PS_CHOICE, 3, {1, 2, 3}, {"Off", "2 Hulks", "3 Hulks"},
      1, 1, 0, hulk_wasm_coop_apply},
 };

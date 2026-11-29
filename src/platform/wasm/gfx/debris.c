@@ -171,11 +171,19 @@ static int material_of(const char* s, int* floor) {
 
 void ffgo_001f6cd0(uint32_t, uint32_t, void*, void*);
 void hulk_wasm_rumble_world_hit(uint32_t face, uint32_t pp, uint32_t type, float scale);     /* rumble.c */
+/* breakable.c (wbreak1): the hit's damage to a breakable building, queued for the update's end */
+void hulk_wasm_break_world_hit(uint32_t face, uint32_t obj, const float* p, const float* n, uint32_t type,
+                               float scale);
 void ffh_hulk_app_world_hit(uint32_t ecx, uint32_t edx, void* st, void* rb) {
-    uint32_t face = ARG(0), pp = ARG(2), np = ARG(3), dp = ARG(4), type = ARG(5);
+    uint32_t face = ARG(0), pp = ARG(2), np = ARG(3), dp = ARG(4), type = ARG(5), obj = ARG(1);
     float scale = ARGF(6);
     ffgo_001f6cd0(ecx, edx, st, rb);
     hulk_wasm_rumble_world_hit(face, pp, type, scale);    /* rumble.c (wrumble1): stomps, smashes, footfalls */
+    if (ok(pp) && ok(np) && type <= 8) {
+        float bp[3], bn[3];
+        for (int i = 0; i < 3; i++) bp[i] = rf(pp + 4u * (uint32_t)i), bn[i] = rf(np + 4u * (uint32_t)i);
+        if (finite3(bp) && finite3(bn)) hulk_wasm_break_world_hit(face, obj, bp, bn, type, scale);
+    }
     if (!g_on || !ok(face) || !ok(pp) || type > 8) return;
     uint32_t mat = (*(uint16_t*)PTR(face + 0x16) >> 5) & 0x1fu;
     if (mat >= 0x12) return;                      /* (0x12: no reaction; past it: none) */

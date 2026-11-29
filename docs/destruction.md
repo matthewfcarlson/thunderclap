@@ -495,6 +495,8 @@ objects. To make an ordinary building breakable, the remaster must:
 5. **Persistence** per building, beyond room unload (section 4.4).
 
 - **Cost:** 3-6 months; the largest item on the wishlist. It needs T2's collision patching first.
+- wbreak1 (D258 stage 1) built a prototype of it without T2: [destructible-buildings.md](destructible-buildings.md)
+  (the collision's two queries hooked, the room's arrays copied and extended in `hulk_game_state`).
 
 ### B4. Climbing and wall-run damage
 

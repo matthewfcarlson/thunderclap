@@ -487,6 +487,8 @@ uint32_t hulk_wasm_lens_state(void);
 int hulk_wasm_lens_subject(float out[3]);
 /* the smashes since the last present (debris.c, wdebris1): the runner's Extra Debris (picture only) */
 void hulk_wasm_debris_flush(void);
+/* the breakable buildings' grids and masks (breakable.c, wbreak1): the runner's cut rooms, inside and rubble */
+void hulk_wasm_break_flush(void);
 /* the location's word for the runner's weather (weather.c, wrain1; picture only) */
 uint32_t hulk_wasm_weather_location(void);
 uint32_t hulk_wasm_weather_clock(void);
@@ -514,6 +516,7 @@ void hulk_gfx_sink_present(const void* p) {
         if (b != subject[i]) gi_quality(0x102u + (uint32_t)i, (int32_t)(subject[i] = b));
     }
     hulk_wasm_debris_flush();                                       /* (app.cpp 0x105..0x10d: not rm::Quality rows) */
+    hulk_wasm_break_flush();                                        /* (app.cpp 0x110: a block's address) */
     gi_present(p);
 }
 void hulk_gfx_sink_frame(void) { if (!ff_ring_resim()) gi_frame(); }

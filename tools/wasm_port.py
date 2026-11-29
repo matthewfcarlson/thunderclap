@@ -881,7 +881,12 @@ GFX_APP_HOOKS = {0x000df9e0: "ffh_hulk_app_fe_callback", 0x000f8e70: "ffh_hulk_a
                  # start (from CSPListener's, CExplosionAction's and CCollisionManager's TUs); read after the original
                  0x0001ead0: "ffh_hulk_app_prop_attach", 0x00016120: "ffh_hulk_app_prop_throw",
                  0x00182490: "ffh_hulk_app_prop_throw_fight",
-                 0x001b4620: "ffh_hulk_app_explosion"}
+                 0x001b4620: "ffh_hulk_app_explosion",
+                 # Breakable Buildings (src/platform/wasm/gfx/breakable.c, wbreak1): a collision mesh's box query
+                 # Range::FUN_002fa1f0, its segment query's top-level call FUN_00307240 (its recursion stays inside
+                 # its TU) and the mesh data's deleting destructor SharedData::vfunc_2 (every caller in another TU)
+                 0x002fa1f0: "ffh_hulk_app_break_box", 0x00307240: "ffh_hulk_app_break_seg",
+                 0x002f3be0: "ffh_hulk_app_break_sd_free"}
 # site hooks of the app (a call inside its own TU, which an entry hook misses): Brief Move Prompts
 # (src/platform/wasm/gfx/hud_prompt.c, wprompt1): HUDOverlay::vfunc_4's call of the button hint's draw FUN_000cf740
 GFX_APP_SITE_HOOKS = {(0x000d05f0, 0x000cf740): "ffh_hulk_app_hud_prompt"}

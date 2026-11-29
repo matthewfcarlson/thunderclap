@@ -769,6 +769,7 @@ extern "C" void hulk_app_debris_word(uint32_t i, uint32_t word);   // run/app/de
 extern "C" void hulk_app_weather_location(uint32_t word);  // run/app/weather.cpp
 extern "C" void hulk_app_weather_clock(uint32_t ms);
 extern "C" void hulk_app_rumble_word(uint32_t i, uint32_t word);   // run/app/rumble.cpp (wrumble1)
+extern "C" void hulk_app_break_block(const uint32_t* words, uint32_t n);   // run/app/breakable.cpp (wbreak1)
 void w2c_hulk_gfx_quality(struct w2c_hulk*, u32 what, u32 value)
 {
     if (what == 0x100)                      // (fe_options.c, wmenu2: the menus' scroll arrows, not a settings row)
@@ -785,6 +786,10 @@ void w2c_hulk_gfx_quality(struct w2c_hulk*, u32 what, u32 value)
         return hulk_app_weather_clock(value);
     if (what >= 0x120 && what <= 0x124)     // (rumble.c, wrumble1: events, pads' sprint, the game's motors, the row)
         return hulk_app_rumble_word(what - 0x120, value);
+    if (what == 0x110) {                    // (breakable.c, wbreak1: the address of its block of words, break_geom.h)
+        const uint32_t* w = (const uint32_t*)M(value);
+        return hulk_app_break_block(w, w ? w[0] : 0);
+    }
     rm::setQuality(what, (int32_t)value);
 }
 // the Texture Pack setting (port_settings.c texture_pack; texpack.cpp): the installed packs, the chosen one
