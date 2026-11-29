@@ -17,4 +17,4 @@ rough, single-purpose scripts, not maintained tools. Run them from the repo root
 
 `inlined_regs.py` details: the registrations of one function are read in order; `G<n>` = inline `Method<n>`/`Closure<n>` constructors, `E` = out-of-line constructor on the new block, `M` = out-of-line `Method` ctor plus inline Closure vptr/owner (needs an explicit `Closure<n><...>` specialisation, emitted automatically), `O` = `registry->FUN_xxx(name, owner, fn)`. Run time: a constructor that touches a large object (0x001e7470, 126 KB) costs ~19 s per input, so `equiv.py --inputs 3000` completes only ~21 inputs there; call `equiv.verify(src, addr, n_inputs=3000, max_steps=1000000, time_budget=450)` instead (55 inputs, 102/102 branches).
 
-Same-shape copies of an already proven function don't need a generator: `tools/clone_equivalent.py`.
+Same-shape copies of an already proven function didn't need a generator: `tools/clone_equivalent.py` cloned them from `equivalent/` (removed 2026-11-29 with the per-function sources' other campaign tools; `git show 3d2db694d:tools/clone_equivalent.py`).

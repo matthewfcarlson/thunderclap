@@ -37,7 +37,7 @@ $J tests/equiv/regress.py --jobq --name MYNAME                                  
 ```
 **Promotion is gated on both modes** (round 23): `promote_dispatch.py` (and so `promote-remote.sh`) re-checks the MSVC passes
 (3,000 inputs) with `--wine` at 3,000 inputs (600 before D38, 2026-11-15) through the queue (`OUT.wine.jsonl`) and marks each record's `wine_gate`; the
-installers (`promote-remote.sh`, `clone_equivalent.py`, `wine_fix.py`, the farm) promote only sources that pass both
+installers (`promote-remote.sh`, `wine_fix.py`, the farm; `clone_equivalent.py` was removed 2026-11-29, last in 3d2db694d) promote only sources that pass both
 (`tools/wine_gate.py`). `--no-wine-gate` (`NO_WINE_GATE=1` for `promote-remote.sh`, `HULK_NO_WINE_GATE=1` anywhere) skips
 the `--wine` check where the Wine toolchain (LLVM clang) is unavailable. `tools/decl_lint.py --all --jobq --name ME --out
 OUT.jsonl` runs round 23's declaration-arity lint over every source (level 2 only, ~0.3 s a source).

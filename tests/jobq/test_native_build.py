@@ -10,7 +10,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../tools"))
-import native_build_run as nb  # noqa: E402
+import wine_build_run as nb  # noqa: E402
 
 
 def put(root, rel, text):

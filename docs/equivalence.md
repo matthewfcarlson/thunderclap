@@ -69,7 +69,7 @@ so tools that parse it are unaffected.
 before integ1, D38, 2026-11-15: 53 of tri2's standalone failures only showed beyond 600):
 MSVC mode alone passed sources whose call declarations or float order the Wine build gets wrong. `tools/wine_gate.py`
 judges; every installer applies it (`build/agent-tools/promote-remote.sh` through `tools/promote_dispatch.py`,
-`tools/clone_equivalent.py`, `tools/wine_fix.py`, the farm) and rejects a failing source with the `--wine` report's
+`tools/clone_equivalent.py` (removed 2026-11-29, last in 3d2db694d), `tools/wine_fix.py`, the farm) and rejects a failing source with the `--wine` report's
 first difference as the reason. `--no-wine-gate` (`NO_WINE_GATE=1` for promote-remote.sh, `HULK_NO_WINE_GATE=1`
 anywhere) skips it where the Wine toolchain (LLVM clang) is unavailable; use it only then.
 
