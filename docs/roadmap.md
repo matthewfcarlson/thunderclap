@@ -2,8 +2,11 @@
 
 **Where things stand (2026-11-29).** Steps 1-4 are done, and step 6 took a different route from the one below: the
 port that plays is the wasm32 build run through wasm2c ([wasm-port.md](wasm-port.md)), with apps for macOS, Linux and
-Android; the 64-bit native builds are shelved (D221). Step 7 grew into the remastered edition, summarised in the
-[README](../README.md#what-the-remaster-adds). The rest of this page is the plan as written, kept for its reasoning.
+Android; the 64-bit native builds are shelved (D221). Step 5's recording and replay harness is still in use (the hooks
+for recording sessions in xemu); patching our functions into the XBE is retired. Step 7 grew into the remastered
+edition, summarised in the [README](../README.md#what-the-remaster-adds). Step 8 (Ship) won't happen as written:
+nothing built is published or attached to the repository, and people build from source and their own disc. The rest of
+this page is the plan as written, kept for its reasoning.
 
 **Goal: a native port.** Source we can build for the supported targets, SteamOS (x86-64 Linux), arm64 macOS and arm64 Android handhelds (`docs/native-android.md`), with quality-of-life improvements. Byte-matching is a tool for proving correctness cheaply, not the destination. A SHA-1-identical `default.xbe` is optional and off the critical path.
 

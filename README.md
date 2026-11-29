@@ -5,15 +5,17 @@ This project rebuilds *The Incredible Hulk: Ultimate Destruction* (Xbox, 2005) f
 gives two editions of the game:
 
 - **The faithful edition** is the 2005 game as it shipped. Every one of the game's 27,436 functions has C++ source that
-  either compiles to the original's exact bytes with the original compiler, or is proven to behave the same.
+  either compiles to the original's exact bytes with the original compiler, or is proven to behave the same, apart
+  from about 130 equivalent functions still awaiting a proof in at least one checking mode ([Status](#status)).
 - **The remastered edition** asks what the game would be if it were made today: modern lighting and rendering,
-  60 and 120 fps, widescreen, online co-op for up to three Hulks, new moves, more life in the city, and more. Every
-  addition is an option, and switching the remaster off gives back the original game.
+  60 and 120 fps, widescreen, online co-op for up to three Hulks, new moves, more life in the city, and more. Almost
+  every addition is an option or a control (held-button movie skipping is always on), and switching the remaster off
+  gives back the original game.
 
-**This repository contains no game code, data or assets.** You need your own copy of the game disc: every build step
-reads the game's files from your disc, and everything generated from them stays on your machine. The repository holds
-source only, never built programs: you build each platform yourself from this source and your own disc
-([Building it yourself](#building-it-yourself)).
+**This repository contains no code, data or assets taken from the game** (no XBE bytes, disc files or anything
+generated from them). You need your own copy of the game disc: every build step reads the game's files from your disc,
+and everything generated from them stays on your machine. The repository holds source only, never built programs: you
+build each platform yourself from this source and your own disc ([Building it yourself](#building-it-yourself)).
 
 > **About screenshots.** There are no screenshots or videos in this repository, because it never carries anything
 > derived from the game. Places where before/after pictures would go are marked in this file; how to show them is
@@ -48,8 +50,8 @@ platform (graphics, sound, input, files, movies) reimplemented underneath it.
 **Remastered.** One switch in the game's own options menu (*Gameplay Options > Remastered Edition*) turns the remaster
 on; each feature then has its own row in *Video Options* or *Gameplay Options*, so it can be tuned or turned off. Most
 picture features change only what is drawn: the game underneath runs exactly as the faithful edition does. A few
-(widescreen, field of view, draw distance) touch what the game computes and are fixed for a session, so co-op players
-agree. Gameplay features (co-op, moves, density, breakable buildings) change the game on purpose and are tested on
+(widescreen, field of view, camera shake, draw distance, text spacing) touch what the game computes and are fixed for a
+session, so co-op players agree. Gameplay features (co-op, moves, density, breakable buildings) change the game on purpose and are tested on
 their own terms.
 
 ## What the remaster adds
@@ -76,8 +78,8 @@ Each row links to the design note that explains how it works, what it costs and 
 | Grass and foliage wind | Grass blades on grassy ground; trees and plants sway in the wind | [`grass.md`](docs/grass.md), [`foliage.md`](docs/foliage.md) |
 | Soft particles | Smoke and dust that blend into the scene instead of cutting through it, lit by the sun and nearby lights | [`particles.md`](docs/particles.md) |
 | Extra debris and lasting decals | Chunks and dust where the Hulk smashes things; cracks and scorch marks that stay until the mission ends instead of being recycled | [`destruction.md`](docs/destruction.md) |
-| Draw distance, fog and far field | The city drawn further out with less fog; an experimental layer draws unloaded districts in the distance | [`far-field.md`](docs/far-field.md), [`wasm-port.md`](docs/wasm-port.md#aspect-ratio-hud-frame-draw-distance-and-fog-wvid1-d234--d235) |
-| Lens effects and motion blur | Cutscene depth of field, lens flare, subtle motion blur; optional vignette, film grain and chromatic aberration | [`hdr-shadows.md`](docs/hdr-shadows.md#lens-effects-lenscpp) |
+| Draw distance, fog and far field | The city drawn further out with less fog; an experimental layer draws the rooms beyond those the game keeps loaded | [`far-field.md`](docs/far-field.md), [`wasm-port.md`](docs/wasm-port.md#aspect-ratio-hud-frame-draw-distance-and-fog-wvid1-d234--d235) |
+| Lens effects and motion blur | Cutscene depth of field, lens flare, chromatic aberration and subtle motion blur; optional vignette and film grain (off by default) | [`hdr-shadows.md`](docs/hdr-shadows.md#lens-effects-lenscpp) |
 | Resolution, anti-aliasing, upscaling | Render resolutions up to 4K, full mip chains and 16x anisotropic filtering, TAA or MSAA, FSR 1 or MetalFX upscaling, the HUD drawn at display resolution | [`performance.md`](docs/performance.md) |
 | 60 and 120 fps | Extra frames drawn between the game's updates, so the game itself plays exactly as at 30 | [`wasm-port.md`](docs/wasm-port.md#display-rates-by-interpolation-fps2-d228a) |
 | Widescreen | 16:9, 16:10, 21:9 or the display's shape, with the HUD at the screen's edges | [`wasm-port.md`](docs/wasm-port.md#aspect-ratio-hud-frame-draw-distance-and-fog-wvid1-d234--d235) |
@@ -92,11 +94,11 @@ Each row links to the design note that explains how it works, what it costs and 
 
 | Feature | What it does | Notes |
 |---|---|---|
-| Online co-op | Up to three Hulks in one game: the host's world, friends join it live from the menu with a room code; rollback netcode keeps local play responsive | [`multiplayer.md`](docs/multiplayer.md) |
+| Online co-op | Up to three Hulks in one game: the host's world, friends join it live from the menu with a room code; rollback netcode keeps local play responsive. Needs a lobby service: a self-built app has none until you deploy your own (`net/worker/`); without one, Host and Join say so | [`multiplayer.md`](docs/multiplayer.md) |
 | Skins | Each co-op player picks a skin; the comic books you collect unlock skins that apply at once | [`multiplayer.md`](docs/multiplayer.md#20-skins-each-players-own-and-comic-skins-wskin1-d248--d250-2026-11-27) |
 | Traversal moves | New store moves to cross the city faster: Charge Sprint, Mega Leap, Wall Fling, Air Control | [`traversal.md`](docs/traversal.md) |
 | Density and military response | More cars, pedestrians and soldiers in the city | [`density.md`](docs/density.md) |
-| Breakable buildings (experimental) | Buildings take holes and collapse into rubble; missions protect the buildings they need. A developer option for now | [`destructible-buildings.md`](docs/destructible-buildings.md) |
+| Breakable buildings (experimental) | Buildings take holes and collapse into rubble; missions protect the buildings they need. Experimental: off by default, and damage lasts only the session | [`destructible-buildings.md`](docs/destructible-buildings.md) |
 | Tutorial skip | A marked spot at the start of each tutorial mission finishes it | [`wasm-port.md`](docs/wasm-port.md#tutorial-skip-wskip1) |
 
 <!-- media: fight-debris.mp4 (faithful | remastered: a street fight with fire, debris and dust, 4 s) -->
@@ -106,7 +108,7 @@ Each row links to the design note that explains how it works, what it costs and 
 
 | Feature | What it does | Notes |
 |---|---|---|
-| Photo mode | Freeze the game, fly a free camera, set the lens and filters, and take pictures | [`photo-mode.md`](docs/photo-mode.md) |
+| Photo mode | From the pause menu (R3): freeze the game, fly a free camera, set the lens and filters, and take pictures | [`photo-mode.md`](docs/photo-mode.md) |
 | Field of view and camera shake | A wider view in play; shake reduced or off | [`look.md`](docs/look.md#8-field-of-view-and-camera-shake-wcam1-video-options--field-of-view-camera-shake) |
 | Rumble | The game's own rumble, or Enhanced with effects for what the Hulk does and feels | [`rumble.md`](docs/rumble.md) |
 | Spatial audio | Binaural sound for headphones, or distance and behind filtering for speakers | [`audio.md`](docs/audio.md) |
@@ -124,12 +126,14 @@ Every change, faithful or remastered, is checked against the original game.
 
 - **Reference recordings.** *play3* is a recorded play session of the original game, made in the
   [xemu](https://xemu.app) emulator: about 56,500 frames through the desert tutorial and the first city missions at
-  night. Replayed in the original, it gives checkpoint records: hashes of the game's state (random number generator,
-  camera, clock, actors, particles and more) every 30 frames. Our builds replay the same input and are compared with
-  those records; the faithful edition matches them at every checkpoint apart from a few short, known transients
-  ([`docs/checkpoints.md`](docs/checkpoints.md), [`docs/wine-replay.md`](docs/wine-replay.md)).
-- **Picture features change pictures only.** A renderer option is checked by replaying play3 with it on: the
-  checkpoint records must stay byte-identical to a run with it off.
+  night. Replayed in the original, it gives checkpoint records: hashes of the game's state, every frame for its flow,
+  clock, random number generator, the Hulk, the camera, sound and particles, and every 30 frames for all actors and the
+  mission. Our builds replay the same input and are compared with those records; the faithful edition matches them
+  at every checkpoint apart from a few short, known transients ([`docs/checkpoints.md`](docs/checkpoints.md), [`docs/wine-replay.md`](docs/wine-replay.md)).
+- **Picture-only features change pictures only.** A renderer option is checked by replaying play3 with it on: the
+  checkpoint records must stay byte-identical to a run with it off. The options that change what the game computes
+  (Aspect Ratio, HUD Frame, Draw Distance, Text Spacing, Field of View, Camera Shake and the gameplay rows; the list is
+  `changes_game` in `src/platform/wasm/gfx/port_settings.c`) are fixed for a session and pinned in replays.
 - **Gameplay features are tested on their own terms**: with them off, play3's records are unchanged; with them on,
   determinism and rollback tests and longer recorded sessions past play3 ([`docs/playthrough.md`](docs/playthrough.md)).
 - **Same results on every platform.** The macOS, Linux and Android builds give byte-identical play3 records, which is
@@ -138,7 +142,8 @@ Every change, faithful or remastered, is checked against the original game.
   and resimulate at every frame of long stretches and require identical game state each time
   ([`docs/multiplayer.md`](docs/multiplayer.md#21-a-30-frame-rollback-ring-wroll2-d253-2026-11-28)).
 - **Source proofs.** Every matched function still compiles to the original bytes, and an edited equivalent function
-  needs a fresh proof before it lands ([`docs/equivalence.md`](docs/equivalence.md), [`CLAUDE.md`](CLAUDE.md)).
+  needs a fresh proof; about 130 blocks are listed as still awaiting one, a few of them deferred under the current
+  light landing bar (`config/unproven-baseline.json`, [Status](#status); [`docs/equivalence.md`](docs/equivalence.md), [`CLAUDE.md`](CLAUDE.md)).
 
 ## How it runs
 
@@ -157,8 +162,9 @@ Vulkan), sound, controllers, movies (decoded by FFmpeg, loaded at run time) and 
 The game reads your disc as a folder, an `.iso` or a compressed disc pack; saves and settings live in the app's own
 folder. Windows is not a target. Two other builds exist for development: the *Wine build* (the source compiled as a
 32-bit Windows program and run under Wine, used to verify shared changes,
-[`docs/wine-build.md`](docs/wine-build.md)) and the 64-bit native builds, which compile and link for all three
-targets but are shelved in favour of the WebAssembly route ([`docs/native-build.md`](docs/native-build.md)).
+[`docs/wine-build.md`](docs/wine-build.md)). The 64-bit native builds compiled and linked for all three targets but
+never reached gameplay; they were shelved in favour of the WebAssembly route (D221) and their tooling removed from the
+tree (git history has them).
 
 ## Status
 
@@ -174,8 +180,14 @@ targets but are shelved in favour of the WebAssembly route ([`docs/native-build.
 ![Treemap of game code in address order, one box per function sized by its bytes: blue is byte-matched, green is proven equivalent, grey is not yet verified](docs/progress-map.svg)
 
 Bytes are the honest metric (most matches are small functions). The one address without a block, 0x0035c5b0, is 304
-bytes of data, not a function. XDK, CRT, D3D and Bink library code is not counted: it is reimplemented, not
-decompiled.
+bytes of data, not a function. Another 306 entries of the function list are not counted: mostly jump thunks and
+exception-handling funclets that the compiler emits around other functions (`is_game` in `tools/packet.py`, which
+`tools/progress.py` uses; 53 of them have blocks of their own). XDK, CRT, D3D and Bink library code is not counted
+either: it is reimplemented, not decompiled.
+
+An equivalent block is proven by 3,000 compared inputs in each checking mode. `config/unproven-baseline.json` lists
+the ones still awaiting a proof in at least one mode, about 130: most had no passing proof when the proof gate began
+(D126), and a few were edited under the current light landing bar (D187), which defers their re-proof.
 
 - **Source:** one merged tree (`src/`) holds every game function, one translation unit per recovered object file
   ([`docs/merge-once.md`](docs/merge-once.md)). Data is inventoried and regenerated from your XBE
@@ -190,37 +202,64 @@ decompiled.
 
 Nothing built is ever committed or offered for download: every program is built from this source on your own machine,
 and it reads the game from your own disc. The build needs macOS on Apple silicon (the Linux and Android apps are
-cross-built from the same module), Python 3.12+ (a venv at `build/venv`), Node 22+, Homebrew LLVM, Emscripten and
-wabt; details in [`docs/toolchain.md`](docs/toolchain.md) and [`docs/wasm-port.md`](docs/wasm-port.md).
+cross-built from the same module) with Homebrew; details in [`docs/toolchain.md`](docs/toolchain.md),
+[`docs/data.md`](docs/data.md) and [`docs/wasm-port.md`](docs/wasm-port.md).
 
-**1. Your disc and the verification tools.**
+- Python 3.12+ in a venv at `build/venv`, Homebrew LLVM (`/opt/homebrew/opt/llvm`), Emscripten (`emcc`, with its
+  Binaryen `wasm-opt`), wabt (`wasm2c`), CMake and Ninja, `openjdk@21` (for Ghidra), and FFmpeg's headers (without
+  them the app's movies play black).
+- For the Android app: the Android NDK and SDK under `build/android` (`build/android/env.sh`).
+- For the Linux app: a container runtime on a Linux x86-64 host (podman; Debian trixie with the packages listed in
+  [`wasm-port.md`](docs/wasm-port.md#the-linux-app-wlinux1)).
+- Node is needed only for the optional node runner and the co-op lobby service (`net/worker/`).
+
+**1. Your disc and the verification tools.** Run Python tools with `build/venv/bin/python` from the repo root.
 
 ```sh
+brew install llvm emscripten wabt cmake ninja openjdk@21 ffmpeg
+python3.12 -m venv build/venv && build/venv/bin/pip install capstone unicorn clang
 xdvdfs unpack <your-iso> isos/extracted                     # your own disc (cargo install xdvdfs-cli)
-tools/pull_compiler.py win32/msvc7.1 build/compilers/msvc7.1  # MSVC 7.1, run through wibo
-tools/setup_ghidra.sh                                       # Ghidra, the XBE loader, RTTI import
-build/venv/bin/python tools/data_inventory.py && build/venv/bin/python tools/data_gen.py   # data TUs from your XBE
+tools/pull_compiler.py win32/msvc7.1 build/compilers/msvc7.1  # MSVC 7.1
+mkdir -p build/tools && curl -L -o build/tools/wibo \
+  https://github.com/decompals/wibo/releases/download/1.2.0/wibo-macos && chmod +x build/tools/wibo   # runs cl.exe
+tools/setup_ghidra.sh                                       # Ghidra, the XBE loader, RTTI (build/rtti.json)
+```
+
+Then the function list, `build/functions.csv`: export it from the Ghidra project with
+`tools/ghidra_scripts/ExportFunctions.java` and apply the fixes
+[`docs/toolchain.md`](docs/toolchain.md#matching-loop-verified-2026-10-08) lists (size fixes, the functions
+`CreateMissingFunctions.java` adds, `tools/fix_truncated_sizes.py`); this step is not yet one script. With it:
+
+```sh
+build/venv/bin/python tools/data_inventory.py --check       # config/data.json must be what your XBE gives
+build/venv/bin/python tools/data_gen.py                     # the data TUs, from your XBE, into build/data
 build/venv/bin/python tools/compare.py src/game/hulkfight/unk_0185f0.cpp 0x18b40         # smoke test: prints MATCH
 ```
 
-**2. The apps.** Run Python tools with `build/venv/bin/python` from the repo root.
+**2. The apps.**
 
 | Target | Steps | Docs |
 |---|---|---|
-| Third-party libraries | `tools/wine_gfx.py fetch` / `build` / `shaderc` / `shaders` (bgfx and the renderer's shaders), `tools/wasm_app.py sdl` (SDL3) | [`graphics-backend.md`](docs/graphics-backend.md), [`wasm-port.md`](docs/wasm-port.md) |
+| Third-party libraries | `tools/wine_gfx.py fetch` / `build --target host` / `shaderc` / `shaders` (bgfx and the renderer's shaders), `tools/wine_sdl.py fetch` then `tools/wasm_app.py sdl` (SDL3), `tools/disc_pack.py fetch-zstd` | [`graphics-backend.md`](docs/graphics-backend.md), [`wasm-port.md`](docs/wasm-port.md) |
 | The module's inputs (a tree snapshot and binding map of one commit) | `tools/wasm_inputs.py local --rev HEAD`, then export the `HULK_WASM_SNAP` / `HULK_WASM_BINDINGS` it prints | [`wasm-port.md`](docs/wasm-port.md) |
 | macOS app | `tools/wasm_app.py build`, then `bundle --out build/<you>/Hulk.app` | [`wasm-port.md`](docs/wasm-port.md#the-macos-app-wapp1-d190-design) |
 | Linux app | `tools/wasm_linux.py prep` / `pack` on the Mac; `sdl` / `bgfx` / `build` in a Linux container; `bundle` | [`wasm-port.md`](docs/wasm-port.md#the-linux-app-wlinux1) |
-| Android app | `tools/wasm_android.py bgfx` / `build --wasm-dir DIR` / `apk` | [`wasm-port.md`](docs/wasm-port.md#the-android-app-wand1) |
+| Android app | `tools/native_android_sdl.py --config app` (SDL3), `tools/wasm_android.py bgfx` / `build --wasm-dir DIR` / `apk` | [`wasm-port.md`](docs/wasm-port.md#the-android-app-wand1) |
 | Your disc as one file (optional) | `tools/disc_pack.py build SRC OUT` | [`wasm-port.md`](docs/wasm-port.md#disc-sources-folder-iso-disc-pack-wpkg1-d237) |
 
-The first launch asks where your disc is (an extracted folder, an `.iso` or a disc pack) and remembers it.
+The first launch asks where your disc is (an extracted folder, an `.iso` or a disc pack) and remembers it. Online
+co-op needs a lobby service of your own: deploy `net/worker/` and give the app its address (`coop.txt` in the app's
+folder, or `netplay.local.json` at build time; [`docs/multiplayer.md`](docs/multiplayer.md)); without one, Host and
+Join report that there is no lobby server.
 
-**3. Checking a build.**
+**3. Checking a build.** The reference recording (play3) and its checkpoint references are made from the game, so
+they are never committed: outside builders need recordings of their own (made in xemu with the hooks in `hybrid/`,
+[`docs/tasks/record-replay.md`](docs/tasks/record-replay.md#the-recording-build),
+[`docs/checkpoints.md`](docs/checkpoints.md)). The queue tools assume the maintainers' hosts.
 
 | What | How | Docs |
 |---|---|---|
-| Replay play3 and compare its checkpoint records | `tools/native_replay.py run` / `check` | [`wasm-port.md`](docs/wasm-port.md#replays-play3-against-the-reference-checkpoints) |
+| Replay a recording and compare its checkpoint records | `tools/native_replay.py run` / `check` | [`wasm-port.md`](docs/wasm-port.md#replays-play3-against-the-reference-checkpoints) |
 | App builds and tests on the shared job queue | `tools/wasm_build_job.py submit` / `test` | [`compute.md`](docs/compute.md) |
 | The Wine build (verification) | `tools/wine_build_job.py submit` / `wait` | [`wine-build.md`](docs/wine-build.md) |
 | Unpack RCF archives, read P3D files | `tools/rcf.py`, `tools/p3d.py` | [`docs/formats/`](docs/formats/) |
