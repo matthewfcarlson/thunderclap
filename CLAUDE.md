@@ -833,6 +833,13 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   640x480 pixel: app.cpp's set_pass records each scaled pass and `rm::halfPixelRescale` moves its draws' clip rows to half a
   target pixel before `rm::packet` (`rm::drawTail` again for the present size); a new path drawing held or kept game packets
   at another size calls it with that size (`HULK_GFX_HALFPIXEL=0` off).
+  In-between presents (winterp1, D256, docs/performance.md 11): at 60/120 fps gfxstats' `interp` includes `hooks`, `submit`
+  and `bgfx-frame` (every present is interp's replay); interp's own work is ~0.2 ms. A present is ~75% bgfx::frame's per-draw
+  encoding (~1,400 draws: shadow casters 440, the reflections' G-buffer 235, the HUD tail twice). `HULK_RM_PROF=N` splits
+  hooks by pass and kind, own vs in-between presents (a tick counter: clock_gettime per pass call cost 16% of the main
+  thread); `HULK_SAMPLE=U:S` (macOS) samples the app into the shot dir. A per-present hook never repeats work that changes
+  only when its inputs do (Night Lights' place() did 25 lookups per shop front per present). Metal shots of one build differ
+  run to run (mac2 mean ~0.06, max ~12 levels; studio max ~5): judge a "same picture" change against a HEAD-vs-HEAD pair.
   Grain without TAA (wlook3): under MSAA or no AA nothing resolves per-pixel noise, so a runner pass never relies on TAA
   to clean it (the reflections' blend gathers >= 1.25 trace texels on Low; AO's rotation is a 4x4 Bayer matrix its 4x4
   blur cancels). With AO on, grass blades draw after it (`rm::grassAfterAo`: an empty world-pass view after the apply);
