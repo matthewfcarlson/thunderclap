@@ -9,7 +9,9 @@
  *
  * - The damage table (game state): one entry per damaged building, keyed by (location, building), created by its first
  *   hit: the damage each cell took, the cells removed, the collapse and the rubble's heights. Rooms come and go; the
- *   entry stays for the session (stage 2e saves it).
+ *   entry stays for the session and no longer (wbreak5: the user chose session-only damage, 11-29): entering the
+ *   front end (a quit to the main menu, before any New Game, Continue or Load Game) forgets every entry, and nothing
+ *   here is ever written to a save.
  * - Room slots (game state), one per loaded room mesh holding a damaged building (20, as the streaming manager's room
  *   slots): the room's face and vertex arrays copied into hulk_game_state with room for faces of ours after the room's
  *   own, SharedData's pointers (+0x08 vertices, +0x18 faces) pointed at the copy (put back before the SharedData's
@@ -46,7 +48,9 @@
  *   mission marker never collapse; during a mission a collapse waits while a character other than a Hulk is in or on
  *   the building (break_mission.c). The row's value 2 (dev_break's "Missions Too") lets missions break theirs.
  *
- * Not yet (docs/destructible-buildings.md §8): saving (2e).
+ * Session only (wbreak5, docs/destructible-buildings.md 12): stage 2e (saving the table beside the save) is closed off;
+ * the front end's entry (FUN_000865d0, entry hook ffh_hulk_app_break_frontend) clears the table. The rows: the
+ * player's `breakable` (On = 1, missions protected) and the developer's `dev_break` (port_settings.c apply_break).
  *
  * Knobs: HULK_BREAK_LOG=1 (index, entries, removals, collapses, rebuilds, binds; the state hash every 300 updates), 2
  * (also query statistics and the main actor's place); HULK_BREAK_TEST=F[:G[:X:Y:Z]] (tests): from present F the building
@@ -1665,8 +1669,8 @@ void hulk_wasm_break_update(int frame, float dt) {
                 s_rebuilds ? s_rebuild_ms / s_rebuilds : 0.0);
 }
 
-/* the setting (port_settings.c dev_break: 0 off, 1 on, 2 missions break theirs too): off puts every room's own arrays
- * back and forgets the buildings */
+/* the setting (port_settings.c apply_break: breakable / dev_break; 0 off, 1 on, 2 missions break theirs too): off puts
+ * every room's own arrays back and forgets the buildings */
 void hulk_wasm_break_apply(int value) {
     if (!value && G.on) {
         for (int s = 0; s < BK_ROOMS; s++) unbind(&G.room[s]);
@@ -1681,6 +1685,32 @@ void hulk_wasm_break_apply(int value) {
         memset(G.checked, 0, sizeof G.checked);
     }
     G.on = value;                               /* (wbreak4: 1 protect missions' buildings, 2 missions break too) */
+}
+
+/* (wbreak5) the session ends: the game enters its front end (FUN_000865d0, GS_FRONTEND's entry: a quit from the pause
+ * menu's Exit or a finished game, and the boot's first front end; a save is loaded and a new game started only from
+ * there). Every damaged building is forgotten, so a game loaded or started next finds the city whole. The world is gone
+ * by then (POSTGAME's FUN_00086980 unloaded its rooms, and SharedData::vfunc_2's hook put each bound room's arrays
+ * back), so a slot still marked bound has no live mesh: it is dropped without writing to it. Game code calls it, so
+ * rollbacks and co-op peers clear at the same update; with the row off there is nothing to clear. */
+void ffgo_000865d0(uint32_t, uint32_t, void*, void*);
+void ffh_hulk_app_break_frontend(uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    if (G.on) {
+        int nd = 0, nr = 0;
+        for (int e = 0; e < BK_TABLE; e++) nd += G.dmg[e].used;
+        for (int s = 0; s < BK_ROOMS; s++) nr += G.room[s].used;
+        if ((nd || nr) && log_level())
+            blog("hulk: break: present %u: the front end: the session's %d damaged buildings forgotten (%d room slots "
+                 "still in use)\n", SIM->frame, nd, nr);
+        memset(G.room, 0, sizeof G.room);
+        memset(G.dmg, 0, sizeof G.dmg);
+        G.npending = 0;
+        G.nblasts = 0;
+        memset(G.props, 0, sizeof G.props);
+        memset(G.seen, 0, sizeof G.seen);
+        memset(G.checked, 0, sizeof G.checked);
+    }
+    ffgo_000865d0(ecx, edx, st, rb);
 }
 
 /* ---------------------------------------------------------------------------------------- to the runner */

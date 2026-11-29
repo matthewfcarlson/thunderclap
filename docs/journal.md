@@ -4600,3 +4600,21 @@ queue shots, the player's settings, TAA, 1280x960):
 - Fix (port builds only, HULK_PORT_ABI; 0x001b7290 still MATCHes): the buffer doubles when full (80, 160, 320 events),
   copied through the game's own allocator and free. Below 80 events nothing changes: play3's null records identical to
   HEAD's (113395 vs 113379). tests/wasm/fmv_rumble_replay.sh is the regression run.
+
+## 2026-11-29 wbreak5: Breakable Buildings becomes a player row, session-only
+
+- Gameplay Options > Breakable Buildings (Experimental) (`breakable`, Off / On with the game's own strings, remastered-only,
+  default Off, in no preset; changes_game and playthrough.py SIM_KEYS). `dev_break` stays its developer twin: one value
+  reaches breakable.c (port_settings.c apply_break), the developer row's when not Off, else the player's; the player row
+  is always "missions protected" (the user, 11-29). docs/destructible-buildings.md 12.
+- Session only (the user, 11-29): an entry hook on FUN_000865d0 (GS_FRONTEND's entry, called from 0x000873a0's TU)
+  forgets the damage table. The pause menu has Save but no Load (Continue, Map, Objectives, Options, Move Gallery, Save,
+  Abort, Restart, Exit to Main Menu), so every load and new game starts from the front end. By then POSTGAME's
+  FUN_00086980 has unloaded the rooms and SharedData::vfunc_2's hook has unbound every slot.
+- Checked: damage, pause > Save, Exit, Continue Game gives the city whole (state 94f92f23 = a fresh load's), and the save
+  written with damage is byte-identical to the same play with the row off. Scripted front-end paths: pause > Exit is
+  up, A, up, A (the confirm defaults to Cancel); Save is 5 downs, A, A (the slot), up, A (Overwrite; Cancel is the
+  default), A (Save Successful) back to the pause menu on Save, then down reaches Exit (greyed items are skipped); from
+  the main menu's tabs (Options first) right, A opens Story Mode (New Game first, then Continue Game), Continue needs an A
+  at the next screen and one at press-start. A queue test reads a shipped save with `--files SRC=wbseed/...` and
+  `HULK_SAVE_DIR=../../../../wbseed` (the run's cwd is wb-out/tests/NAME/run).

@@ -89,6 +89,14 @@ static void apply_light_shafts(int value) { hulk_wasm_quality_apply(32, value); 
 static void apply_hdr_out(int value) { hulk_wasm_quality_apply(33, value); }        /* (wedr1: run/app/edr.cpp) */
 static void apply_motion_blur(int value) { hulk_wasm_quality_apply(34, value); }    /* (wblur1: run/app/mblur.cpp) */
 void hulk_wasm_break_apply(int value);                                  /* breakable.c (wbreak1) */
+/* (wbreak5) Breakable Buildings: the player's row `breakable` (Off / On) and its developer twin `dev_break` (Off / On /
+ * Missions Too) set one value: the developer row when it is not Off (developer mode only; outside it it is Off), else
+ * the player's row. The player's row never lets missions break their own buildings. */
+static void apply_break(int value) {
+    (void)value;
+    int dev = hulk_setting("dev_break");
+    hulk_wasm_break_apply(dev ? dev : hulk_setting("breakable") ? 1 : 0);
+}
 void hulk_wasm_debris_apply(int value);                                 /* debris.c (wdebris1) */
 static void apply_debris(int value) { hulk_wasm_debris_apply(value); }            /* (rm_pass.h kDebris = 35) */
 static void apply_foliage_wind(int value) { hulk_wasm_quality_apply(36, value); }   /* (wsway1: run/app/foliage.cpp) */
@@ -367,6 +375,12 @@ static port_setting k_settings[] = {
      hulk_wasm_density_apply},
     {"military", "Military Response", PS_SCREEN_GAMEPLAY, PS_CHOICE, 3, {0, 1, 2}, {"Original", "More", "Lots"}, 0, 0,
      1, hulk_wasm_military_apply},
+    /* (wbreak5, D258; breakable.c, docs/destructible-buildings.md 12) the walls the Hulk hits break cell by cell and a
+     * building collapses into rubble; a running mission's own buildings are protected (no Missions Too here: that is
+     * dev_break's). Off by default, in no preset. Changes the game: per session; the damage lasts the session only
+     * (cleared at the front end, never saved: the user, 11-29). Choices are the game's On / Off (fe_options.c) */
+    {"breakable", "Breakable Buildings (Experimental)", PS_SCREEN_GAMEPLAY, PS_ONOFF, 2, {0, 1}, {"Off", "On"}, 0, 0, 1,
+     apply_break},
     /* (wrumble1, D257c; rumble.c, run/app/rumble.cpp, docs/rumble.md) Original: the game's own two motors; Enhanced
      * layers shaped effects for hits, smashes, landings, throws, blasts and damage (and trigger rumble / DualSense
      * resistance where the pad has them). Feel only: not per session, and each player's own (hulk_settings_line leaves
@@ -405,9 +419,9 @@ static port_setting k_settings[] = {
     /* (wbreak1, D258; breakable.c, run/app/breakable.cpp, docs/destructible-buildings.md) the walls the Hulk hits break
      * cell by cell, the collision with them, and a building collapses into rubble: changes the game, per session;
      * developer mode only. On protects a running mission's own buildings (the default policy, wbreak4, §11), Missions
-     * Too lets missions break theirs as well */
+     * Too lets missions break theirs as well. The developer twin of `breakable` (wbreak5): when not Off it wins */
     {"dev_break", "Breakable Buildings", PS_SCREEN_GAMEPLAY, PS_CHOICE, 3, {0, 1, 2}, {"Off", "On", "Missions Too"}, 0,
-     0, 0, hulk_wasm_break_apply},
+     0, 0, apply_break},
     {"dev_coop_local", "Co-op Hulks", PS_SCREEN_GAMEPLAY, PS_CHOICE, 3, {1, 2, 3}, {"Off", "2 Hulks", "3 Hulks"},
      1, 1, 0, hulk_wasm_coop_apply},
 };
@@ -704,7 +718,7 @@ void hulk_settings_load(void) {
 static int changes_game(const port_setting* s) {
     static const char* keys[] = {"aspect", "hud_frame", "draw_distance", "tutorial_skip", "remaster_moves", "developer",
                                  "text_spacing", "comic_skins", "coop_skin", "density", "military", "fov",
-                                 "shake"};
+                                 "shake", "breakable"};
     for (unsigned k = 0; k < sizeof keys / sizeof keys[0]; k++)
         if (!strcmp(s->key, keys[k])) return 1;
     return is_developer(s);

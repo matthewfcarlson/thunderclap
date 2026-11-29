@@ -132,7 +132,9 @@ Video Options > Quality Preset (`quality_preset`, the screen's first row, remast
 Choosing a preset sets its rows (each applied once; fe_options.c shows every place again); changing one of those rows
 by hand afterwards shows Custom, and choosing Custom changes nothing. At load a stored preset whose rows no longer
 match shows Custom. The rows that change the game (aspect, HUD frame, draw distance, text spacing, ...) and the
-look-only ones (fog, colour grade, vignette, grain, aberration, texture pack, the overlay) are never a preset's.
+look-only ones (fog, colour grade, vignette, grain, aberration, texture pack, the overlay) are never a preset's;
+neither is Gameplay Options > Breakable Buildings (Experimental) (wbreak5): it changes the game and is off unless the
+player turns it on.
 
 | row | Battery | Performance | Quality | Desktop (= remastered defaults) |
 |---|---|---|---|---|

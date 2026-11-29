@@ -1,4 +1,4 @@
-# Destructible buildings (wbreak1, D258 stage 1: feasibility and a prototype; wbreak2: stage 2a/2b; wbreak3: 2c/2d/2f; wbreak4: 3a)
+# Destructible buildings (wbreak1, D258 stage 1: feasibility and a prototype; wbreak2: stage 2a/2b; wbreak3: 2c/2d/2f; wbreak4: 3a; wbreak5: the player row)
 
 The user's goal (D258): ideally every building in the city can be destroyed. Sections 1-8 are stage 1: how the game
 represents buildings and how its collision is queried, what can be hooked to cut and replace geometry and collision,
@@ -9,11 +9,16 @@ Section 9 is stage 2a/2b (wbreak2): a building index per location and storage fo
 replaces the prototype's flood fill and two slots (sections 3.1, 3.9 and 7.1-7.2 describe what it replaced). Section 10
 is stage 2c/2d/2f (wbreak3): everything drawn follows the damage, props on a broken part break, and the tuning. Section 11
 is stage 3a (wbreak4): missions stay finishable (a running mission's buildings are protected, restored at its start;
-no collapse onto spawns and mission markers or onto a mission's characters), and why the player row waits (11.5).
+no collapse onto spawns and mission markers or onto a mission's characters). Section 12 is the player row (wbreak5):
+Gameplay Options > Breakable Buildings (Experimental), session-only damage, missions protected.
 
-Remastered only: the row is a developer row (`dev_break`: Off / On / Missions Too since wbreak4; off in faithful
-sessions, replays and tests unless pinned), it changes the game, so it is per session, and with it off play3's records
-are unchanged (sections 6, 11.4).
+**Status (wbreak5):** players turn it on in Gameplay Options > Breakable Buildings (Experimental) (`breakable`, Off /
+On, remastered-only, default Off, in no Quality Preset). The damage lasts the session only (the user's choice, 11-29):
+it is forgotten when the game enters its front end and is never written to a save; stage 2e (persistence) is closed
+off. A running mission's own buildings are always protected on the player row (the user: "that would be wild if a
+building you needed got destroyed"); only the developer twin `dev_break` (developer mode: Off / On / Missions Too)
+lets missions break theirs. Both change the game, so they are per session (a co-op guest takes the host's values), and
+with them off play3's records are unchanged (sections 6, 11.4, 12.4).
 
 ## 1. How buildings are represented
 
@@ -206,7 +211,7 @@ Estimates are one lane, as wdest0's table (destruction.md 6) counts them.
 | 2b | **done (wbreak2, §9.2)** storage per room mesh instead of per building: one copy of a room's arrays holding every building of that room; slots for the 20 loaded rooms; cells and damage per building in a table keyed by (location, building), independent of rooms | 1-2 weeks |
 | 2c | **done (wbreak3, §10.1)** the far field, decals and window interiors follow the masks (the far field drops a destroyed building's triangles from its location buffer by the same rule; decals on removed faces fade) | 1 week |
 | 2d | **done (wbreak3, §10.2)** props on a building: the smart props whose base lies in broken cells take the game's own damage (`FUN_001d6ec0`) and fall | 1 week |
-| 2e | persistence: the damage table written beside the save (`HULK_SAVE_DIR`, a port file named after the slot) and in the co-op join package (already, being game state) | 1 week |
+| 2e | **closed (wbreak5, §12: the user chose session-only damage)** persistence: the damage table written beside the save (`HULK_SAVE_DIR`, a port file named after the slot) and in the co-op join package (already, being game state) | 1 week |
 | 2f | **done (wbreak3, §10.3; first pass)** tuning: hit points by building size and material, the Hulk's attacks (charged hits, thrown cars, landings) scaled, cells sized for picture and collision cost | 1 week |
 
 **Stage 3: polish and mission protection (6-8 weeks).**
@@ -218,8 +223,8 @@ Estimates are one lane, as wdest0's table (destruction.md 6) counts them.
 | 3c | the collapse: structural (a floor without support below falls as a slab and breaks on landing), lumps as simulated bodies in the game's own physics through the smart-prop spawner (wdest0 B2), dust clouds and camera shake by the game's own effects | 2-3 weeks |
 | 3d | AI and streaming: patrol paths across rubble (ray checks), the despawn and streaming budgets with rubble, clean-up crews (destruction.md 4.4) | 1 week (crews 3-4 more) |
 
-The decisions to take with the user: whether missions may break their buildings at all (3a: built as a switch,
-default protect, §11), and whether broken buildings persist across saves (2e) or only for a session.
+The decisions taken with the user (11-29): missions never break their own buildings on the player row (3a: the switch
+stays the developer row's Missions Too, §11); broken buildings last only for a session (2e is not built, §12).
 
 ## 9. Stage 2a/2b: the building index and the damage table (wbreak2)
 
@@ -352,10 +357,10 @@ Crops (build/wbreak2/crops, local only): show-game-2000/2400 (desert), show-game
 hub-game-13650..14000 (the church hub: the damaged buildings are out of the camera's view there), dmg2-game-15890..16150
 (b477 by the Hulk: hole, the collapse's dust and lumps at 16,060, rubble).
 
-### 9.4 Next (2c-2f; done in §10 but 2e)
+### 9.4 Next (2c-2f; done in §10; 2e closed in §12)
 
-- 2e: the table is session-only; it is 7 KB an entry and keyed by (location, building number), so a port file beside the
-  save (and the join package, already: game state) holds it as it is. The index's hash should go in that file.
+- 2e: closed (wbreak5): the user chose session-only damage, so no port file beside the save; the table is in the co-op
+  join package only because it is game state.
 - The index: roof-step splits of one building, merged same-height row buildings, a few rock edges in the outskirts.
 
 ## 10. Stage 2c/2d/2f (wbreak3)
@@ -475,7 +480,7 @@ test, decided once per change).
 
 ### 10.5 Ready for players?
 
-Not yet. The picture now follows the damage everywhere and natural play breaks buildings at a pace that feels like the
+Not yet at wbreak3 (the row came with wbreak5, §12). The picture now follows the damage everywhere and natural play breaks buildings at a pace that feels like the
 Hulk (a punch or two a cell, a thrown car or a landing a hole, a fight beside a small block brings it down), and the
 cost is low. What a player row still needs: mission protection (3a: play3's natural run damaged 13 buildings, any of
 which could be an objective, a trigger volume or a scripted climb), the 2e decision (session-only damage would surprise
@@ -593,9 +598,67 @@ exactly at its start, that damage away from the mission's path leaves the record
 the sets are deterministic (rollbacks, a free-run snapshot round trip, co-op peers). Missions finished by hand with the
 row on are the remaining check (a player).
 
-### 11.5 The player row: not yet
+### 11.5 The player row (done in §12)
 
 The protection is in. The arena corruption two diverged natural runs hit (11.4) was not a stage 2 bug: it was the Movie Gallery under a replay's no-fmv overflowing the FMV manager's rumble buffer (docs/journal.md wcrash1, fixed in the port builds), so nothing found blocks the player row. For the player row: Gameplay Options > Breakable Buildings (Experimental) (`breakable`, Off / On with
 the game's own strings, remastered default Off, remastered-only, per session: port_settings.c changes_game and
 playthrough.py SIM_KEYS; one new string, the label), `dev_break` kept as its developer twin with Missions Too. Caveats a
 player would meet: damage lasts the session only (2e), holes are boxes (3b), props break but don't tumble (3c).
+
+## 12. The player row (wbreak5)
+
+Files: src/platform/wasm/gfx/port_settings.c (the `breakable` row, `apply_break`), fe_options.c (its choices are the
+game's On / Off), breakable.c (the session's end), tools/wasm_port.py (one more entry hook), tools/playthrough.py
+(SIM_KEYS).
+
+### 12.1 The row
+
+Gameplay Options > **Breakable Buildings (Experimental)** (`breakable`): Off / On with the game's own strings
+(`TBS_MENU_ITEM_CHOICE_OFF/ON`), so the label is the one new string. Remastered-only, remastered default Off, in no
+Quality Preset (k_presets); faithful sessions, replays and scripted tests take Off unless pinned
+(`HULK_SETTINGS=remastered=1,breakable=1`). It changes the game: port_settings.c `changes_game` (a recording's run
+keeps it at its pinned value) and playthrough.py `SIM_KEYS` (a playthrough refuses it in `--settings`). Co-op guests
+take the host's value with the rest of the host's settings line (hulk_settings_line / hulk_settings_session).
+
+**The two rows.** `dev_break` stays as the developer twin (developer mode only; outside it it is Off): Off / On /
+Missions Too. One value reaches breakable.c (`apply_break`, called by either row and by the remastered and developer
+switches): the developer row's when it is not Off, else 1 when the player's row is On, else 0. So the player row is
+always "On, missions protected"; Missions Too exists only in developer mode; turning the developer row Off hands control
+back to the player's row (the damage stays when the value stays non-zero, and goes when it drops to 0, as before).
+
+### 12.2 Session only
+
+The user chose session-only damage (11-29). A session is one game from the front end to the front end:
+
+- **Cleared at the front end.** An entry hook on FUN_000865d0 (GS_FRONTEND's entry in the game flow's state machine
+  0x000873a0: the boot's first front end, the pause menu's Exit (`ExitSim "main"`, through GS_POSTGAME's FUN_000872a0 ->
+  FUN_00086980, which unloads the world and its rooms) and a finished game) forgets every damage entry, room slot,
+  pending hit, blast and prop record (`hulk: break: present N: the front end: the session's K damaged buildings
+  forgotten`). A save is loaded (Continue Game, Load Game) and a new game started only from the front end (the pause
+  menu has Save but no Load: Continue, Map, Objectives, Options, Move Gallery, Save, Abort Mission, Restart, Exit), so
+  every game a player loads or starts finds the city whole. Abort Mission, Restart and a mission's retry stay in the
+  session (a running mission's buildings are restored at its start anyway, §11.3).
+- **Never saved.** Nothing of breakable.c reaches the game's save or a port file beside it; the table lives in
+  hulk_game_state, so rollback snapshots, a co-op join package and a playthrough session's snapshot (the running
+  session itself, not a save) carry it.
+- By the front end the world is gone and SharedData::vfunc_2's hook has given every bound room its own arrays back, so
+  the clear only forgets slots (it writes nothing into game memory). Game code calls the hook, so rollbacks and co-op
+  peers clear at the same update. With the row off there is nothing to clear and nothing runs.
+
+### 12.3 Missions
+
+The player row only ever sends 1 (protect, §11.3): a running mission's own buildings take no damage and are restored at
+its start. Missions Too is the developer row's alone; outside developer mode that row is Off. `HULK_BREAK_MISSIONS=0|1`
+(tests) still overrides the policy.
+
+### 12.4 Checks (wbreak5)
+
+| check | result | job |
+|---|---|---|
+
+| play3 to 60,000, null renderer, the row at its default (Off), against a HEAD control | records identical ("no divergence"); the menus parsed again at 26,654 with the new label (strings 2,276 of 2,300 in a faithful session) | 113470 vs control 113467 (also 113426 vs 113414) |
+| HULK_ROLLTEST 1,890..2,150, the row On (`remastered=1,breakable=1`), gameplay input, three holes at 1,900 and their collapse at 2,000 (`HULK_BREAK_MANY`) | identical game hash; building state 315c4509 after the holes | 113454 |
+| co-op `coop:3200`, `HULK_COOP_MISPREDICT=5`, the row On, holes at 1,700 and collapses at 2,300 (the guest joins at 1,800) | no desync, 23 state hash checks agreed; both peers' building state 315c4509 (1,902) and d66cc799 (2,502 on), the guest with the host's settings | 113442 |
+| save, then load: from play3's save (c01m03 free roam, downtown_night), three holes and a collapse at the church hub (2,000 / 2,100), pause > Save (overwrite), Exit to Main Menu, Story Mode > Continue Game | the front end forgets the 3 damaged buildings at its entry (3,608: "0 room slots still in use": the rooms were already given back); the game loads the save just made with 0 damaged buildings and building state 94f92f23, the state of the first load before any damage; the save written with the damage is byte-identical to one written by the same play with the row Off | local null runs of 113415's app (build/wbreak5/run6, run7); the menu path from Metal shots 113436, 113453, 113461, 113465, 113468 |
+| Metal, Gameplay Options in the pause menu (the row On) | "Breakable Buildings (Experimental): On" in the screen's eighth place, the label fits | 113435 (build/wbreak5/out/113435/tests/menu/cand/shots/game-3100.png) |
+| `HULK_RM_BIND_CHECK=1 HULK_HUD_RES=2`, Metal, Desktop preset, the row On, three holes and a collapse beside the Hulk | 0 unbound samplers in every 300-present window | 113456 |

@@ -890,6 +890,9 @@ GFX_APP_HOOKS = {0x000df9e0: "ffh_hulk_app_fe_callback", 0x000f8e70: "ffh_hulk_a
                  # (wbreak4) the data-handler manager's file load (a level load's and a mission swap's .dh: the
                  # mission protection's source; called from 0x00088940's and 0x001cd410's TUs)
                  0x001faf70: "ffh_hulk_app_break_dh",
+                 # (wbreak5) the front end's entry FUN_000865d0 (called from 0x000873a0's TU): the session's damage is
+                 # forgotten (session only)
+                 0x000865d0: "ffh_hulk_app_break_frontend",
                  # the picture's camera (src/platform/wasm/gfx/camera.c, wcam1): the frame's render function (the world,
                  # its display lists, the letterbox; a vftable slot), drawn with the Field of View, Camera Shake and
                  # Photo Mode's camera in the logic view and the view put back after it
