@@ -99,8 +99,10 @@ static void apply_developer(int value);
 /* Render resolution values: 1..4 a multiple of the game's 640x480; 0 the window's (display's) pixels; 720 / 1080 /
  * 1440 / 2160 that height at the display's aspect (960x720 at 4:3 ...). Output only: the game sees 640x480 at every
  * value.
- * Aspect ratio (wvid1, D234): 43 / 169 / 1610 / 219 (21:9 is 64:27, 2560x1080), 0 the window's (clamped to 4:3 ..
- * 21:9). The game's own widescreen: the display reports the aspect (as an Xbox 16:9 mode does: anamorphic 640x480),
+ * Aspect ratio (wvid1, D234): 43 / 169 / 1610 / 219 (21:9 is 64:27, 2560x1080), 0 Match Display: the window's shape
+ * (clamped to 4:3 .. 21:9; bars beyond), following resizes outside an online session and fixed to the host's shape
+ * while one runs (gfx.c hulk_wasm_display_aspect, wwide1). The remastered default on every platform: fullscreen on the
+ * ROG Xbox Ally X it is 16:10, on a phone-shaped Android handheld its own 19.5:9 / 20:9. The game's own widescreen: the display reports the aspect (as an Xbox 16:9 mode does: anamorphic 640x480),
  * cameras widen horizontally (Hor+, ComputeRealFOV 0x9f790) and the HUD lays out on the wider frame. It changes the
  * simulation (the logic view's frustum: ambient despawn, om::Stream, the rubble spawn; docs/wasm-port.md "Aspect
  * ratio"), so like the frame rate it is a per-session setting that replays and tests pin to 4:3, and netplay peers
@@ -258,7 +260,7 @@ static port_setting k_settings[] = {
     {"perf_overlay", "Performance Overlay", PS_SCREEN_VIDEO, PS_CHOICE, 3, {0, 1, 2}, {"Off", "FPS", "Graph"}, 0, 0, 0,
      apply_perf_overlay},
     {"aspect", "Aspect Ratio", PS_SCREEN_VIDEO, PS_CHOICE, 5, {43, 169, 1610, 219, 0},
-     {"4:3 (Original)", "16:9", "16:10", "21:9", "Window"}, 43, 0, 1, apply_aspect},
+     {"4:3 (Original)", "16:9", "16:10", "21:9", "Match Display"}, 43, 0, 1, apply_aspect},
     {"hud_frame", "HUD Frame", PS_SCREEN_VIDEO, PS_CHOICE, 2, {0, 1}, {"Centred (Original)", "Screen Edges"}, 0, 1, 1,
      apply_hud_edge},
     {"hud_res", "HUD Resolution", PS_SCREEN_VIDEO, PS_CHOICE, 2, {0, 1}, {"Render (Original)", "Display"}, 0, 1, 1,

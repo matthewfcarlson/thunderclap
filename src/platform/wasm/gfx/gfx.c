@@ -540,9 +540,19 @@ uint32_t hulk_wasm_texture_pack_status(char* buf, uint32_t cap) { return gi_texp
  * d3dDisplay::GetAspectRatio 0x31b500's place) and the shape of the frame in the window. The game's frame stays
  * 640x480 (an Xbox 16:9 mode is the same anamorphic 640x480): the cameras widen horizontally (Hor+) and the HUD lays
  * out on the wider frame; the runner draws the scene target at the aspect (app.cpp "Render resolution") and presents
- * it unstretched. 43 / 169 / 1610 / 219 (64:27), 0 the window's, clamped to 4:3 .. 64:27. Game state follows it (the
- * logic view), so tests and replays pin 43 (port_settings.c). */
+ * it unstretched. 43 / 169 / 1610 / 219 (64:27), 0 Display: the window's own shape, clamped to 4:3 .. 64:27 (a taller
+ * window letterboxes 4:3, a wider one pillarboxes 21:9). Game state follows it (the logic view), so tests and replays
+ * pin 43 (port_settings.c).
+ * Display in an online session (wwide1): every peer must see the same aspect (the logic view's frustum is simulation),
+ * so the window's shape is kept in g_match (hulk_game_state: the join snapshot and the rollback ring carry it) and,
+ * while a session runs (hulk_net_mask), the window no longer moves it: the host's shape at the join is every peer's,
+ * and a peer whose window has another shape shows that aspect with bars. Outside a session Display follows the window
+ * (resizes, fullscreen) as it always did; nothing compares a solo game's state with another run. A window of no size
+ * (minimised) keeps the last shape. */
+#define GFX_GAME_STATE __attribute__((section("hulk_game_state")))
 static int g_aspect = 43, g_hud_edge;
+static uint32_t g_match[2] GFX_GAME_STATE;      /* Display's shape (num, den; 0: not known yet, 4:3) */
+uint32_t hulk_net_mask(void);                   /* netplay.c: the online session's players, 0 without one */
 /* the HUD Frame setting (port_settings.c): 1 moves the HUD's 4:3 corner-bracket frame models out to the edges of a
  * wider picture (bgfx_context.cpp vfunc_109, docs/wine-widescreen-60fps.md "HULK_HUD=edge"); nothing at 4:3 */
 void hulk_wasm_hud_edge_apply(int value) { g_hud_edge = value; }
@@ -552,6 +562,13 @@ int hulk_wasm_hud_edge(void) {
 }
 static uint32_t g_asp_sent_n = 4, g_asp_sent_d = 3;
 void hulk_wasm_aspect_apply(int value) { g_aspect = value; }
+static uint32_t gcd_u32(uint32_t a, uint32_t b) {
+    while (b) {
+        uint32_t t = a % b;
+        a = b, b = t;
+    }
+    return a;
+}
 void hulk_wasm_display_aspect(uint32_t ww, uint32_t wh, uint32_t* num, uint32_t* den) {
     hulk_settings_load();
     uint32_t n = 4, d = 3;
@@ -560,11 +577,14 @@ void hulk_wasm_display_aspect(uint32_t ww, uint32_t wh, uint32_t* num, uint32_t*
     case 1610: n = 16, d = 10; break;
     case 219: n = 64, d = 27; break;
     case 0:
-        if (ww && wh) {
+        if (ww && wh && !hulk_net_mask()) {
             n = ww, d = wh;
             if ((uint64_t)n * 3 < (uint64_t)d * 4) n = 4, d = 3;            /* narrower than 4:3: 4:3, letterboxed */
             else if ((uint64_t)n * 27 > (uint64_t)d * 64) n = 64, d = 27;   /* wider than 21:9: 21:9, pillarboxed */
+            uint32_t g = gcd_u32(n, d);
+            g_match[0] = n / g, g_match[1] = d / g;
         }
+        if (g_match[0] && g_match[1]) n = g_match[0], d = g_match[1];
         break;
     default: break;
     }

@@ -511,10 +511,10 @@ multiple of the frame; 0: the largest rectangle of the frame's aspect in the win
 ### Aspect ratio, HUD frame, draw distance and fog (wvid1, D234 / D235)
 
 Video Options has four more rows (port_settings.c): Aspect Ratio, HUD Frame, Draw Distance and Fog. Faithful values:
-4:3, Centred, Original, On; remastered defaults: Window, Screen Edges, Far, Reduced.
+4:3, Centred, Original, On; remastered defaults: Match Display, Screen Edges, Far, Reduced.
 
-- **Aspect Ratio: 4:3 (Original) / 16:9 / 16:10 / 21:9 / Window** (`aspect=43|169|1610|219|0`; 21:9 is 64:27; Window
-  is the window's own shape, clamped to 4:3 .. 64:27). The game's own widescreen, as an Xbox in a 16:9 video mode
+- **Aspect Ratio: 4:3 (Original) / 16:9 / 16:10 / 21:9 / Match Display** (`aspect=43|169|1610|219|0`; 21:9 is 64:27;
+  Match Display, called Window before wwide1, is the window's own shape, clamped to 4:3 .. 64:27). The game's own widescreen, as an Xbox in a 16:9 video mode
   plays it: the frame stays 640x480 (the 480p widescreen modes of the mode table 0x4d3508 are anamorphic 640x480 too)
   and the display reports the aspect (`bgfxDisplay::vfunc_16`, d3dDisplay::GetAspectRatio 0x31b500's slot, under
   `HULK_PDDI_WASM`: gfx.c `hulk_wasm_display_aspect`). The cameras widen horizontally through ComputeRealFOV 0x9f790
@@ -531,7 +531,29 @@ Video Options has four more rows (port_settings.c): Aspect Ratio, HUD Frame, Dra
     clock, mission and sound never. So, like the frame rate, it is a **per-session setting**: replays, `HULK_INPUT`
     runs and `HULK_ROLLTEST` start at 4:3 (port_settings.c), netplay peers must share it and the item locks during
     netplay (when netplay exists), and its determinism holds within a setting (rolltests below).
-  - Window follows resizes and fullscreen as they happen (the cameras re-run ComputeRealFOV when the aspect changes).
+  - Match Display follows resizes and fullscreen as they happen in a solo game (the cameras re-run ComputeRealFOV when
+    the aspect changes): nothing compares a solo game's state with another run, and replays, playthroughs and tests pin
+    4:3. A window of no size (minimised) keeps the last shape (before wwide1 it gave 4:3 for that frame).
+  - **Online sessions (wwide1).** Every peer must see one aspect (the logic view's frustum is simulation). The window's
+    shape is kept in gfx.c `g_match` (hulk_game_state, so the join snapshot and the rollback ring carry it), and while a
+    session runs (`hulk_net_mask()` non-zero) the window no longer moves it: the host's shape at the first join is the
+    session's, guests take it with the snapshot (with the host's settings line), and a peer whose window has another
+    shape shows the host's aspect fitted with bars (presentRect and the runner's scene target follow the reported
+    aspect). Hor+ from the guest's own screen is impossible: it would be another frustum. A fixed choice (16:9 ...) is
+    the same on every peer anyway. After the session the window moves it again.
+  - **Measured (wwide1, app 113018 at cdd90b0c8, play3 Metal shots at frames 460 / 520 / 600).** At 1920x1200 (16:10),
+    1920x1080 (16:9) and 2400x1080 (20:9) with Match Display, the picture's centre 4:3 crop equals the 4:3 run's
+    picture (1600x1200) to a mean channel difference of 0.0 / 0.2-0.6 (the 1080-line runs: resampling), against 8-28
+    for the 4:3 picture stretched to the window: Hor+ with correct proportions, round things round, the HUD's text,
+    bars and brackets unstretched. The front end's chrome (its frame lines) is authored for up to ~16:9: at 20:9 the
+    top lines stop ~4% short of the edges (the game's models; the background and highlight bars fill). Linux and
+    Android need no default of their own: Match Display is the remastered default everywhere, so the Ally X
+    (1920x1200, fullscreen) plays 16:10 and a 20:9 Android handheld 20:9 (21:9 phones up to 64:27 too).
+    With the remastered defaults (Desktop preset, Screen Edges) at those sizes and 1280x960 (113049..113052) the HUD
+    brackets sit at the picture's edges, the tutorial text box keeps the game's place right of the centre (as at 4:3,
+    beside the minimap) and `HULK_RM_BIND_CHECK=1 HULK_HUD_RES=2` reports 0 unbound samplers. Not yet seen at a wide
+    aspect: the minimap (play3's early frames have none, and a wide replay leaves play3's path at ~450) and movies (the
+    queue hosts have no FFmpeg: movies play black there).
 - **HUD Frame: Centred (Original) / Screen Edges** (`hud_frame=0|1`). The HUD's corner brackets are four fixed models
   drawn for a 4:3 frame, so at 16:9 they sit in the middle (as on the Xbox). Screen Edges moves them out to the
   picture's edges with the Wine build's `HULK_HUD=edge` shift (docs/wine-widescreen-60fps.md; bgfx_context.cpp
