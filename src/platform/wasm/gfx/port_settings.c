@@ -36,6 +36,7 @@ void hulk_wasm_density_apply(int value);                                 /* dens
 void hulk_wasm_military_apply(int value);                                /* density.c: the ERS waves, the character cap */                           /* text_spacing.c: glyph advances (wtext2) */
 void hulk_wasm_rumble_apply(int value);                                  /* rumble.c (wrumble1) */
 void hulk_wasm_rumble_strength_apply(int value);
+void hulk_wasm_spatial_apply(int value);                                /* gfx/audio.c: Spatial Audio (waudio1) */
 void hulk_wasm_move_prompts_apply(int value);                           /* hud_prompt.c: the HUD's move prompt (wprompt1) */
 uint32_t hulk_wasm_plat_kind(void);                                     /* gfx.c: 0 macOS, 1 Linux, 2 Android (wperf3) */
 
@@ -277,6 +278,14 @@ static port_setting k_settings[] = {
      {"Original", "Far", "Very Far"}, 270, 400, 1, apply_draw_distance},
     {"fog", "Fog", PS_SCREEN_VIDEO, PS_CHOICE, 3, {0, 1, 2}, {"On (Original)", "Reduced", "Off"}, 0, 1, 1, apply_fog},
     {"texture_pack", "Texture Pack", PS_SCREEN_GAMEPLAY, PS_CHOICE, 1, {0}, {"Off"}, 0, 0, 1, apply_texture_pack},
+    /* (waudio1, D257c; gfx/audio.c, run/app/audio.cpp + audio_spatial.h, docs/audio.md) the game's positional sounds
+     * rendered binaurally for headphones (1: direction, elevation and distance from a spherical-head model, air
+     * absorption, a few early reflections) or panned for speakers with distance and behind filtering (2); 0 the
+     * game's own pan. Sound only: never per session, and each co-op player's own (hulk_settings_line leaves it out).
+     * No headphone detection (SDL reports no output kind), so the default stays Original. "Original" is char_light's
+     * string (fe_options.c game_choice_id). */
+    {"spatial_audio", "Spatial Audio", PS_SCREEN_GAMEPLAY, PS_CHOICE, 3, {0, 1, 2}, {"Original", "Headphones", "Speakers"},
+     0, 0, 1, hulk_wasm_spatial_apply},
     {"mipmaps", "Mipmaps", PS_SCREEN_VIDEO, PS_CHOICE, 2, {0, 1}, {"Original", "Full"}, 0, 1, 1, apply_mipmaps},
     {"aniso", "Anisotropic Filtering", PS_SCREEN_VIDEO, PS_CHOICE, 2, {0, 16}, {"Off (Original)", "16x"}, 0, 16, 1,
      apply_aniso},
@@ -712,6 +721,7 @@ int hulk_settings_line(char* buf, int cap) {
     for (int i = 0; i < N_SETTINGS && n < cap - 40; i++) {
         if (!strcmp(k_settings[i].key, "coop_skin")) continue;       /* (each player's own: wskin1) */
         if (!strncmp(k_settings[i].key, "rumble", 6)) continue;     /* (each player's own feel: wrumble1) */
+        if (!strcmp(k_settings[i].key, "spatial_audio")) continue;   /* (each player's own ears: waudio1) */
         int v = !strcmp(k_settings[i].key, "developer") ? hulk_developer_mode() : g_user[i];
         n += snprintf(buf + n, (size_t)(cap - n), "%s%s=%d", n ? "," : "", k_settings[i].key, v);
     }

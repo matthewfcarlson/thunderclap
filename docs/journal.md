@@ -4469,3 +4469,19 @@ queue shots, the player's settings, TAA, 1280x960):
   (a mission waiting on the recorded inputs), so tests take the rows from a city frame and judge counts, heaps and
   hashes, not records.
 
+## 2026-11-29 waudio1: Spatial Audio (D257c)
+
+- The game never uses DirectSound3D: radsound's Xbox HAL computes each emitter's distance gain, pan and front/back
+  (0x0024d140 from the listener *0x004e6200) and hands DirectSound only four speaker-bin volumes per mono channel
+  (0x00258f90, SetMixBinVolumes on the channel's record at channel +0x24). The emitter's position survives only in game
+  memory, so the module looks the channel's player up on the HAL's list (*0x004e5ce0 +0x1c) at each SetMixBinVolumes and
+  sends the runner the direction (gfx/audio.c `aud_spatial`). The game's pan: right = up x forward (0x0024cf20 dots
+  listener - emitter with forward x up); the first build had it mirrored (Speakers' balance correlated -0.6 with
+  Original's; 1.00 after the fix).
+- Headphones is Brown and Duda's spherical-head structural model (ITD, head shadow, pinna echoes), not measured HRTFs:
+  no data licence, ~0.034% of an M3 core a voice instead of a 128-tap convolution per ear. docs/audio.md.
+- ff_audio_restored now gives restored voices their channel's mix bin volumes and the HAL's I3DL2 words: before, a voice
+  the mirror recreated played at 0 dB front left/right until the next HAL update.
+- HULK_AUDIO_CHECK=1 reports 2-byte mirror/model position offsets on two looping 16-bit voices from frame ~901 of a
+  rolltest, on HEAD too (113235): an existing rounding in the mirror's set_position / cursor, not investigated here.
+

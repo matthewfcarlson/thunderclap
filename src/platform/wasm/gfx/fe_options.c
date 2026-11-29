@@ -153,6 +153,7 @@ static const char* game_choice_id(int i, int choice) {
     if (!strcmp(key, "comic_skins")) return choice ? "TBS_MENU_ITEM_CHOICE_ON" : "TBS_MENU_ITEM_CHOICE_OFF";
     if (!strcmp(key, "hdr_out") && choice == 2) return "TBS_PORT_UPSCALER_1";     /* (Auto: another row's, wedr1) */
     if (!strcmp(key, "weather") && choice == 0) return "TBS_PORT_HDR_0";          /* (Off (Original): hdr's, wrain1) */
+    if (!strcmp(key, "spatial_audio") && choice == 0) return "TBS_PORT_CHAR_LIGHT_0";   /* (Original, waudio1) */
     if ((!strcmp(key, "density") || !strcmp(key, "military")) && choice == 0)
         return "TBS_PORT_CHAR_LIGHT_0";                                            /* (Original: char_light's, wcrowd1) */
     if (!strcmp(key, "rumble"))                                                   /* (wrumble1) */

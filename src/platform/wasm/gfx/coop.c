@@ -617,6 +617,22 @@ static void view_apply(void) {
     *(uint8_t*)PTR(v + LV_STALE) = 0;
 }
 
+/* (waudio1) the listener of this instance's Spatial Audio (gfx/audio.c): 1 and the game camera's and the local view's
+ * camera-to-world matrices while the picture follows another player's Hulk, whether or not the local camera is in the
+ * logic view right now (read only; host state) */
+int hulk_wasm_coop_listen_xform(float game[16], float local[16]) {
+    int k = g_view;
+    uint32_t v = rd(VIEW_PTR);
+    if (!v || k <= 0 || k >= coop_n() || !want(k) || !g_co.p[k].ch || g_co.p[k].down || !game_camera()) return 0;
+    if (g_co.view_on && v == g_co.view_obj && memcmp(g_co.view_base + LV_MATRIX, PTR(v + LV_MATRIX), 64)) {
+        memcpy(game, g_co.view_base + LV_MATRIX, 64);           /* (view_apply put the local camera in) */
+        memcpy(local, PTR(v + LV_MATRIX), 64);
+        return 1;
+    }
+    memcpy(game, PTR(v + LV_MATRIX), 64);
+    return player_camera(k, local, 1);
+}
+
 void hulk_wasm_coop_pre_update(void) { hulk_wasm_coop_view_restore(); }
 void hulk_wasm_coop_update(int kind, float dt) {
     if (coop_n() < 2) {                                         /* (the last guest left: his Hulk goes too) */

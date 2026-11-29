@@ -25,6 +25,8 @@ extern "C" void hulk_app_movie_tick(unsigned frames);     // run/app/movie.c: th
 
 static std::unordered_map<u32, HulkVoice*> s_voices;
 static bool s_up;
+
+#include "audio_spatial.h"      // Spatial Audio (waudio1): the positional voices' headphone / speaker renderer (an implementation: this TU only)
 static SDL_AudioStream* s_dev;              // the playback device's stream (0 without one: rendering still happens)
 
 static void up()
@@ -107,6 +109,13 @@ static void tick_log()
     SDL_Log("audio: game %.2f s, real %.2f s (%.4f), queue %u frames (avg %.0f), rate %.4f, dropped %llu, starved %llu",
             game, real, real > 0 ? game / real : 0.0, s_dev ? (unsigned)SDL_GetAudioStreamQueued(s_dev) / 8 : 0u,
             s_q.avg, s_q.ratio, s_q.dropped, s_q.starved);
+    // (waudio1) the mixer's cost: render time over the audio time rendered (a share of one core at real time), and
+    // the positional voices rendered by Spatial Audio (average voices playing)
+    if (s_sp_stat.frames)
+        SDL_Log("audio: mix %.3f%% of a core (mode %d, %.1f spatial voices) over the last %.1f s",
+                100.0 * (double)s_sp_stat.ns / 1e9 / ((double)s_sp_stat.frames / HULK_AUDIO_RATE), s_sp_mode,
+                (double)s_sp_stat.voice_frames / (double)s_sp_stat.frames, (double)s_sp_stat.frames / HULK_AUDIO_RATE);
+    s_sp_stat.ns = s_sp_stat.frames = s_sp_stat.voice_frames = 0;
 }
 static HulkVoice* V(u32 h)
 {
@@ -137,16 +146,59 @@ void w2c_hulk_aud_create(struct w2c_hulk*, u32 voice, u32 codec, u32 channels, u
     f.rate = rate;
     HulkMixBin b[HULK_AUDIO_MAX_BINS];
     unsigned k = bins ? readBins(bins, n, b) : 0;
-    if (HulkVoice* old = V(voice))
+    if (HulkVoice* old = V(voice)) {
+        sp_release(old);
         hulk_audio_voice_release(old);
+    }
     s_voices[voice] = hulk_audio_voice_create(&f, bins ? b : nullptr, k);
 }
 void w2c_hulk_aud_release(struct w2c_hulk*, u32 voice)
 {
     if (HulkVoice* v = V(voice)) {
+        sp_release(v);
         hulk_audio_voice_release(v);
         s_voices.erase(voice);
     }
+}
+// (waudio1) a voice's spatial words W = {mode, positional, x, y, z (the listener's frame), distance, gain ratio}; voice 0:
+// the mode alone (0 Original: every voice as before)
+void w2c_hulk_aud_spatial(struct w2c_hulk*, u32 voice, u32 words)
+{
+    uint32_t w[8];
+    memcpy(w, hulk_run_memory() + words, sizeof w);
+    knobs();
+    int mode = w[0] <= 2 ? (int)w[0] : 0;
+    if (mode != s_sp_mode) {
+        s_sp_mode = mode;
+        for (auto& it : s_sp)             // (a change of mode starts every voice's filters afresh)
+            it.second->init = it.second->primed = 0;
+        if (s_knob.log)
+            SDL_Log("audio: spatial mode %d", mode);
+    }
+    if (!voice)
+        return;
+    HulkVoice* v = V(voice);
+    if (!v)
+        return;
+    SpatialVoice*& s = s_sp[v];
+    if (!s)
+        s = new SpatialVoice();
+    float f[5];
+    memcpy(f, &w[2], sizeof f);
+    if (!w[1]) {
+        s->on = 0;
+        s->init = s->primed = 0;
+        return;
+    }
+    s->on = 1;
+    float l = sqrtf(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+    if (l > 1e-3f) {
+        s->tdir[0] = f[0] / l, s->tdir[1] = f[1] / l, s->tdir[2] = f[2] / l;
+    } else if (!s->init) {
+        s->tdir[0] = 0, s->tdir[1] = 0, s->tdir[2] = 1;      // (at the listener: straight ahead)
+    }
+    s->tdist = f[3];
+    s->tratio = f[4] < 0 ? 0 : f[4];
 }
 void w2c_hulk_aud_data(struct w2c_hulk*, u32 voice, u32 data, u32 bytes)
 {
@@ -225,7 +277,14 @@ void w2c_hulk_aud_tick(struct w2c_hulk*, u32 frames)
     while (frames) {
         unsigned n = frames > 1024 ? 1024 : frames;
         hulk_app_movie_tick(n);
-        hulk_audio_render(buf, n);
+        uint64_t t0 = s_q.log > 0 ? SDL_GetTicksNS() : 0;
+        if (s_sp_mode)
+            spatial_render(buf, n);
+        else
+            hulk_audio_render(buf, n);
+        if (t0)
+            s_sp_stat.ns += SDL_GetTicksNS() - t0;
+        s_sp_stat.frames += n;
         queue_out(buf, n);
         frames -= n;
     }
@@ -244,6 +303,7 @@ void w2c_hulk_aud_resync(struct w2c_hulk*, u32 phase, u32 voice, u32 words)
     if (phase == 2) {
         for (auto it = s_voices.begin(); it != s_voices.end();) {
             if (!seen.count(it->first)) {
+                sp_release(it->second);
                 hulk_audio_voice_release(it->second);
                 it = s_voices.erase(it);
             } else {
@@ -284,6 +344,9 @@ void hulk_app_audio_quit(void)
         s_dev = nullptr;
     }
     s_voices.clear();
+    for (auto& it : s_sp)
+        delete it.second;
+    s_sp.clear();
     if (s_up)
         hulk_audio_shutdown();
     s_up = false;
