@@ -53,18 +53,22 @@ class Programs {
     // vp: 0 fixed function, 1 skin, 2 skin_onebone, 6 fixed function two-sided (generic only); hash 0: the generic
     // combiner; chr (whulk1): the characters' program for a skin draw (fs_px_char: the generic combiner)
     // tint (wskin2): the tinted characters' program (fs_px_chartint), a skin draw's only
-    uint16_t get(uint32_t vp, uint32_t hash, bool chr = false, bool tint = false)
+    // wind (wsway1, foliage.cpp): the fixed-function vertex shader with Foliage Wind's bend (vs_px_ff_wind)
+    uint16_t get(uint32_t vp, uint32_t hash, bool chr = false, bool tint = false, bool wind = false)
     {
         chr = chr && (vp == 1 || vp == 2);
         tint = tint && chr;
+        wind = wind && (vp == 0 || vp == 6);
         if (vp == 6 || chr)
             hash = 0;
-        uint64_t key = (uint64_t)vp << 32 | hash | (chr ? 1ull << 40 : 0) | (tint ? 1ull << 41 : 0);
+        uint64_t key = (uint64_t)vp << 32 | hash | (chr ? 1ull << 40 : 0) | (tint ? 1ull << 41 : 0) |
+                       (wind ? 1ull << 42 : 0);
         auto it = m_progs.find(key);
         if (it != m_progs.end())
             return it->second;
         uint16_t prog = kInvalid;
-        uint16_t vs = shader(vp == 1 ? "vs_px_skin" : vp == 2 ? "vs_px_skin_onebone" : "vs_px_ff");
+        const char* vsName = vp == 1 ? "vs_px_skin" : vp == 2 ? "vs_px_skin_onebone" : wind ? "vs_px_ff_wind" : "vs_px_ff";
+        uint16_t vs = shader(vsName);
         char name[32] = "fs_px_stage";
         if (vp == 6)
             snprintf(name, sizeof name, "fs_px_stage2s");
@@ -78,8 +82,7 @@ class Programs {
             if (bgfx::isValid(h)) {
                 prog = h.idx;
                 char both[64];
-                snprintf(both, sizeof both, "%s|%s", vp == 1 ? "vs_px_skin" : vp == 2 ? "vs_px_skin_onebone" : "vs_px_ff",
-                         name);
+                snprintf(both, sizeof both, "%s|%s", vsName, name);
                 rm::noteProgram(prog, vs, fs, both);
             }
         }
@@ -88,8 +91,12 @@ class Programs {
             m_mine[prog] = (uint8_t)(vp + 1);
         if (prog != kInvalid && chr)
             m_char[prog] = true;
+        if (prog != kInvalid && wind)
+            m_wind[prog] = true;
         return prog;
     }
+    // the program bends by Foliage Wind (wsway1)
+    bool wind(uint32_t pipeline) const { return m_wind.count(pipeline) != 0; }
     // the program is a characters' one (whulk1)
     bool character(uint32_t pipeline) const { return m_char.count(pipeline) != 0; }
     // the vertex program + 1 of a program of ours, else 0
@@ -121,6 +128,7 @@ class Programs {
     std::unordered_map<uint64_t, uint16_t> m_progs;
     std::unordered_map<uint32_t, uint8_t> m_mine;
     std::unordered_map<uint32_t, bool> m_char;
+    std::unordered_map<uint32_t, bool> m_wind;
 };
 
 // HULK_LIGHT_LOG=1: what the passes do, every 300 presented frames
@@ -170,7 +178,15 @@ class LightingPass final : public rm::Pass {
     {
         bool shadows = rm::shadowsOn();                 // (wr3a: every opaque draw receives the sun's shadows)
         bool chr = (m_char || tintOf(p)) && (p.vertexProgram == 1 || p.vertexProgram == 2);   // (whulk1, wskin2)
-        if ((!m_perPixel && !m_dynMode && !shadows && !chr) || m_abOff)
+        if (m_abOff)
+            return;
+        // wsway1: a swaying tree or bush takes the per-pixel program with the bend whatever the other rows say (the
+        // faithful vertex shader cannot bend it)
+        if (rm::windSways(p)) {
+            ours(p, false, true);
+            return;
+        }
+        if (!m_perPixel && !m_dynMode && !shadows && !chr)
             return;
         if (p.viewMode != 0 || p.query != kSinkNone || (p.vertexProgram > 2 && p.vertexProgram != 6) ||
             p.pipeline == kSinkNone)
@@ -220,6 +236,8 @@ class LightingPass final : public rm::Pass {
         bgfx::setUniform(m_uPx, px);
         if (m_progs.character(p.pipeline))              // (whulk1: the characters' program, fs_px_char)
             character(p);
+        if (m_progs.wind(p.pipeline))                   // (wsway1: the bend's uniforms, zeros when it is not swaying now)
+            rm::windBind(p);
         if (receives)
             bgfx::setUniform(m_uLight, m_dynCam, (uint16_t)(2 * m_dynCount));
         // wr3a: the sun's shadows (shadows.cpp); every program of ours declares the sampler, so one is always bound
@@ -357,15 +375,15 @@ class LightingPass final : public rm::Pass {
     unsigned m_abFrame = 0, m_abTurns = 0, m_abN[2] = {0, 0};
     double m_abGpu[2] = {0, 0}, m_abCpu[2] = {0, 0};
     // the draw takes the runner's per-pixel program for its vertex program and combiner
-    void ours(DrawPacket& p, bool chr = false)
+    void ours(DrawPacket& p, bool chr = false, bool wind = false)
     {
         if (!m_up && !up())
             return;
         uint16_t prog = chr ? m_progs.get(p.vertexProgram, 0, true, tintOf(p) != nullptr) : kInvalid;
         if (prog == kInvalid)
-            prog = m_progs.get(p.vertexProgram, p.generic ? 0 : p.combinerHash);
+            prog = m_progs.get(p.vertexProgram, p.generic ? 0 : p.combinerHash, false, false, wind);
         if (prog == kInvalid && !p.generic)
-            prog = m_progs.get(p.vertexProgram, 0);
+            prog = m_progs.get(p.vertexProgram, 0, false, false, wind);
         if (prog != kInvalid)
             p.pipeline = prog;
     }

@@ -164,7 +164,9 @@ class TaaPass final : public rm::Pass {
     void velocityDraw(const DrawPacket& q)
     {
         static const char* const kVs[3] = {"vs_rm_vel_ff", "vs_rm_vel_skin", "vs_rm_vel_skin_onebone"};
-        uint16_t prog = rm::program(kVs[q.vertexProgram == 6 ? 0 : q.vertexProgram], "fs_rm_vel");
+        bool wind = rm::windSways(q);                    // (wsway1: the bend now and in the last frame)
+        uint16_t prog = rm::program(wind ? "vs_rm_vel_ff_wind" : kVs[q.vertexProgram == 6 ? 0 : q.vertexProgram],
+                                    "fs_rm_vel");
         const Obj& o = m_prevObjs[(size_t)m_velPrev];
         m_velPrev = -1;
         if (prog == rm::kNoHandle)
@@ -183,6 +185,8 @@ class TaaPass final : public rm::Pass {
         float j[4] = {m_jx, m_jy, q.vertexProgram == 1 || q.vertexProgram == 2 ? 1.0f : 0.0f, 0};   // (z: skinned)
         rm::uniform("u_rmPrev", &m_prevConst[o.c0], kVelConst);
         rm::uniform("u_rmVel", j);
+        if (wind)
+            rm::windBind(q, true);
         rm::sinkDraw(v, "TAA motion");
         m_velDraws++;
     }

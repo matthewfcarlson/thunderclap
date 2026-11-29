@@ -81,6 +81,7 @@ static void apply_hdr_out(int value) { hulk_wasm_quality_apply(33, value); }    
 static void apply_motion_blur(int value) { hulk_wasm_quality_apply(34, value); }    /* (wblur1: run/app/mblur.cpp) */
 void hulk_wasm_debris_apply(int value);                                 /* debris.c (wdebris1) */
 static void apply_debris(int value) { hulk_wasm_debris_apply(value); }            /* (rm_pass.h kDebris = 35) */
+static void apply_foliage_wind(int value) { hulk_wasm_quality_apply(36, value); }   /* (wsway1: run/app/foliage.cpp) */
 static void apply_text_spacing(int value) { hulk_wasm_text_spacing_apply(value); }
 static void apply_move_prompts(int value) { hulk_wasm_move_prompts_apply(value); }
 static void apply_tutorial_skip(int value) { hulk_wasm_tutorial_skip_apply(value); }
@@ -203,6 +204,9 @@ static void apply_developer(int value);
  * world hit and smart prop the Hulk breaks, lit by the scene's key light, the sun's shadows and the city's lights, and
  * lit dust puffs; they bounce, settle and fade. The module only reads the events (two entry hooks); the debris lives in
  * the runner. Off / On (hdr's strings). Output only.
+ * Foliage Wind (wsway1, D255; run/app/foliage.cpp, docs/foliage.md): the trees and bushes sway in a gusty wind, bent
+ * from the trunk's foot with their height, their leaves fluttering, and blown away from the Hulk by heavy landings and
+ * blasts; the shadows, reflections and motion vectors bend with them (1, On). Output only.
  * Performance Overlay (wperf1; run/app/perfov.cpp): a corner readout of the frame rate, frame time, render size and
  * upscaler (1), plus a graph of the last 240 frames' times and their CPU / GPU split (2). Both editions (a runner
  * overlay); output only.
@@ -315,6 +319,8 @@ static port_setting k_settings[] = {
     {"water", "Water", PS_SCREEN_VIDEO, PS_CHOICE, 2, {0, 1}, {"Original", "Enhanced"}, 0, 1, 1, apply_water},
     {"grass", "Grass", PS_SCREEN_VIDEO, PS_CHOICE, 3, {0, 1, 2}, {"Original", "Blades Low", "Blades High"}, 0, 2, 1,
      apply_grass},
+    {"foliage_wind", "Foliage Wind", PS_SCREEN_VIDEO, PS_CHOICE, 2, {0, 1}, {"Off (Original)", "On"}, 0, 1, 1,
+     apply_foliage_wind},
     {"tutorial_skip", "Tutorial Skip", PS_SCREEN_GAMEPLAY, PS_ONOFF, 2, {0, 1}, {"Off", "On"}, 0, 1, 1,
      apply_tutorial_skip},
     {"remaster_moves", "Traversal Moves", PS_SCREEN_GAMEPLAY, PS_ONOFF, 2, {0, 1}, {"Off", "On"}, 0, 1, 1,
@@ -386,6 +392,7 @@ static const struct { const char* key; int v[3]; } k_presets[] = {
     {"debris",         {0,     1,          1}},       /* (wdebris1: ~0.02 ms GPU in play3's fights) */
     {"water",          {1,     1,          1}},
     {"grass",          {0,     1,          2}},
+    {"foliage_wind",   {0,     1,          1}},
     {"lens_flare",     {0,     0,          1}},
     {"dof",            {0,     1,          1}},
     {"hud_res",        {1,     1,          1}},

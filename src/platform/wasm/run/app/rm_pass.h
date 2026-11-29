@@ -47,6 +47,7 @@ enum Quality : uint32_t {
     kHdrOutput,                           // wedr1 (edr.cpp, docs/hdr-shadows.md "HDR output"): 0 SDR, 1 EDR, 2 auto
     kMotionBlur,                          // wblur1 (mblur.cpp, docs/hdr-shadows.md "Motion blur"): 0 off, 1 subtle
     kDebris,                              // wdebris1 (debris.cpp, docs/destruction.md): 0 off, 1 chunks and dust at smashes
+    kFoliageWind,                         // wsway1 (foliage.cpp, docs/foliage.md): 0 still, 1 trees and bushes sway
     kQualityCount
 };
 struct Settings {
@@ -226,6 +227,16 @@ void particlesRebind(const hulk::pddi::DrawPacket& q);
 bool aoPending();
 bool grassWaiting();
 void grassAfterAo(uint16_t view);
+
+// wsway1 (foliage.cpp, docs/foliage.md): Foliage Wind. windSways: the draw is a tree or bush that sways now (vertex
+// program 6, a buffer draw of the scene with its bounds known); a pass drawing it again (the shadows' casters, the
+// reflections' G-buffer, TAA's motion) takes its program's _wind vertex shader (vs_px_ff_wind, vs_rm_cast_ff_wind,
+// vs_rm_vel_ff_wind) and calls windBind before its submit: u_rmWind (rm_wind.sh) for this presented frame, prev: also
+// u_rmWindPrev for the last one (TAA). windBind sets zeros (no bend) for a draw that does not sway.
+bool windSways(const hulk::pddi::DrawPacket& p);
+void windBind(const hulk::pddi::DrawPacket& p, bool prev = false);
+// lens.cpp's: the camera's heavy shake (0..1; foliage.cpp's blasts around the Hulk)
+float lensImpact();
 
 // app.cpp's (render resolution): the scene target and the frame-sized copies are made again between frames
 void appTargetsChanged();

@@ -144,6 +144,7 @@ class LensPass final : public rm::Pass {
         m_done = m_scene = false;
         m_seed = (m_seed + 1) % 977;
     }
+    float impact() const { return m_impact; }   // (wsway1: foliage.cpp's blasts)
     void state(uint32_t v)
     {
         if (logOn() && (v & 1) != (s_state & 1))
@@ -445,6 +446,9 @@ HULK_RM_REGISTER_PASS(LensPass);
 } // namespace
 
 uint32_t rm::cameraState() { return s_state; }
+// (rm_pass.h) wsway1: the camera's heavy shake, 0..1 (a heavy landing, a throw, an explosion), decaying
+float rm::lensImpact() { return s_rmPass_LensPass.impact(); }
+
 // gfx/lens.c's word at each module present (app.cpp's gfx_quality what 0x101)
 extern "C" void hulk_app_lens_state(uint32_t state) { s_rmPass_LensPass.state(state); }
 // gfx/lens.c's subject position (what 0x102 + axis: float bits)

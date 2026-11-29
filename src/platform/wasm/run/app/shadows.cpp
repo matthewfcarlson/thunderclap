@@ -340,7 +340,9 @@ class ShadowPass final : public rm::Pass {
         if (m_atlas.fb == rm::kNoHandle)
             return;
         static const char* const kVs[3] = {"vs_rm_cast_ff", "vs_rm_cast_skin", "vs_rm_cast_skin_onebone"};
-        uint16_t prog = rm::program(kVs[p.vertexProgram == 6 ? 0 : p.vertexProgram], "fs_rm_cast");
+        bool wind = rm::windSways(p);                    // (wsway1: bent as the scene's draw is)
+        uint16_t prog = rm::program(wind ? "vs_rm_cast_ff_wind" : kVs[p.vertexProgram == 6 ? 0 : p.vertexProgram],
+                                    "fs_rm_cast");
         if (prog == rm::kNoHandle)
             return;
         if (!m_viewsSet) {
@@ -394,6 +396,8 @@ class ShadowPass final : public rm::Pass {
         }
         if (world && m_farOn && m_farMap.fb != rm::kNoHandle)
             castFar(p, q);
+        if (wind)
+            rm::windBind(p);
         for (int c = 0; c < m_cascades; c++) {
             if (!reach[c]) {
                 m_culled++;

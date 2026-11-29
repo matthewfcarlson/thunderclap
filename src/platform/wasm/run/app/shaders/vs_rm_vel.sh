@@ -8,6 +8,11 @@
 uniform vec4 u_vc[96];
 uniform vec4 u_rmPrev[96];
 uniform vec4 u_rmVel;           // x, y: the jitter (NDC) the current constants carry
+#ifdef VEL_WIND
+uniform vec4 u_rmWind[3];       // (wsway1, rm_wind.sh: Foliage Wind's sway now / in the last presented frame)
+uniform vec4 u_rmWindPrev[3];
+#include "rm_wind.sh"
+#endif
 
 #if VEL_SKIN == 0
 #define VEL_VIEW(U) vec4(dot(p, U[0]), dot(p, U[1]), dot(p, U[2]), dot(p, U[3]))
@@ -35,10 +40,17 @@ void main()
     float w1 = a_weight.y;
     float w2 = 1.0 - (w0 + w1);
 #endif
+#ifdef VEL_WIND
+    vec4 p0 = p;
+    p.xyz = p0.xyz + rmWindAt(p0.xyz, u_rmWind[0], u_rmWind[1], u_rmWind[2]);
+#endif
     vec4 v = VEL_VIEW(u_vc);
     vec4 c = VEL_CLIP(u_vc, v);
     gl_Position = c;
     v_texcoord0 = vec4(c.x - u_rmVel.x * c.w, c.y - u_rmVel.y * c.w, c.z, c.w);
+#ifdef VEL_WIND
+    p.xyz = p0.xyz + rmWindAt(p0.xyz, u_rmWindPrev[0], u_rmWindPrev[1], u_rmWindPrev[2]);
+#endif
     vec4 vp = VEL_VIEW(u_rmPrev);
     v_texcoord1 = VEL_CLIP(u_rmPrev, vp);
 }

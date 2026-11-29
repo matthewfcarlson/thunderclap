@@ -149,6 +149,7 @@ look-only ones (fog, colour grade, vignette, grain, aberration, texture pack, th
 | Night Lights, Atmosphere, Particles | off | on | on | on |
 | Windows, Water, Lasting Decals | on | on | on | on |
 | Grass | Original | Blades Low | Blades High | Blades High |
+| Foliage Wind | off | on | on | on |
 | Cutscene Depth of Field | off | on | on | on |
 | Far Field | Off | Off | Off | Off (experimental) |
 

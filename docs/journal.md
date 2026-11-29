@@ -4375,3 +4375,17 @@ queue shots, the player's settings, TAA, 1280x960):
 - Runner CPU outside bgfx::frame: Handheld Performance 60 fps 2.51 -> 1.17 ms/upd, Desktop 2.03 -> 1.57; bgfx::frame
   unchanged, so the in-between present is ~15-25% cheaper, not 2x. Halving it needs picture changes (casters /
   G-buffer once an update) for the lead. docs/performance.md 11.
+## 2026-11-28 wsway1: Foliage Wind (D255 item 6)
+
+- Video Options > Foliage Wind (`foliage_wind`, rm::kFoliageWind = 36, Off (Original) / On, remastered default On, off
+  in Handheld Battery; run/app/foliage.cpp, shaders rm_wind.sh + vs_px_ff_wind / vs_rm_cast_ff_wind / vs_rm_vel_ff_wind;
+  docs/foliage.md). The bend is in the draw's object space before the faithful transform, so the shadows' casters, the
+  reflections' G-buffer and TAA's motion (now and last frame) bend the same vertices; AO, contact shadows and light
+  shafts read the bent depth. The sway is per draw on the CPU from `interp_display_time()` and the tree's place.
+- Vertex program 6 (two-sided lighting) is the trees, but in play3 mostly fences, wire, poles, signs, a green signal arm
+  and a dumpster: the first build swayed the desert's fence posts. A model sways only when a draw's texture is leafy
+  (>= 10% alpha-tested holes, green or a red crown). A tree is 2-3 buffers under one modelview (crown, trunk, grate):
+  they share one model box (the union), so one foot. The desert's sagebrush is vertex program 0 in world-space buffers
+  of many bushes (100 units wide): no foot, so it only rustles.
+- Checks: play3 to 60,000 records identical to HEAD (112967); Metal on/off records identical; bind check 0 unbound;
+  cost +0.003 ms GPU / +0.008 ms render thread over play3 (+0.008 / +0.012 with trees on screen; 112976).

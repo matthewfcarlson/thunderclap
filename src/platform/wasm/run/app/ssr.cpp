@@ -118,7 +118,9 @@ class SsrPass final : public rm::Pass {
             }
         }
         static const char* const kVs[3] = {"vs_px_ff", "vs_px_skin", "vs_px_skin_onebone"};
-        uint16_t prog = rm::program(kVs[p.vertexProgram == 6 ? 0 : p.vertexProgram], "fs_rm_ssrmask");
+        bool wind = rm::windSways(p);                    // (wsway1: bent as the scene's draw is)
+        uint16_t prog = rm::program(wind ? "vs_px_ff_wind" : kVs[p.vertexProgram == 6 ? 0 : p.vertexProgram],
+                                    "fs_rm_ssrmask");
         if (prog == rm::kNoHandle)
             return;
         DrawPacket q = p;
@@ -138,6 +140,8 @@ class SsrPass final : public rm::Pass {
         q.state.depthWrite = 1;
         rm::uniform("u_rmSsrMat", mat);
         rm::uniform("u_rmSsrUp", m_up);
+        if (wind)
+            rm::windBind(p);
         rm::sinkDraw(q, "reflections G-buffer");
         m_draws++, m_frameDraws++;
         m_reflective += mat[0] > 0 || mat[2] > 0;

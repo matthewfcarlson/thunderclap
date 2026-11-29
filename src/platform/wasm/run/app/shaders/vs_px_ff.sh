@@ -10,6 +10,10 @@ uniform vec4 u_rmDecal[3];     // (wdecal1: [2] x the pull towards the camera, y
 #ifdef PX_CAST
 uniform vec4 u_rmCast[4];      // (wr3a) camera space -> the shadow map's clip space, rows
 #endif
+#ifdef PX_WIND
+uniform vec4 u_rmWind[3];      // (wsway1, rm_wind.sh: Foliage Wind's sway of the draw)
+#include "rm_wind.sh"
+#endif
 
 // vs_vp_ff.sh's texgen (D3D's texture coordinate generation and transform for one stage)
 vec4 texgen(int s, vec3 viewPos, vec3 n, vec2 t0, vec2 t1, vec2 t2, vec2 t3)
@@ -36,6 +40,9 @@ vec4 texgen(int s, vec3 viewPos, vec3 n, vec2 t0, vec2 t1, vec2 t2, vec2 t3)
 void main()
 {
     vec4 p = vec4(a_position, 1.0);
+#ifdef PX_WIND
+    p.xyz += rmWindAt(a_position, u_rmWind[0], u_rmWind[1], u_rmWind[2]);
+#endif
     vec4 view = vec4(dot(p, u_vc[0]), dot(p, u_vc[1]), dot(p, u_vc[2]), dot(p, u_vc[3]));
 #ifdef PX_DCPULL
     // wdecal1 (run/app/decals.cpp): a decal pulled towards the camera along the view ray (u_rmDecal[2].x, plus .y of its
