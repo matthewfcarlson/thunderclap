@@ -723,6 +723,14 @@ fields against these before writing `sizeof(::Gen)`.
   audio listener, despawn and streaming see it. Scripted traversal runs that must reach the same place need paced Metal
   runs (`metal-input`): unpaced `input` runs reach gameplay at other frames.
   `HULK_TRAV_CAM=0`, `HULK_TRAV_GLOW=0`.
+  Charge end and shockwave (wsprint1/2, docs/traversal.md 13): the charge drops after 0.3 s below 60% of its target
+  (ground speed = min(velocity +0x80, smoothed covered distance): the velocity stays at the target while he is held back).
+  Above 2/3 charge a shockwave hits through the explosion pool's per-object calls (FUN_001b4d00 over DAT_004e2158 +8: kind
+  1 CCharacter 0x43ae0 with the Hulk's +0x12c instigator, kind 7 CCivilian 0x81420 with a given velocity, kind 5 prop
+  0x1d6ec0), in heap 0xd, never hitting his team (+0x11c -> +0x1b0), Hulk-class or player-controlled characters or co-op
+  Hulks. Running into a prop or car, the game's hit ends the sprint node first: test the charge end against a wall. Knobs
+  `HULK_SPRINT=slowFrac,slowTime,waveFrom,radiusIII,damageIII,push,props`, `HULK_SPRINT_SEEK=F0-F1[:bits]` (1 pedestrians,
+  2 enemies, 4 partner, 8 props), `HULK_TRAV_LOG=1|2`; co-op tests take `HULK_COOP_HOST_INPUT=ITEMS` (host's pad only).
   An orb is found by its mesh (prim buffer + texture) once a sprite + mesh pair was adjacent in either order: the game
   sorts blended draws back to front, so the pair is adjacent only in some frames (wpol1; `HULK_LIGHT_TRACE=a:b` logs each
   presented frame's orbs and lights). A runner pass's choice that depends on the presented frame goes in
