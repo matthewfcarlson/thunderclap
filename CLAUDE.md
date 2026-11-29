@@ -859,7 +859,14 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   overcast sky at the first effect; a pass adding over the scene skips letterbox rows by blitting scene columns (it cannot
   read its own target). Puddles and ripples are keyed to world x/z (shaders/rm_weather.sh); `rm::weatherSun()` dims sun
   shadows and light shafts. Test with `HULK_WEATHER=RAIN:WET[:PUDDLES]` (`1:1` soaked, `0:0.6` drying; `HULK_WEATHER_ANY=1`
-  anywhere), `HULK_WEATHER_LOG=1`, `HULK_WEATHER_AB=N`. gfx_quality words 0x100..0x10e are taken: check app.cpp's ranges.
+  anywhere), `HULK_WEATHER_LOG=1`, `HULK_WEATHER_AB=N`. gfx_quality words 0x100..0x10f are taken: check app.cpp's ranges.
+  Co-op weather (wweather2, docs/multiplayer.md §24): the schedule's clock is SIM->clock (gfx/weather.c word 0x10f),
+  followed between updates by the display clock, and the state is stepped on a 0.25 s grid from an exact anchor (two dry
+  slots' 430th second; Always Rain two slots back), so it is a function of (seed, location, row, clock): late joiners,
+  restores and every display rate see the same weather at a frame. The host's seed rides in the join package (`HKW1` after
+  the snapshot; no protocol bump). Replays advance SIM->clock one field a present (free play two): replay weather runs at
+  half speed. Knobs `HULK_WEATHER_SHOT=S,...` (shots by game clock: the same frame on every peer), `HULK_COOP_TEST_VIEW=k`
+  (a guest follows Hulk k); `HULK_WEATHER_LOG=1`'s `weather: at T s` lines are the grid's exact state.
   Grain without TAA (wlook3): under MSAA or no AA nothing resolves per-pixel noise, so a runner pass never relies on TAA
   to clean it (the reflections' blend gathers >= 1.25 trace texels on Low; AO's rotation is a 4x4 Bayer matrix its 4x4
   blur cancels). With AO on, grass blades draw after it (`rm::grassAfterAo`: an empty world-pass view after the apply);
