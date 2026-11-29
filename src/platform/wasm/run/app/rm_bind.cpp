@@ -241,6 +241,7 @@ void sinkDraw(const DrawPacket& q, const char* who)
     s_frame = q.frame;
     s_bound |= 0xf;                     // (the sink binds the game's stages 0..3 from the packet)
     fill((uint16_t)q.pipeline, who);
+    profDraw(who);
     hulk_gfx_sink_submit_draw(&q);
     dropped(who);
 }
@@ -248,6 +249,7 @@ void sinkDraw(const DrawPacket& q, const char* who)
 void submit(uint16_t view, uint16_t program, const char* who)
 {
     fill(program, who);
+    profDraw(who);
     bgfx::submit(view, bgfx::ProgramHandle{program});
     dropped(who);
 }

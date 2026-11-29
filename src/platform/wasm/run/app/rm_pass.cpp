@@ -85,13 +85,63 @@ struct HookTimer {
     ~HookTimer() { if (t0) gs_extra(kGxHooks, t0); }
 };
 } // namespace
+// HULK_RM_PROF=N (winterp1, development): every N presents, each pass's hook time by hook kind, apart for the
+// recorded update's own presents and the in-between ones of a display rate (interp.cpp), plus the sink's submits
+bool g_rmInBetween;
+namespace {
+enum { kPkLate, kPkDraw, kPkPost, kPkOther, kPkKinds };
+int s_prof = -1;
+struct ProfAcc { uint64_t ns[64][kPkKinds], submitNs, submits, frameNs, frames, presents, interpNs, bgCpu, bgWait, bgDraws; double cpuMs, waitMs; };
+ProfAcc s_pa[2];
+struct ProfWho { const char* pass; const char* who; uint64_t n; };
+ProfWho s_pw[2][64];
+bool profOn()
+{
+    if (s_prof < 0)
+        s_prof = getenv("HULK_RM_PROF") ? atoi(getenv("HULK_RM_PROF")) : 0;
+    return s_prof > 0;
+}
+// a cheap clock for the per-pass times (thousands of reads a present: clock_gettime's cost skewed the split)
+inline uint64_t profTicks()
+{
+#if defined(__aarch64__)
+    uint64_t v;
+    asm volatile("mrs %0, cntvct_el0" : "=r"(v));
+    return v;
+#elif defined(__x86_64__)
+    return __builtin_ia32_rdtsc();
+#else
+    return gs_now();
+#endif
+}
+uint64_t s_profT0, s_profN0;      // (the ticks' rate: against gs_now since the first present)
+double profNsPerTick()
+{
+    if (!s_profT0)
+        return 1.0;
+    uint64_t dt = profTicks() - s_profT0, dn = gs_now() - s_profN0;
+    return dt ? (double)dn / (double)dt : 1.0;
+}
+int profKind(const char* call)
+{
+    return !strncmp(call, "late", 4) ? kPkLate : !strncmp(call, "draw", 4) ? kPkDraw : kPkOther;
+}
+int passIndex(Pass* q);
+} // namespace
 #define RM_EACH(call)                          \
     do {                                       \
         HookTimer ht_;                         \
         const char* was_ = g_hookPass;         \
+        bool prof_ = profOn();                 \
+        static const int pk_ = profKind(#call);\
+        int pi_ = 0;                           \
         for (Pass* q_ : ordered()) {           \
             g_hookPass = q_->name();           \
+            uint64_t p0_ = prof_ ? profTicks() : 0; \
             q_->call;                          \
+            if (prof_)                         \
+                s_pa[g_rmInBetween].ns[pi_ & 63][pk_] += profTicks() - p0_; \
+            pi_++;                             \
         }                                      \
         g_hookPass = was_;                     \
     } while (0)
@@ -571,9 +621,12 @@ void submitNow(const DrawPacket& p)
     traceDraw(q, q.pass);
     {
         uint64_t t0 = gs_enabled() ? gs_now() : 0;
+        uint64_t p0 = profOn() ? profTicks() : 0;
         sinkDraw(q, "a game");
         if (t0)
             gs_extra(kGxSubmit, t0);
+        if (p0)
+            s_pa[g_rmInBetween].submitNs += profTicks() - p0, s_pa[g_rmInBetween].submits++;
     }
     work(q.pass);
     if (p.transient != kSinkNone)
@@ -767,7 +820,10 @@ void present(const SinkPresent& p)
         for (Pass* q : ordered()) {
             if (s_remap && s_next > view && s_next < kFirstView)
                 view = s_next;
+            uint64_t p0 = profOn() ? profTicks() : 0;
             q->postScene(s, view);
+            if (p0)
+                s_pa[g_rmInBetween].ns[passIndex(q) & 63][kPkPost] += profTicks() - p0;
             if (s_remap && view > s_next)
                 s_next = view;
         }
@@ -835,6 +891,89 @@ static void forceLog()
         if (*e == ',')
             e++;
     }
+}
+
+namespace {
+int passIndex(Pass* q)
+{
+    std::vector<Pass*>& v = ordered();
+    for (size_t i = 0; i < v.size(); i++)
+        if (v[i] == q)
+            return (int)i;
+    return 63;
+}
+} // namespace
+void profDraw(const char* who)
+{
+    if (!profOn())
+        return;
+    const char* pass = g_hookPass ? g_hookPass : "-";
+    ProfWho* w = s_pw[g_rmInBetween];
+    for (int i = 0; i < 64; i++)
+        if (!w[i].pass || (w[i].pass == pass && w[i].who == who)) {
+            w[i].pass = pass, w[i].who = who, w[i].n++;
+            return;
+        }
+}
+// interp.cpp / app.cpp: a present drawn (its whole time, the bgfx frame's) and bgfx's stats after it
+void profPresent(uint64_t allNs, uint64_t frameNs)
+{
+    if (!profOn())
+        return;
+    if (!s_profT0)
+        s_profT0 = profTicks(), s_profN0 = gs_now();
+    ProfAcc& a = s_pa[g_rmInBetween];
+    a.presents++, a.interpNs += allNs, a.frameNs += frameNs, a.frames++;
+    if (const bgfx::Stats* st = bgfx::getStats()) {
+        if (st->cpuTimerFreq)
+            a.cpuMs += (double)(st->cpuTimeEnd - st->cpuTimeBegin) * 1e3 / (double)st->cpuTimerFreq,
+            a.waitMs += (double)(st->waitRender + st->waitSubmit) * 1e3 / (double)st->cpuTimerFreq;
+        a.bgDraws += st->numDraw;
+    }
+    if ((s_pa[0].presents + s_pa[1].presents) % (uint64_t)s_prof)
+        return;
+    static const char* kn[kPkKinds] = {"late", "draw", "post", "other"};
+    double tk = profNsPerTick();
+    for (int b = 0; b < 2; b++) {
+        ProfAcc& x = s_pa[b];
+        if (!x.presents)
+            continue;
+        for (int i = 0; i < 64; i++)            // (ticks to ns)
+            for (int k = 0; k < kPkKinds; k++)
+                x.ns[i][k] = (uint64_t)(x.ns[i][k] * tk);
+        x.submitNs = (uint64_t)(x.submitNs * tk);
+        double n = (double)x.presents, ms = 1e-6 / n;
+        uint64_t hooks = 0;
+        for (int i = 0; i < 64; i++)
+            for (int k = 0; k < kPkKinds; k++)
+                hooks += x.ns[i][k];
+        // ("all" and "rest", interp's own work, only for interp's replays: a 30 fps present has no span of its own)
+        fprintf(stderr, "rmprof %s: %llu presents: all %.3f ms, hooks %.3f, game submits %.3f (%.0f), bgfx-frame %.3f "
+                "(renderer cpu %.3f, wait %.3f, %.0f bgfx draws), rest %.3f\n", b ? "in-between" : "own",
+                (unsigned long long)x.presents, x.interpNs * ms, hooks * ms, x.submitNs * ms, x.submits / n,
+                x.frameNs * ms, x.cpuMs / n, x.waitMs / n, x.bgDraws / n,
+                x.interpNs ? ((double)x.interpNs - hooks - x.submitNs - x.frameNs) * ms : 0.0);
+        std::vector<Pass*>& v = ordered();
+        for (size_t i = 0; i < v.size() && i < 64; i++) {
+            uint64_t t = 0;
+            for (int k = 0; k < kPkKinds; k++)
+                t += x.ns[i][k];
+            if (t * ms < 0.005)
+                continue;
+            char line[256];
+            int o = snprintf(line, sizeof line, "rmprof %s:   %-12s %.3f ms", b ? "in-between" : "own", v[i]->name(), t * ms);
+            for (int k = 0; k < kPkKinds; k++)
+                if (x.ns[i][k] * ms >= 0.002)
+                    o += snprintf(line + o, sizeof line - o, " %s %.3f", kn[k], x.ns[i][k] * ms);
+            fprintf(stderr, "%s\n", line);
+        }
+        for (int i = 0; i < 64 && s_pw[b][i].pass; i++)
+            if (s_pw[b][i].n >= x.presents)
+                fprintf(stderr, "rmprof %s:   draws %-12s %6.1f %s\n", b ? "in-between" : "own", s_pw[b][i].pass,
+                        s_pw[b][i].n / n, s_pw[b][i].who);
+    }
+    memset(s_pa, 0, sizeof s_pa);
+    memset(s_pw, 0, sizeof s_pw);
 }
 
 void frame()

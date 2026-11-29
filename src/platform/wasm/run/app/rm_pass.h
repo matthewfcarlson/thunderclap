@@ -132,6 +132,11 @@ void textureDropped(uint32_t vid);
 void setPass(const hulk::pddi::SinkPass& p);       // instead of hulk_gfx_sink_set_pass
 void present(const hulk::pddi::SinkPresent& p);    // instead of hulk_gfx_sink_present
 void frame();                                      // after the sink's frame
+// HULK_RM_PROF (winterp1, development): interp.cpp's in-between presents (alpha < 1 of a recorded update) are timed
+// apart; profPresent: a present's whole time and its bgfx frame's
+extern bool g_rmInBetween;
+void profPresent(uint64_t allNs, uint64_t frameNs);
+void profDraw(const char* who);                    // (a sink draw or submit: counted by the hook's pass)
 void traceShot();                                  // (HULK_RM_TRACE: a screenshot was requested)
 
 // wr3a: mid-frame views (Pass::midFrame). newView: a bgfx view that runs after everything submitted so far and

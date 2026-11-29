@@ -994,8 +994,10 @@ class NightLightsPass final : public rm::Pass {
     static int64_t footCell(int x, int z) { return (int64_t)x * 1000003 + z; }
     void footAdd(float x, float z, float y)
     {
-        auto it = m_footGrid.emplace(footCell((int)floorf(x / 4.0f), (int)floorf(z / 4.0f)), y).first;
-        it->second = fminf(it->second, y);
+        auto r = m_footGrid.emplace(footCell((int)floorf(x / 4.0f), (int)floorf(z / 4.0f)), y);
+        if (r.second || y < r.first->second)
+            m_footGen++;                                // (winterp1: the shops' cached footNear is stale)
+        r.first->second = fminf(r.first->second, y);
     }
     float footNear(float x, float z) const
     {
@@ -1194,13 +1196,15 @@ class NightLightsPass final : public rm::Pass {
         int n = 0, ns = 0, spots = 0;
         const float* P = m_proj;
         // the sphere against the frustum's sides (clip space: |x| <= w + r * |row|)
+        // (winterp1: the rows' norms once a place, not three square roots a light)
+        const float nx = sqrtf(P[0] * P[0] + P[1] * P[1] + P[2] * P[2] + P[12] * P[12] + P[13] * P[13] + P[14] * P[14]);
+        const float ny = sqrtf(P[4] * P[4] + P[5] * P[5] + P[6] * P[6] + P[12] * P[12] + P[13] * P[13] + P[14] * P[14]);
+        const float nw = sqrtf(P[12] * P[12] + P[13] * P[13] + P[14] * P[14]);
         auto inFrustum = [&](const float* c, float r) {
             float wc = P[12] * c[0] + P[13] * c[1] + P[14] * c[2] + P[15];
             float x = P[0] * c[0] + P[1] * c[1] + P[2] * c[2] + P[3];
             float y = P[4] * c[0] + P[5] * c[1] + P[6] * c[2] + P[7];
-            float rx = r * sqrtf(P[0] * P[0] + P[1] * P[1] + P[2] * P[2] + P[12] * P[12] + P[13] * P[13] + P[14] * P[14]);
-            float ry = r * sqrtf(P[4] * P[4] + P[5] * P[5] + P[6] * P[6] + P[12] * P[12] + P[13] * P[13] + P[14] * P[14]);
-            float rw = r * sqrtf(P[12] * P[12] + P[13] * P[13] + P[14] * P[14]);
+            float rx = r * nx, ry = r * ny, rw = r * nw;
             return !(wc < -rw || x > wc + rx || -x > wc + rx || y > wc + ry || -y > wc + ry);
         };
         auto dirToCam = [&](const float* w, float* c) {
@@ -1306,7 +1310,9 @@ class NightLightsPass final : public rm::Pass {
                         m_dbg[6]++;
                         continue;
                     }
-                    if (sh.foot > footNear(sh.c[0], sh.c[2]) + 1.0f) {
+                    if (sh.nearGen != m_footGen)            // (winterp1: 25 lookups a shop, per present before)
+                        sh.near = footNear(sh.c[0], sh.c[2]), sh.nearGen = m_footGen;
+                    if (sh.foot > sh.near + 1.0f) {
                         m_dbg[7]++;
                         continue;                       // (the foot of a building's upper section: not a street)
                     }
@@ -1510,6 +1516,9 @@ class NightLightsPass final : public rm::Pass {
         float glass, foot;
         int64_t cell;
         bool lit;
+        // winterp1: footNear(c) as of m_footGen (the grid only changes as buildings are read, not between presents)
+        mutable float near = 0;
+        mutable uint64_t nearGen = ~0ull;
     };
     struct Built {
         uint32_t vb = 0, ib = 0, lastDrawn = 0;
@@ -1523,6 +1532,7 @@ class NightLightsPass final : public rm::Pass {
     std::unordered_map<uint32_t, int> m_vbUse, m_ibUse;
     std::unordered_set<int64_t> m_shopCells;
     std::unordered_map<int64_t, float> m_footGrid;   // (kept while the location lasts: a few thousand cells)
+    uint64_t m_footGen = 0;                           // (winterp1: bumped when a cell is added or lowered)
     std::unordered_set<uint32_t> m_buildingHashes;
     std::vector<Car> m_cars;
     size_t m_shopTotal = 0;

@@ -250,62 +250,92 @@ bool jumped(const Stream& a, const Draw& da, const Stream& b, const Draw& db)
     return false;
 }
 
+// (winterp1: the key table and the per-key lists are kept from update to update; chains through `next` arrays in
+// index order, as the per-key vectors were)
+struct KeyList { uint64_t key; int32_t ph, pt, ch, ct; uint32_t np, nc; };
+std::vector<KeyList> s_lists;
+std::vector<int32_t> s_slot, s_pnext, s_cnext, s_tbl;
+std::vector<uint32_t> s_slotGen;
+uint32_t s_gen;
+std::vector<int32_t> s_prevOf;
+std::vector<uint8_t> s_used;
 void matchStreams(Stream& cur, const Stream& prev)
 {
     // the previous stream's draws by key, in order
-    struct KeyList { uint64_t key; std::vector<int32_t> prev, cur; };
-    std::vector<KeyList> lists;
-    std::vector<int32_t> slot(1u << 14, -1);       // open addressing: key -> lists index
+    std::vector<KeyList>& lists = s_lists;
+    lists.clear();
+    if (s_slot.empty())
+        s_slot.assign(1u << 14, -1), s_slotGen.assign(1u << 14, 0);
+    if (++s_gen == 0) {
+        std::fill(s_slotGen.begin(), s_slotGen.end(), 0u);
+        s_gen = 1;
+    }
+    std::vector<int32_t>& slot = s_slot;
     auto find = [&](uint64_t key, bool add) -> KeyList* {
         uint32_t m = (uint32_t)slot.size() - 1, i = (uint32_t)(key ^ (key >> 29)) & m;
         for (;; i = (i + 1) & m) {
-            if (slot[i] < 0) {
+            if (s_slotGen[i] != s_gen) {
                 if (!add)
                     return nullptr;
                 if (lists.size() * 2 > slot.size())
                     return nullptr;             // (full: unmatched)
+                s_slotGen[i] = s_gen;
                 slot[i] = (int32_t)lists.size();
-                lists.push_back(KeyList{key, {}, {}});
+                lists.push_back(KeyList{key, -1, -1, -1, -1, 0, 0});
                 return &lists.back();
             }
             if (lists[slot[i]].key == key)
                 return &lists[slot[i]];
         }
     };
+    s_pnext.assign(prev.draws.size(), -1);
+    s_cnext.assign(cur.draws.size(), -1);
     for (size_t i = 0; i < prev.draws.size(); i++)
-        if (KeyList* l = find(prev.draws[i].key, true))
-            l->prev.push_back((int32_t)i);
+        if (KeyList* l = find(prev.draws[i].key, true)) {
+            if (l->pt < 0)
+                l->ph = (int32_t)i;
+            else
+                s_pnext[l->pt] = (int32_t)i;
+            l->pt = (int32_t)i, l->np++;
+        }
     for (size_t i = 0; i < cur.draws.size(); i++) {
         Draw& d = cur.draws[i];
         d.match = d.subst = -1;
         d.snap = 0;
         if (d.nc != 56 && d.nc != 96)
             continue;
-        if (KeyList* l = find(d.key, false))
-            l->cur.push_back((int32_t)i);
+        if (KeyList* l = find(d.key, false)) {
+            if (l->ct < 0)
+                l->ch = (int32_t)i;
+            else
+                s_cnext[l->ct] = (int32_t)i;
+            l->ct = (int32_t)i, l->nc++;
+        }
     }
     for (KeyList& l : lists) {
-        if (l.cur.empty() || l.prev.empty())
+        if (!l.nc || !l.np)
             continue;
-        if (l.cur.size() == l.prev.size() || l.cur.size() * l.prev.size() > 4096) {
-            size_t n = l.cur.size() < l.prev.size() ? l.cur.size() : l.prev.size();
-            for (size_t k = 0; k < n; k++)
-                cur.draws[l.cur[k]].match = l.prev[k];
+        if (l.nc == l.np || (size_t)l.nc * l.np > 4096) {
+            for (int32_t ci = l.ch, pi = l.ph; ci >= 0 && pi >= 0; ci = s_cnext[ci], pi = s_pnext[pi])
+                cur.draws[ci].match = pi;
         } else {
-            std::vector<uint8_t> used(l.prev.size(), 0);
-            for (int32_t ci : l.cur) {
+            s_prevOf.clear();
+            for (int32_t pi = l.ph; pi >= 0; pi = s_pnext[pi])
+                s_prevOf.push_back(pi);
+            s_used.assign(s_prevOf.size(), 0);
+            for (int32_t ci = l.ch; ci >= 0; ci = s_cnext[ci]) {
                 float best = 1e30f;
                 int bk = -1;
-                for (size_t k = 0; k < l.prev.size(); k++) {
-                    if (used[k])
+                for (size_t k = 0; k < s_prevOf.size(); k++) {
+                    if (s_used[k])
                         continue;
-                    float dd = transDelta(cur, cur.draws[ci], prev, prev.draws[l.prev[k]]);
+                    float dd = transDelta(cur, cur.draws[ci], prev, prev.draws[s_prevOf[k]]);
                     if (dd < best)
                         best = dd, bk = (int)k;
                 }
                 if (bk >= 0) {
-                    used[bk] = 1;
-                    cur.draws[ci].match = l.prev[bk];
+                    s_used[bk] = 1;
+                    cur.draws[ci].match = s_prevOf[bk];
                 }
             }
         }
@@ -336,7 +366,8 @@ void matchStreams(Stream& cur, const Stream& prev)
     }
     // unmatched fixed-function draws: the transform of a matched draw with the same modelview and projection
     if (!cut) {
-        std::vector<int32_t> tbl(1u << 12, -1);
+        std::vector<int32_t>& tbl = s_tbl;
+        tbl.assign(1u << 12, -1);
         uint32_t m = (uint32_t)tbl.size() - 1;
         for (size_t i = 0; i < cur.draws.size(); i++) {
             const Draw& d = cur.draws[i];
@@ -435,14 +466,85 @@ void runDeferred()
     s_deferred.clear();
 }
 
+// winterp1: what every present of an update does with each draw, worked out once per update (planStream, after the
+// matching): the packet with its kept pointers, and where its blended constants come from. kPlanOwn: the draw's own
+// constants at every alpha; kPlanFF: blendFF of the matched draw's (a) and this draw's (b); kPlanFFVia: the same of the
+// draw it shares a transform with, only the transform taken (modelview, projection, normal matrix); kPlanLerp: a lerp
+// of vec4s [lo, hi), the rest this draw's own (a == b there, bit for bit, finite and never -0: the lerp gives b's bits)
+enum : uint8_t { kPlanOwn, kPlanFF, kPlanFFVia, kPlanLerp };
+struct Plan {
+    const float* a;          // the previous update's constants (kPlanOwn: none)
+    const float* b;          // this update's (kPlanFFVia: the shared draw's)
+    uint32_t lo, hi;         // kPlanLerp: the vec4s that differ
+    uint8_t mode;
+};
+std::vector<Plan> s_plan;
+std::vector<DrawPacket> s_pk;
+const Stream* s_planned;     // the stream s_plan / s_pk describe (with s_plannedPrev)
+const Stream* s_plannedPrev;
+
+inline bool sameLerp(float x, float y)
+{
+    uint32_t a, b;
+    memcpy(&a, &x, 4), memcpy(&b, &y, 4);
+    return a == b && a != 0x80000000u && (a & 0x7f800000u) != 0x7f800000u;
+}
+void planStream(const Stream& s, const Stream* prev)
+{
+    s_planned = &s, s_plannedPrev = prev;
+    s_plan.resize(s.draws.size());
+    s_pk.resize(s.draws.size());
+    for (size_t i = 0; i < s.draws.size(); i++) {
+        const Draw& d = s.draws[i];
+        DrawPacket& p = s_pk[i];
+        p = d.p;
+        p.vertexConstants = &s.consts[d.c0];
+        p.combinerKey = d.ckey;
+        const float** mp[3] = {&p.modelview, &p.projection, &p.view};
+        for (int k = 0; k < 3; k++)
+            *mp[k] = d.m[k] != kNoCopy ? &s.mats[d.m[k]] : nullptr;
+        p.lights = d.l != kNoCopy ? &s.lights[d.l] : nullptr;
+        Plan& pl = s_plan[i];
+        pl = Plan{nullptr, nullptr, 0, 0, kPlanOwn};
+        if (!prev)
+            continue;
+        const Draw* src = nullptr;
+        const Draw* via = &d;
+        if (d.match >= 0 && !d.snap)
+            src = &prev->draws[d.match];
+        else if (d.subst >= 0)
+            via = &s.draws[d.subst], src = &prev->draws[via->match];
+        if (!src)
+            continue;
+        pl.a = &prev->consts[src->c0];
+        pl.b = &s.consts[via->c0];
+        if (isFF(d)) {
+            pl.mode = via != &d ? kPlanFFVia : kPlanFF;
+            continue;
+        }
+        pl.mode = kPlanLerp;
+        uint32_t lo = d.nc, hi = 0;
+        for (uint32_t v = 0; v < d.nc; v++) {
+            const float *x = pl.a + 4 * v, *y = pl.b + 4 * v;
+            if (!(sameLerp(x[0], y[0]) && sameLerp(x[1], y[1]) && sameLerp(x[2], y[2]) && sameLerp(x[3], y[3]))) {
+                lo = v < lo ? v : lo;
+                hi = v + 1;
+            }
+        }
+        pl.lo = lo < hi ? lo : 0, pl.hi = hi;
+    }
+}
+
 // draw the closed stream at alpha t; the last present of an update keeps the front buffer
-std::vector<float> s_scratch;
+float s_scratch[96 * 4];
 void drawStream(const Stream& s, const Stream* prev, float t, bool last)
 {
-    s_scratch.resize(96 * 4);
+    if (s_planned != &s || s_plannedPrev != prev || s_plan.size() != s.draws.size())
+        planStream(s, prev);
     s_drawTime = prev ? prev->stamp + (s.stamp - prev->stamp) * (double)t : s.stamp;
     s_inStream = true;
     struct End { ~End() { s_inStream = false; } } end;
+    bool blend = prev && t < 1.0f;
     for (const Op& op : s.ops) {
         switch (op.kind) {
         case kOpPass:
@@ -464,41 +566,29 @@ void drawStream(const Stream& s, const Stream* prev, float t, bool last)
         }
         case kOpDraw: {
             const Draw& d = s.draws[op.index];
-            DrawPacket p = d.p;
+            const Plan& pl = s_plan[op.index];
+            DrawPacket& p = s_pk[op.index];
             const float* c = &s.consts[d.c0];
-            if (prev && t < 1.0f) {
-                const Draw* src = nullptr;
-                const Draw* via = &d;
-                if (d.match >= 0 && !d.snap)
-                    src = &prev->draws[d.match];
-                else if (d.subst >= 0)
-                    via = &s.draws[d.subst], src = &prev->draws[via->match];
-                if (src) {
-                    const float* a = &prev->consts[src->c0];
-                    const float* b = &s.consts[via->c0];
-                    float* o = s_scratch.data();
-                    if (isFF(d)) {
-                        blendFF(a, b, t, o);
-                        if (via != &d) {            // only the shared transform: the rest is the draw's own
-                            float own[56 * 4];
-                            memcpy(own, c, sizeof own);
-                            memcpy(own, o, 8 * 16);
-                            memcpy(own + 52 * 4, o + 52 * 4, 3 * 16);
-                            memcpy(o, own, sizeof own);
-                        }
-                    } else {
-                        for (uint32_t i = 0; i < d.nc * 4; i++)
-                            o[i] = lerp(a[i], b[i], t);
+            if (blend && pl.mode != kPlanOwn) {
+                float* o = s_scratch;
+                if (pl.mode == kPlanLerp) {
+                    memcpy(o, pl.b, (size_t)d.nc * 16);
+                    for (uint32_t i = pl.lo * 4; i < pl.hi * 4; i++)
+                        o[i] = lerp(pl.a[i], pl.b[i], t);
+                } else {
+                    blendFF(pl.a, pl.b, t, o);
+                    if (pl.mode == kPlanFFVia) {    // only the shared transform: the rest is the draw's own
+                        float own[56 * 4];
+                        memcpy(own, c, sizeof own);
+                        memcpy(own, o, 8 * 16);
+                        memcpy(own + 52 * 4, o + 52 * 4, 3 * 16);
+                        memcpy(o, own, sizeof own);
                     }
-                    c = o;
                 }
+                c = o;
             }
             p.vertexConstants = c;
-            p.combinerKey = d.ckey;
-            const float** mp[3] = {&p.modelview, &p.projection, &p.view};
-            for (int i = 0; i < 3; i++)
-                *mp[i] = d.m[i] != kNoCopy ? &s.mats[d.m[i]] : nullptr;
-            p.lights = d.l != kNoCopy ? &s.lights[d.l] : nullptr;
+            p.transient = d.p.transient;
             if (d.nt) {
                 uint32_t tok = kSinkNone;
                 SinkVertex* v = hulk_gfx_sink_alloc_transient(d.nt, &tok);
@@ -556,6 +646,30 @@ void shotMaybe(int k)
     char path[64];
     snprintf(path, sizeof path, "interp_%05ld_%d.tga", f, k);
     hulk_gfx_sink_request_screenshot(path);
+}
+
+// HULK_SAMPLE=U:S (winterp1, development, macOS): at recorded update U, `sample` this process for S seconds into
+// $HULK_GFX_SHOT_DIR/sample.txt (a queue Metal job fetches that directory)
+void sampleMaybe()
+{
+#if defined(__APPLE__)
+    static long u = -2, secs;
+    if (u == -2) {
+        const char* e = getenv("HULK_SAMPLE");
+        u = -1;
+        if (e)
+            sscanf(e, "%ld:%ld", &u, &secs);
+    }
+    if (u < 0 || (long)s_st.frames != u)
+        return;
+    const char* d = getenv("HULK_GFX_SHOT_DIR");
+    char cmd[1200];
+    snprintf(cmd, sizeof cmd, "/usr/bin/sample %d %ld 1 -mayDie -file '%s/sample.txt' >/dev/null 2>&1 &", (int)getpid(),
+             secs, d && *d ? d : ".");
+    fprintf(stderr, "hulk-app: interp: sampling for %ld s at update %ld\n", secs, u);
+    if (system(cmd) != 0)
+        fprintf(stderr, "hulk-app: interp: sample did not start\n");
+#endif
 }
 
 int64_t s_deadlineNs, s_nextPresentNs;
@@ -763,6 +877,7 @@ bool interp_frame()
 double interp_display_time() { return s_inStream ? s_drawTime : s_clock; }
 void interp_context_destroyed()
 {
+    s_planned = s_plannedPrev = nullptr;
     s_cur->clear();
     s_prev->clear();
     s_havePrev = false;
@@ -817,6 +932,7 @@ void interp_pace(uint32_t fields)
         bool prev = s_havePrev && s_prev->valid;
         if (prev)
             matchStreams(*s_cur, *s_prev);
+        planStream(*s_cur, prev ? s_prev : nullptr);
         dumpStream(*s_cur);
         s_st.recMs += nowMs() - t0;
         s_pl.updates++;
@@ -829,6 +945,8 @@ void interp_pace(uint32_t fields)
             }
             double a = nowMs();
             uint64_t gsT0 = gs_enabled() || g_perfOv ? gs_now() : 0;
+            uint64_t pfT0 = gs_now();
+            rm::g_rmInBetween = prev && slots[k].a < 1.0f;
             drawStream(*s_cur, prev ? s_prev : nullptr, slots[k].a, last);
             if (s_sampleNs && (k == 0 || last)) {
                 double l = (nsNow() - s_sampleNs) / 1e6;
@@ -838,8 +956,12 @@ void interp_pace(uint32_t fields)
                     s_lat.last += l;
             }
             shotMaybe(k);
+            uint64_t pfF = gs_now();
             gs_sink_frame();
+            pfF = gs_now() - pfF;
             rm::frame();
+            rm::profPresent(gs_now() - pfT0, pfF);
+            rm::g_rmInBetween = false;
             s_st.drawMs += nowMs() - a;
             if (gsT0 && gs_enabled())
                 gs_extra(kGxInterp, gsT0);
@@ -861,6 +983,7 @@ void interp_pace(uint32_t fields)
         s_cur->clear();
         s_havePrev = true;
         s_st.frames++;
+        sampleMaybe();
         if (s_log && s_st.frames % 300 == 0) {
             fprintf(stderr,
                     "hulk-app: interp: %llu updates, %llu presents; draws %llu: matched %.1f%%, jumped %.1f%%, "

@@ -449,3 +449,61 @@ encoding. With bgfx's render thread, encoding of frame N would overlap the modul
 - Dynamic resolution (Render Scale following the frame time) is not done: Auto's pixel cap holds the budget at any
   window size on the Air.
 - Measure on a quiet laptop again: AO and Reflections High off-runs were contaminated by another lane's run.
+
+## 11. The in-between presents (winterp1, D256)
+
+At 60 / 120 fps every present, the update's own (alpha 1) included, is interp.cpp's replay of the recorded stream, so
+gfxstats' `interp` **contains** `hooks`, `submit` and `bgfx-frame` (they are timed inside it): the Ally X's
+"interp 5.9 ms/upd" (Handheld Performance, 60 fps) is two whole presents (hooks 0.75 + submit 0.21 + bgfx-frame 4.8),
+and interp's own work (matching, the lerps, the transient copies) was ~0.14 ms of it. At 30 fps the same present costs
+the same hooks + submit + bgfx-frame outside interp. An in-between present costs about what any present costs.
+
+Where an in-between present's CPU went (mac2 M3 Max, 1920x1200, the remastered defaults, play3 15,000-17,400;
+`HULK_RM_PROF=600` and a `sample` of the process, HULK_SAMPLE):
+
+| | ms a present | |
+|---|---|---|
+| bgfx::frame (Metal encoding of ~1,410 draws; no GPU wait in this split) | ~2.3-2.5 | 60-75% |
+| rm hooks: Night Lights' `place()` (before the fix) | 0.34 (studio, Handheld Performance: 0.76) | the largest hook |
+| rm hooks: shadows 0.15, reflections 0.09, TAA 0.05, windows 0.03, the rest | ~0.4 | |
+| the game's draws into the sink | 0.11 | |
+| interp's own (lerps, transient copies) | ~0.2 | |
+
+bgfx's draws a present: 412 the game's, 440 shadow casters (High, two cascades), 235 the reflections' G-buffer, 87 the
+HUD tail twice (whud1), 66 window interiors, 61 TAA motion, ~30 full-screen quads. bgfx::frame is per-draw driver work
+(drawIndexedPrimitives, encoders per frame-buffer change, uniform copies, texture binds): every draw's constants differ
+between the two pictures, so nothing of it can be reused while the picture stays exactly the same.
+
+What changed (picture unchanged, play3 records identical):
+- **Night Lights' `place()`** (once a present) looked up 25 foot-grid cells per lit shop front for its street test;
+  the answer depends only on the grid, which changes only while buildings are read: it is cached per shop under a
+  grid generation. The frustum test's three row norms are taken once a place. 0.34 -> 0.07 ms a present (mac2).
+- **interp**: the per-draw plan (the packet with its kept pointers, where its constants come from, the vec4 range
+  that differs between the two updates) is made once per update (`planStream`) instead of per present; a vertex
+  program draw lerps only that range (outside it a and b are the same finite non-negative-zero bits, so the lerp gave
+  b's bits anyway). matchStreams keeps its tables between updates (no per-key vectors).
+
+| play3 15,000-17,400, ms/upd (A/B on one host, same job) | hooks | interp | wall |
+|---|---|---|---|
+| Handheld Performance, 60 fps, studio (CPU-bound; 112973 at 66d88cba5) | 2.25 -> 0.93 | 4.68 -> 3.48 | 7.22 -> 5.94 |
+| Handheld Performance, 120 fps, studio (112952) | 4.24 -> 1.62 | 9.56 -> 7.65 | 12.34 -> 10.43 |
+| Desktop, 60 fps, mac2 (GPU-bound: bgfx-frame takes the saving as waiting; 112974) | 1.76 -> 1.29 | 10.16 -> 10.29 | 12.81 -> 13.05 |
+
+The runner's CPU outside bgfx::frame (interp minus bgfx-frame) fell from 2.51 to 1.17 ms/upd on Handheld Performance
+and from 2.03 to 1.57 on Desktop; bgfx::frame itself did not change,
+so an in-between present is ~15-25% cheaper on CPU, not 2x. Halving it needs picture changes, for the lead to decide:
+the shadow casters (31% of the draws) drawn once an update and reused by the in-between present, the reflections'
+G-buffer (17%) likewise, or the HUD tail drawn once (section 10's open items).
+
+Tools: `HULK_RM_PROF=N` prints every N presents each pass's hook time by kind (late / draw / post / other), the game's
+submits, bgfx::frame with bgfx's renderer CPU, and the draws each pass submits, apart for the update's own presents and
+the in-between ones (a cheap tick counter: clock_gettime per pass call had cost 16% of the main thread).
+`HULK_SAMPLE=U:S` (macOS) samples the app for S seconds from recorded update U into $HULK_GFX_SHOT_DIR/sample.txt
+(a Metal queue job fetches it; a call graph whose main-thread subtree under `interp_pace` gives the split above).
+
+Checks: play3:60000 null at 60 fps against a HEAD control, records identical (112975); Metal A/B shots at 60 and 120 fps
+differ from HEAD's by no more than HEAD differs from itself on the same host (mac2 HEAD vs HEAD 112961: mean 0.06-0.07,
+max 6-12 levels; candidate vs HEAD 112974: mean 0.06-0.07, max 1-13; studio 112973: mean <= 0.002, max 5; the
+noise is run to run, from GPU timing); `HULK_RM_BIND_CHECK=1 HULK_HUD_RES=2` at 60 fps: 0 unbound (112954); a paced
+Metal co-op run at 60 fps with `HULK_COOP_MISPREDICT=7`: 1,095 rollbacks, 4,041 frames played again with as many
+presents and paces withheld, no desync (112968).

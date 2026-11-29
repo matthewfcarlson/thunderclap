@@ -735,7 +735,9 @@ void w2c_hulk_gfx_frame(struct w2c_hulk*)
     flush();
     texpack_frame();
     if (!interp_frame()) {
+        uint64_t pfF = gs_now();
         gs_sink_frame();
+        rm::profPresent(0, gs_now() - pfF);
         rm::frame();
         if (s_rrPending)                    // (a recorded update: after interp_pace has drawn it)
             rrRemake();

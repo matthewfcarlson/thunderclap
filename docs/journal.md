@@ -4361,3 +4361,17 @@ queue shots, the player's settings, TAA, 1280x960):
   black under the bars; menu text equally sharp; 1x unchanged. Records identical to HEAD in every Metal pair and in
   play3 to 60,000 with null.
 
+## 2026-11-28 winterp1: the in-between presents' CPU (D256)
+
+- **gfxstats' `interp` contains `hooks`, `submit` and `bgfx-frame`**: at 60 / 120 fps every present is interp's replay
+  (the update's own at alpha 1 too), and the three are timed inside it. The Ally X's "interp 5.9 ms/upd" is two whole
+  presents; interp's own work was ~0.14 ms of it. An in-between present costs what any present costs, ~75% of it
+  bgfx::frame's per-draw Metal/Vulkan encoding of ~1,400 draws (game 412, shadow casters 440, the reflections' G-buffer
+  235, the HUD tail twice 87, windows 66, TAA 61), whose constants all differ between the two pictures.
+- **Night Lights' `place()` was the hot hook** (12% of interp on mac2, 28% of an in-between present on studio's
+  Handheld Performance): 25 foot-grid lookups per lit shop front per present for a grid that only changes while
+  buildings are read. Cached per shop under a grid generation: 0.34 -> 0.07 ms a present.
+- Per-pass `clock_gettime` profiling cost 16% of the main thread (sampled): HULK_RM_PROF reads cntvct / rdtsc.
+- Runner CPU outside bgfx::frame: Handheld Performance 60 fps 2.51 -> 1.17 ms/upd, Desktop 2.03 -> 1.57; bgfx::frame
+  unchanged, so the in-between present is ~15-25% cheaper, not 2x. Halving it needs picture changes (casters /
+  G-buffer once an update) for the lead. docs/performance.md 11.
