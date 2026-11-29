@@ -2,6 +2,7 @@
 // object 0x000f1570..0x000f8690 (kind game, layer game, confidence high), dominant class FEThingsBase
 #include "tree_prelude.h"
 #include "compat/ptr.h"
+#include "compat/hulk_vslot.h"   // (wprove1) 0x000f6b50, 0x000f6bd0
 #include "decls/fethings.h"   // (recs1) FEThings views
 #include "decls/address.h"
 #include "decls/data/engine/content.h"
@@ -6517,7 +6518,7 @@ extern "C" void __cdecl FUN_000f6af0(int name, int aux, Result* result) {
 
 
 // 0x000f6b50 FUN_000f6b50 (125 B): equivalent/0x000f6b50.cpp [wrapped: conflict: content::LoadInventory::DynamicCaster]
-// sym: _FUN_000f6b50 @9db34dbdd1fa @w30341d90192d
+// sym: _FUN_000f6b50 @347faa72da6f @wf20bb8c5e1b0 @vafe922340720
 namespace fn_000f6b50 {
 // STATUS: equivalent (tools/equiv.py level 3: 3014 inputs, branch coverage 0/0)
 // FUN_000f6b50 @ 0x000f6b50
@@ -6586,7 +6587,10 @@ extern "C" void FUN_000f6b50(const char* nameA, const char* nameB, int value)
 {
     Inventory_f6b50* inv = (*(Inventory_f6b50**)&DAT_004dd9cc);
     content::LoadInventory::DynamicCaster<pure3d::CompositeDrawable_f6b50> caster;
-    Loaded_f6b50* loaded = inv->find(&caster, FUN_002672f0(nameA, 0, 0));
+    // (wprove1) inv's vftable is loaded before the hash call (hulk_vslot.h)
+    void* const* vt = *(void* const* const*)inv;
+    Key_f6b50 k = FUN_002672f0(nameA, 0, 0);
+    Loaded_f6b50* loaded = (inv->*hulk_slot<Loaded_f6b50* (Inventory_f6b50::*)(void*, Key_f6b50)>(vt, 3))(&caster, k);
     loaded->l0();
     Sub_f6b50* sub = loaded->l11();
     Frag* frag = sub->FUN_002843a0(FUN_002672f0(nameB, 0, 0));
@@ -6600,7 +6604,7 @@ extern "C" void FUN_000f6b50(const char* nameA, const char* nameB, int value)
 
 
 // 0x000f6bd0 FUN_000f6bd0 (219 B): equivalent/0x000f6bd0.cpp [wrapped: conflict: content::LoadInventory::DynamicCaster]
-// sym: _FUN_000f6bd0 @2f7504affbed @w517552af2f06
+// sym: _FUN_000f6bd0 @6b3d72553fe8 @w02f4dba2df95 @v9c8e4b375823
 namespace fn_000f6bd0 {
 // STATUS: equivalent (tools/equiv.py level 3: 3000 inputs, branch coverage 6/6)
 // FUN_000f6bd0 @ 0x000f6bd0
@@ -6694,7 +6698,10 @@ extern "C" void FUN_000f6bd0(const char *name, const char *joint, int arg)
     fr.result = 0;
     new (&fr.caster) content::LoadInventory::DynamicCaster<pure3d::CompositeDrawable>();
     Inventory_f6bd0 *inv = (*(Inventory_f6bd0**)&DAT_004dd9cc);
-    Loaded_f6bd0 *loaded = inv->find(&fr.caster, FUN_002672f0(name, 0, 0));
+    // (wprove1) inv's vftable is loaded before the hash call (hulk_vslot.h)
+    void* const* vt = *(void* const* const*)inv;
+    unsigned __int64 k = FUN_002672f0(name, 0, 0);
+    Loaded_f6bd0 *loaded = (inv->*hulk_slot<Loaded_f6bd0* (Inventory_f6bd0::*)(void*, unsigned __int64)>(vt, 3))(&fr.caster, k);
     loaded->v0();
     Finder_f6bd0 *finder = loaded->GetInfo()->finder;
     unsigned __int64 key = FUN_0027b020(joint);

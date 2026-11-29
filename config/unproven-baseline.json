@@ -1,16 +1,6 @@
 {
  "comment": "D126: equivalent blocks whose code had no passing proof-ledger line when the materialize gate began, each mode pinned to that code hash. Only shrinks (ledger_append removes proven modes; unproven-accept adds, with a reason).",
  "blocks": {
-  "0x0001c9b0": {
-   "modes": {
-    "wine": {
-     "code": "7436412580c3",
-     "accepted": "2026-11-18T23:06:13",
-     "by": "unproven-seed"
-    }
-   },
-   "why": "D126: hashed by the 2026-11-11 bulk pass (or later without a passing ledger line); triaged in build/integ2/d126 (frame-UB, budget, x87, float, source bugs)"
-  },
   "0x0002e570": {
    "modes": {
     "wine": {
@@ -240,26 +230,6 @@
    },
    "why": "D126: hashed by the 2026-11-11 bulk pass (or later without a passing ledger line); triaged in build/integ2/d126 (frame-UB, budget, x87, float, source bugs)"
   },
-  "0x000e14b0": {
-   "modes": {
-    "wine": {
-     "code": "4a54b6c850c0",
-     "accepted": "2026-11-18T23:06:13",
-     "by": "unproven-seed"
-    }
-   },
-   "why": "D126: hashed by the 2026-11-11 bulk pass (or later without a passing ledger line); triaged in build/integ2/d126 (frame-UB, budget, x87, float, source bugs)"
-  },
-  "0x000e8790": {
-   "modes": {
-    "wine": {
-     "code": "44b46e78f592",
-     "accepted": "2026-11-18T23:06:13",
-     "by": "unproven-seed"
-    }
-   },
-   "why": "D126: hashed by the 2026-11-11 bulk pass (or later without a passing ledger line); triaged in build/integ2/d126 (frame-UB, budget, x87, float, source bugs)"
-  },
   "0x000e98d0": {
    "modes": {
     "wine": {
@@ -274,46 +244,6 @@
    "modes": {
     "wine": {
      "code": "a2c4517ce55d",
-     "accepted": "2026-11-18T23:06:13",
-     "by": "unproven-seed"
-    }
-   },
-   "why": "D126: hashed by the 2026-11-11 bulk pass (or later without a passing ledger line); triaged in build/integ2/d126 (frame-UB, budget, x87, float, source bugs)"
-  },
-  "0x000ef4f0": {
-   "modes": {
-    "wine": {
-     "code": "638e01f082c3",
-     "accepted": "2026-11-18T23:06:13",
-     "by": "unproven-seed"
-    }
-   },
-   "why": "D126: hashed by the 2026-11-11 bulk pass (or later without a passing ledger line); triaged in build/integ2/d126 (frame-UB, budget, x87, float, source bugs)"
-  },
-  "0x000f0e60": {
-   "modes": {
-    "wine": {
-     "code": "68f11f6632d6",
-     "accepted": "2026-11-18T23:06:13",
-     "by": "unproven-seed"
-    }
-   },
-   "why": "D126: hashed by the 2026-11-11 bulk pass (or later without a passing ledger line); triaged in build/integ2/d126 (frame-UB, budget, x87, float, source bugs)"
-  },
-  "0x000f6b50": {
-   "modes": {
-    "wine": {
-     "code": "30341d90192d",
-     "accepted": "2026-11-18T23:06:13",
-     "by": "unproven-seed"
-    }
-   },
-   "why": "D126: hashed by the 2026-11-11 bulk pass (or later without a passing ledger line); triaged in build/integ2/d126 (frame-UB, budget, x87, float, source bugs)"
-  },
-  "0x000f6bd0": {
-   "modes": {
-    "wine": {
-     "code": "517552af2f06",
      "accepted": "2026-11-18T23:06:13",
      "by": "unproven-seed"
     }
@@ -739,16 +669,6 @@
    },
    "why": "D126: hashed by the 2026-11-11 bulk pass (or later without a passing ledger line); triaged in build/integ2/d126 (frame-UB, budget, x87, float, source bugs)"
   },
-  "0x00264050": {
-   "modes": {
-    "wine": {
-     "code": "8ec67ce6e27b",
-     "accepted": "2026-11-18T23:06:13",
-     "by": "unproven-seed"
-    }
-   },
-   "why": "D126: hashed by the 2026-11-11 bulk pass (or later without a passing ledger line); triaged in build/integ2/d126 (frame-UB, budget, x87, float, source bugs)"
-  },
   "0x00265cd0": {
    "modes": {
     "wine": {
@@ -899,16 +819,6 @@
    },
    "why": "D126: hashed by the 2026-11-11 bulk pass (or later without a passing ledger line); triaged in build/integ2/d126 (frame-UB, budget, x87, float, source bugs)"
   },
-  "0x002bf4f0": {
-   "modes": {
-    "wine": {
-     "code": "11235f86717a",
-     "accepted": "2026-11-18T23:06:13",
-     "by": "unproven-seed"
-    }
-   },
-   "why": "D126: hashed by the 2026-11-11 bulk pass (or later without a passing ledger line); triaged in build/integ2/d126 (frame-UB, budget, x87, float, source bugs)"
-  },
   "0x002bfe10": {
    "modes": {
     "wine": {
@@ -990,31 +900,6 @@
    "modes": {
     "wine": {
      "code": "b59cf84b183e",
-     "accepted": "2026-11-18T23:06:13",
-     "by": "unproven-seed"
-    }
-   },
-   "why": "D126: hashed by the 2026-11-11 bulk pass (or later without a passing ledger line); triaged in build/integ2/d126 (frame-UB, budget, x87, float, source bugs)"
-  },
-  "0x002de250": {
-   "modes": {
-    "wine": {
-     "code": "466f3f130ab0",
-     "accepted": "2026-11-18T23:06:13",
-     "by": "unproven-seed"
-    }
-   },
-   "why": "D126: hashed by the 2026-11-11 bulk pass (or later without a passing ledger line); triaged in build/integ2/d126 (frame-UB, budget, x87, float, source bugs)"
-  },
-  "0x002de790": {
-   "modes": {
-    "msvc": {
-     "code": "a61152d29b13",
-     "accepted": "2026-11-18T23:06:13",
-     "by": "unproven-seed"
-    },
-    "wine": {
-     "code": "df909a7521c7",
      "accepted": "2026-11-18T23:06:13",
      "by": "unproven-seed"
     }
@@ -1146,21 +1031,6 @@
    },
    "why": "D126: hashed by the 2026-11-11 bulk pass (or later without a passing ledger line); triaged in build/integ2/d126 (frame-UB, budget, x87, float, source bugs)"
   },
-  "0x0031b230": {
-   "modes": {
-    "msvc": {
-     "code": "9359a19f83ce",
-     "accepted": "2026-11-18T23:06:13",
-     "by": "unproven-seed"
-    },
-    "wine": {
-     "code": "2a1a8da1e0d0",
-     "accepted": "2026-11-18T23:06:13",
-     "by": "unproven-seed"
-    }
-   },
-   "why": "D126: hashed by the 2026-11-11 bulk pass (or later without a passing ledger line); triaged in build/integ2/d126 (frame-UB, budget, x87, float, source bugs)"
-  },
   "0x00334960": {
    "modes": {
     "wine": {
@@ -1182,5 +1052,5 @@
    "why": "D126: hashed by the 2026-11-11 bulk pass (or later without a passing ledger line); triaged in build/integ2/d126 (frame-UB, budget, x87, float, source bugs)"
   }
  },
- "total": 131
+ "total": 117
 }

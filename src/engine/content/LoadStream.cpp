@@ -2,6 +2,7 @@
 // object 0x00263f30..0x00265bf0 (kind game, layer engine, confidence medium), dominant class content::LoadStream
 #include "tree_prelude.h"
 #include "compat/ptr.h"
+#include "compat/hulk_vslot.h"   // (wprove1) 0x00264050
 #include "decls/loaders.h"
 #include "decls/data/engine/audio.h"
 #include "decls/data/engine/content.h"
@@ -429,16 +430,23 @@ void Copy_263fd0::F(void* dst, void* src, unsigned n, int mode) {
 
 
 // 0x00264050 FUN_00264050 (105 B): equivalent/0x00264050.cpp
-// sym: ?FUN_00264050@Reader@fn_fa1126e6@@QAEXPAX@Z @df4c877e83b1 @w8ec67ce6e27b
+// sym: ?FUN_00264050@Reader@fn_fa1126e6@@QAEXPAX@Z @61e6568d8509 @w63a2bcc18d39 @v8b98e7a1a69a
 // STATUS: equivalent (tools/equiv.py level 3: 3000 inputs, branch coverage 4/4)
 // FUN_00264050 @ 0x00264050
+// vclass: +0x24 .?AUIFile@core@@ (GetGranularity, no words) file is the stream's +8, which only FUN_00264310 writes: thunk_FUN_002710d0 (0x002710d0) opens a core::IFile into it (0x002644d0 and 0x00264430 call FUN_00264310)
 void Reader::FUN_00264050(void* dest) {
     if (offset >= size)
         return;
     unsigned int n = chunk;
     if (offset + n >= size) {
         int rest = size - offset;
-        file->Read(dest, (int)FUN_0026fd50(rest, file->GetGranularity()), 1);
+        // (wprove1) the file's vftable is loaded once, before GetGranularity; Read goes through that table with the
+        // file re-read after the rounding call (old table, new object: hulk_vslot.h)
+        ContentStreamFile* f = file;
+        void* const* vt = *(void* const* const*)f;
+        int g = f->GetGranularity();
+        int m = (int)FUN_0026fd50(rest, g);
+        (file->*hulk_slot<void (ContentStreamFile::*)(void*, int, int)>(vt, 3))(dest, m, 1);
         filled = rest;
         offset = offset + rest;
         return;

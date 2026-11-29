@@ -2,6 +2,7 @@
 // object 0x002bf100..0x002bfad0 (kind game, layer engine, confidence high), dominant class pure3d::ImageFont
 #include "tree_prelude.h"
 #include "compat/ptr.h"
+#include "compat/hulk_vslot.h"   // (wprove1) 0x002bf4f0
 #include "decls/loaders.h"
 #include "decls/data/engine/content.h"
 #include "gen/pure3d.h"
@@ -466,7 +467,7 @@ namespace pure3d { struct ImageFont { char pad0[0x2c]; int fallback; char pad30[
 namespace fn_fae89b52 {
 
 // 0x002bf4f0 pure3d::ImageFont::vfunc_17 (388 B): equivalent/0x002bf4f0.cpp
-// sym: ?FUN_002bf4f0@ImageFont_2bf4f0@fn_fae89b52@@QAEXPAUCanvas@2@HHPBGI@Z @cee9dedc6859 @w11235f86717a
+// sym: ?FUN_002bf4f0@ImageFont_2bf4f0@fn_fae89b52@@QAEXPAUCanvas@2@HHPBGI@Z @0fcaa5b719db @w2089f748617f @vf485551fefb3
 // STATUS: equivalent (tools/equiv.py level 3: 4989 inputs, branch coverage 22/22)
 // pure3d::ImageFont::vfunc_17 @ 0x002bf4f0
 void ImageFont_2bf4f0::FUN_002bf4f0(Canvas *canvas, int x, int y, const unsigned short *str, unsigned int flags)
@@ -476,7 +477,10 @@ void ImageFont_2bf4f0::FUN_002bf4f0(Canvas *canvas, int x, int y, const unsigned
         Items_2bf4f0 *it = items;
         int n = it->vfn14();
         for (int i = 0; i < n; i++) {
-            canvas->vfn15(i, it->vfn17(i));
+            // (wprove1) canvas's vftable is loaded before the item call (hulk_vslot.h)
+            void* const* vt = *(void* const* const*)canvas;
+            int item = it->vfn17(i);
+            (canvas->*hulk_slot<void (Canvas::*)(int, int)>(vt, 15))(i, item);
         }
     }
     int off = 0;

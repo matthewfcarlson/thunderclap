@@ -2,6 +2,7 @@
 // object 0x002de230..0x002dee20 (kind game, layer engine, confidence high), dominant class pure3d::ImageConverter
 #include "tree_prelude.h"
 #include "compat/ptr.h"
+#include "compat/hulk_vslot.h"   // (wprove1) 0x002de250
 #include "decls/loaders.h"
 #include "decls/data/engine/pure3d/prop.h"
 #include "gen/pure3d.h"
@@ -282,7 +283,7 @@ void __fastcall FUN_002de240(void* self) {
 
 
 // 0x002de250 pure3d::ImageConverter::vfunc_1 (309 B): equivalent/0x002de250.cpp
-// sym: ?vfunc_1@ImageConverter@fn_f9c3d788@@UAEPAVTexture@2@PAUImage@2@_N@Z @29a8f2592261 @w466f3f130ab0
+// sym: ?vfunc_1@ImageConverter@fn_f9c3d788@@UAEPAVTexture@2@PAUImage@2@_N@Z @29a8f2592261 @wbe122cef20ac @vc054dc0d6ca1
 // STATUS: equivalent (tools/equiv.py level 3: 96 inputs, branch coverage 23/24, incomplete)
 // pure3d::ImageConverter::vfunc_1 @ 0x002de250
 Texture *ImageConverter::vfunc_1(Image *img, bool flag)
@@ -312,7 +313,10 @@ Texture *ImageConverter::vfunc_1(Image *img, bool flag)
 
     if (tex) {
         Surface_2de250 *s = tex->surface;
-        vfunc_7(img, s->s13(0, 0));
+        // (wprove1) this's vftable is loaded before the surface call (hulk_vslot.h)
+        void* const* vt = *(void* const* const*)this;
+        int r = s->s13(0, 0);
+        (this->*hulk_slot<void (ImageConverter::*)(Image *, int)>(vt, 7))(img, r);
         s->s14(0);
         Source_2de250 *src = (Source_2de250 *)FUN_00344e74(img, 0, DAT_004d098c, DAT_004d09a8, 0);
         if (src) {
@@ -502,20 +506,20 @@ extern "C" void FUN_002de6c0(unsigned short* destination, void * format, void * 
 
 
 // 0x002de790 FUN_002de790 (286 B): equivalent/0x002de790.cpp
-// sym: _FUN_002de790 @a61152d29b13 @wdf909a7521c7
+// sym: _FUN_002de790 @0f55e0a647f2 @w27e9fc9a1996 @v41831413fcbe
 // STATUS: equivalent (tools/equiv.py level 3: 52 inputs, branch coverage 14/14)
 // FUN_002de790 @ 0x002de790
 // equiv-conv: FUN_002de790 eax ebx stack
+#if !defined(HULK_COMPAT_CRT)   // (native builds: include/compat/crt.h)
+extern "C" void *__cdecl memcpy(void *, const void *, unsigned int);
+#endif
 extern "C" void __cdecl FUN_002de790(unsigned char* destination, void * format, const unsigned* source)
 {
  unsigned rows = ((volatile PixelFormat_2de790 *)format)->height;
  if (((volatile PixelFormat_2de790 *)format)->directCopy) {
   unsigned bytes = ((volatile PixelFormat_2de790 *)format)->width * 4;
   while (rows--) {
-   unsigned words = bytes / 4;
-   unsigned* out = (unsigned*)destination;
-   const unsigned* in = source;
-   while (words--) *out++ = *in++;
+   memcpy(destination, source, bytes);   // (wprove1) the original's inline rep movsd / rep movsb (MSVC 7.1 /Oi)
    bytes = ((volatile PixelFormat_2de790 *)format)->width * 4;
    source = (const unsigned*)((const unsigned char*)source + bytes);
    destination += ((volatile PixelFormat_2de790 *)format)->pitch;

@@ -1243,7 +1243,7 @@ void CWeaponCollisionAction_1c770::FUN_0001c770(Source_1c770* src, float radius)
 
 
 // 0x0001c9b0 CWeaponCollisionAction::vfunc_8 (1263 B): equivalent/0x0001c9b0.cpp [wrapped: conflict: CWeaponCollisionAction]
-// sym: ?vfunc_8@CWeaponCollisionAction@fn_0001c9b0@@UAE_NH@Z @617e77f8a73a @w7436412580c3
+// sym: ?vfunc_8@CWeaponCollisionAction@fn_0001c9b0@@UAE_NH@Z @617e77f8a73a @w8a467c8d00dc @v71b8e66e0f9f
 namespace fn_0001c9b0 {
 // STATUS: equivalent (tools/equiv.py level 3: 20138 inputs, branch coverage 81/84, incomplete)
 // CWeaponCollisionAction::vfunc_8 @ 0x0001c9b0
@@ -1342,7 +1342,7 @@ bool CWeaponCollisionAction::vfunc_8(int a1)
 
     if (b28) {
         Mat_1c9b0 *sm = &src->mat;
-        float r25 = cfg->scale * 0.25f;
+        hulk_freg r25 = cfg->scale * 0.25f;   // (wprove1) kept in st: the original rounds once, at the store
         f.tc.x = xf.pos.x;
         f.tc.y = xf.pos.y;
         f.s0 = (float)(r25 + r25);
@@ -1358,9 +1358,9 @@ bool CWeaponCollisionAction::vfunc_8(int a1)
         f.tin.z = 0.0f;
         sm->FUN_0022c2b0(&f.tin, &f.pp);
         xf.FUN_0022c2b0(&f.tin, &f.q);
-        double ex = f.pp.x - f.q.x;
-        double ey = f.pp.y - f.q.y;
-        double ez = f.pp.z - f.q.z;
+        double ex = (double)f.pp.x - f.q.x;   // (wprove1) differences kept in st, never rounded to float
+        double ey = (double)f.pp.y - f.q.y;
+        double ez = (double)f.pp.z - f.q.z;
         f.s4 = (float)sqrt(ez * ez + ey * ey + ex * ex);
         double len2 = sqrt((double)f.d0.z * f.d0.z + (double)f.d0.y * f.d0.y + (double)f.d0.x * f.d0.x);
         double maxd = len2;
