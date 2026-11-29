@@ -41,7 +41,12 @@
  *   tuning (bk_tune, HULK_BREAK_TUNE) sets the damage by hit type, the neighbours' shares, explosions and the collapse.
  *   The runner's other passes follow the masks too (run/app/break_view.h: the far field, decals, night lights).
  *
- * Not yet (docs/destructible-buildings.md §8): saving (2e); missions don't know (3a).
+ * - wbreak4 (3a): a running mission's own buildings (what its data handler file places on, in or against them) take no
+ *   damage, and those damaged before it started are restored at its start; buildings beside a spawn, checkpoint or
+ *   mission marker never collapse; during a mission a collapse waits while a character other than a Hulk is in or on
+ *   the building (break_mission.c). The row's value 2 (dev_break's "Missions Too") lets missions break theirs.
+ *
+ * Not yet (docs/destructible-buildings.md §8): saving (2e).
  *
  * Knobs: HULK_BREAK_LOG=1 (index, entries, removals, collapses, rebuilds, binds; the state hash every 300 updates), 2
  * (also query statistics and the main actor's place); HULK_BREAK_TEST=F[:G[:X:Y:Z]] (tests): from present F the building
@@ -65,6 +70,7 @@
 #include "../host/sim.h"
 #include "break_geom.h"
 #include "break_index.h"
+#include "break_mission.h"
 
 #define GAME_STATE __attribute__((section("hulk_game_state")))
 void hulk_wasm_quality_apply(int what, int value);     /* gfx.c */
@@ -96,6 +102,8 @@ void hulk_wasm_quality_apply(int what, int value);     /* gfx.c */
 #define MAXV 24000
 #define MAX_PENDING 64
 #define HP_FULL 192              /* a cell's hit points (3), in sixty-fourths */
+#define BKF_DUE 1u               /* (bk_dmg flags) a collapse is due: started once break_mission.c's rules allow it */
+#define BKF_RUBBLE_NOW 2u        /* (with BKF_DUE: a test knob's rubble at once) */
 #define BIN_X 32
 #define BIN_Y 16
 #define BIN_Z 32
@@ -152,7 +160,7 @@ static float fall_time(const bk_grid* g) {
 }
 
 typedef struct {                 /* a damaged building */
-    uint16_t used, loc, bid, pad;
+    uint16_t used, loc, bid, flags;  /* flags (wbreak4): BKF_DUE a collapse is due (waiting for its rules) */
     uint32_t bhash;              /* the index building's hash (a check) */
     int32_t state;
     float collapse_t;
@@ -216,6 +224,13 @@ static int from_frame(void) {
     return f;
 }
 static int active(void) { return G.on && (int)SIM->frame >= from_frame(); }
+/* (wbreak4) the missions' policy: 1 protect (the row's On), 2 missions break theirs too (the row's value 2;
+ * HULK_BREAK_MISSIONS=0|1 overrides, tests) */
+static int policy(void) {
+    static int v = -2;
+    if (v == -2) v = getenv("HULK_BREAK_MISSIONS") ? atoi(getenv("HULK_BREAK_MISSIONS")) : -1;
+    return v == 0 ? 2 : v == 1 ? 1 : G.on == 2 ? 2 : 1;
+}
 static int show_mode(void) {
     static int v = -1;
     if (v < 0) v = getenv("HULK_BREAK_SHOW") ? atoi(getenv("HULK_BREAK_SHOW")) : 0;
@@ -740,6 +755,12 @@ static void unbind(bk_room* R) {
     if (R->used && R->bound && ok(R->sd)) {
         *(uint32_t*)PTR(R->sd + SD_VERTS) = R->orig_verts;
         *(uint32_t*)PTR(R->sd + SD_FACES) = R->orig_faces;
+        /* (wbreak4: a room put back while its mesh lives, a restore: the query caches must not keep faces of ours) */
+        if (ok(R->mesh) && rd(R->mesh + CM_SD) == R->sd) {
+            uint32_t id = rd(MESH_COUNTER) + 0x3d70000u;
+            *(uint32_t*)PTR(MESH_COUNTER) = id;
+            *(uint32_t*)PTR(R->mesh + CM_VERSION) = id;
+        }
     }
     R->used = R->bound = 0;
     R->sd = R->mesh = 0;
@@ -882,8 +903,41 @@ static void support(bk_dmg* D, const bk_grid* g, const uint32_t* solid) {
         blog("hulk: break: update %u: building %d.%d: %d unsupported cells fall\n", G.updates, D->loc, D->bid,
                 fell);
 }
+/* (wbreak4) a due collapse starts unless break_mission.c's rules hold it: never one beside a spawn, checkpoint or
+ * mission marker (it stays due: holes only), and during a mission not while a character other than a Hulk is in or on
+ * the building (it waits); 1 when it started */
+static int try_collapse(bk_dmg* D, const bk_grid* g) {
+    if (D->state != BK_STANDING || !(D->flags & BKF_DUE)) return 0;
+    const bki_index* x;
+    const bki_building* b = building(D, &x);
+    if (!b) return 0;
+    if (bkm_nocollapse(D->loc, D->bid)) {
+        if (log_level() && !(D->flags & 4u))
+            blog("hulk: break: update %u: building %d.%d never collapses (a spawn, checkpoint or mission marker)\n",
+                 G.updates, D->loc, D->bid);
+        D->flags |= 4u;
+        return 0;
+    }
+    float at[3];
+    if (bkm_in_mission() && bkm_character_in(&b->f, 1.5f, at)) {
+        if (log_level() && !(D->flags & 8u))
+            blog("hulk: break: update %u: building %d.%d's collapse waits: a character at %.1f %.1f %.1f\n", G.updates,
+                 D->loc, D->bid, (double)at[0], (double)at[1], (double)at[2]);
+        D->flags |= 8u;
+        return 0;
+    }
+    D->state = BK_COLLAPSING;
+    D->collapse_t = (D->flags & BKF_RUBBLE_NOW) ? fall_time(g) : 0;
+    D->flags = 0;
+    D->version++;
+    return 1;
+}
 static void check_collapse(bk_dmg* D, const bk_grid* g, const uint32_t* solid) {
     if (D->state != BK_STANDING) return;
+    if (D->flags & BKF_DUE) {
+        try_collapse(D, g);
+        return;
+    }
     int base = 0, base_gone = 0, all = 0, gone = 0;
     for (int c = 0; c < ncells_of(g); c++) {
         if (!bk_bit(solid, c)) continue;
@@ -894,9 +948,8 @@ static void check_collapse(bk_dmg* D, const bk_grid* g, const uint32_t* solid) {
         if (y < 2) base++, base_gone += r;
     }
     if ((base && (float)base_gone >= tune()->base * (float)base) || (all && (float)gone >= tune()->all * (float)all)) {
-        D->state = BK_COLLAPSING;
-        D->collapse_t = 0;
-        D->version++;
+        D->flags |= BKF_DUE;
+        if (!try_collapse(D, g)) return;
         if (log_level())
             blog("hulk: break: update %u: building %d.%d collapses (%d of %d ground cells, %d of %d gone)\n",
                     G.updates, D->loc, D->bid, base_gone, base, gone, all);
@@ -935,6 +988,14 @@ static int entry_of(int loc, int bid, uint32_t bhash, int make) {
         if (!G.dmg[e].used && fr < 0) fr = e;
     }
     if (!make || fr < 0) return -1;
+    if (bkm_protected(loc, bid)) {        /* (wbreak4: the running mission needs it) */
+        static uint32_t s_said_hash, s_said;
+        if (s_said_hash != bkm_hash()) s_said_hash = bkm_hash(), s_said = 0;
+        if (log_level() && s_said++ < 40)
+            blog("hulk: break: update %u (present %u): building %s.%d is protected: the mission needs it\n", G.updates,
+                 SIM->frame, bki_loc_name(loc), bid);
+        return -1;
+    }
     bk_dmg* D = &G.dmg[fr];
     memset(D, 0, sizeof *D);
     D->used = 1, D->loc = (uint16_t)loc, D->bid = (uint16_t)bid, D->bhash = bhash, D->seq = ++G.seq;
@@ -1003,6 +1064,7 @@ static void blast(const bk_blast* X) {
     for (int i = 0; x && i < x->nb; i++) {
         const bki_building* b = &x->b[i];
         const bk_grid* g = &b->g;
+        if (bkm_protected(loc, i)) continue;            /* (wbreak4) */
         float lo[3], hi[3];
         for (int a = 0; a < 3; a++) lo[a] = g->o[a], hi[a] = g->o[a] + g->c[a] * (float)g->n[a];
         int meets = 1;
@@ -1056,7 +1118,7 @@ static void process_hits(void) {
         bk_dmg* D = &G.dmg[e];
         const bki_index* x;
         const bki_building* b = building(D, &x);
-        if (!b || D->state != BK_STANDING) continue;
+        if (!b || D->state != BK_STANDING || bkm_protected(D->loc, D->bid)) continue;
         const uint32_t* solid = bki_solid(x, b);
         /* the first solid standing cell behind the hit */
         int target = -1;
@@ -1329,8 +1391,7 @@ static int test_hit(const float* at, int collapse, int foot_first) {
             memcpy(H->p, at, 12);
             process_hits();
         }
-        if (collapse && G.dmg[e].state == BK_STANDING)
-            G.dmg[e].state = BK_COLLAPSING, G.dmg[e].collapse_t = 0, G.dmg[e].version++;
+        if (collapse && G.dmg[e].state == BK_STANDING) G.dmg[e].flags |= BKF_DUE, try_collapse(&G.dmg[e], &x->b[k].g);
         return 1;
     }
     /* (the wall's own normal: outward) */
@@ -1343,8 +1404,8 @@ static int test_hit(const float* at, int collapse, int foot_first) {
     }
     if (collapse) {
         int e = hit_entry(best_mesh, best_face, 3);
-        if (e >= 0 && G.dmg[e].state == BK_STANDING) {
-            G.dmg[e].state = BK_COLLAPSING, G.dmg[e].collapse_t = 0, G.dmg[e].version++;
+        const bki_building* cb = e >= 0 ? building(&G.dmg[e], 0) : 0;
+        if (cb && G.dmg[e].state == BK_STANDING && (G.dmg[e].flags |= BKF_DUE, try_collapse(&G.dmg[e], &cb->g))) {
             if (log_level())
                 blog("hulk: break: test: update %u: building %d.%d collapses\n", G.updates, G.dmg[e].loc,
                         G.dmg[e].bid);
@@ -1370,8 +1431,8 @@ static void test_knob(void) {
     if (gcol >= 0 && !G.test_collapsed && SIM->frame >= (uint32_t)gcol) {
         G.test_collapsed = 1;
         for (int e = 0; e < BK_TABLE; e++)
-            if (G.dmg[e].used && G.dmg[e].state == BK_STANDING) {
-                G.dmg[e].state = BK_COLLAPSING, G.dmg[e].collapse_t = 0, G.dmg[e].version++;
+            if (G.dmg[e].used && G.dmg[e].state == BK_STANDING && building(&G.dmg[e], 0) &&
+                (G.dmg[e].flags |= BKF_DUE, try_collapse(&G.dmg[e], &building(&G.dmg[e], 0)->g))) {
                 if (log_level())
                     blog("hulk: break: test: update %u (present %u): building %d.%d collapses\n", G.updates,
                             SIM->frame, G.dmg[e].loc, G.dmg[e].bid);
@@ -1434,9 +1495,10 @@ static void test_knob(void) {
                 if (e < 0) break;
                 done++;
                 if (mc) {
-                    if (G.dmg[e].state == BK_STANDING)
-                        G.dmg[e].state = BK_COLLAPSING, G.dmg[e].collapse_t = mc == 2 ? fall_time(g) : 0,
-                        G.dmg[e].version++;
+                    if (G.dmg[e].state == BK_STANDING) {
+                        G.dmg[e].flags |= BKF_DUE | (mc == 2 ? BKF_RUBBLE_NOW : 0u);
+                        try_collapse(&G.dmg[e], g);
+                    }
                     continue;
                 }
                 /* (a hole: the solid cells of the middle columns' lower half) */
@@ -1496,6 +1558,30 @@ static void test_knob(void) {
     }
 }
 
+/* (wbreak4) a protected building damaged before its mission started: its entry goes (its rooms rebuilt without it,
+ * or put back), so the mission finds it whole; 1 when it had an entry */
+static int restore_building(int loc, int bid) {
+    int e = entry_of(loc, bid, 0, 0);
+    if (e < 0) return 0;
+    for (int s = 0; s < BK_ROOMS; s++) {
+        bk_room* R = &G.room[s];
+        if (!R->used) continue;
+        int j = 0;
+        while (j < R->ndmg && R->dmg[j] != e) j++;
+        if (j == R->ndmg) continue;
+        memmove(&R->dmg[j], &R->dmg[j + 1], sizeof R->dmg[0] * (size_t)(R->ndmg - j - 1));
+        R->ndmg--;
+        if (!R->ndmg) unbind(R);
+        else if (R->bound) rebuild(R);
+    }
+    if (log_level())
+        blog("hulk: break: update %u (present %u): building %s.%d restored for the mission (state %d)\n", G.updates,
+             SIM->frame, bki_loc_name(loc), bid, G.dmg[e].state);
+    memset(&G.dmg[e], 0, sizeof G.dmg[e]);
+    memset(G.checked, 0, sizeof G.checked);
+    return 1;
+}
+
 /* -------------------------------------------------------------------------------------------- per update */
 static uint32_t state_hash(void) {
     uint32_t h = 2166136261u;
@@ -1510,6 +1596,7 @@ static uint32_t state_hash(void) {
     for (int s = 0; s < BK_ROOMS; s++)
         if (G.room[s].used) h = (h ^ (uint32_t)G.room[s].room ^ (uint32_t)G.room[s].nrep << 12) * 16777619u;
     h = (h ^ G.props_broken ^ G.props_ended << 16) * 16777619u;
+    h = (h ^ bkm_hash()) * 16777619u;          /* (wbreak4: the mission's sets) */
     return h;
 }
 static void watch(void) {        /* (HULK_BREAK_LOG=2 before HULK_BREAK_FROM: where the replay is) */
@@ -1526,9 +1613,11 @@ static void watch(void) {        /* (HULK_BREAK_LOG=2 before HULK_BREAK_FROM: wh
 }
 void hulk_wasm_break_update(int frame, float dt) {
     (void)frame;
+    bkm_timeline();                             /* (wbreak4: logs only, the row on or off) */
     if (G.on && !active()) watch();
     if (!active()) return;
     G.updates++;
+    bkm_update(game_loc(), policy(), restore_building);   /* (wbreak4: the running mission's sets) */
     test_knob();
     process_hits();
     int here = game_loc();
@@ -1538,6 +1627,7 @@ void hulk_wasm_break_update(int frame, float dt) {
         const bki_index* x;
         const bki_building* b = building(D, &x);
         if (!b) continue;
+        if (D->state == BK_STANDING && (D->flags & BKF_DUE)) try_collapse(D, &b->g);     /* (wbreak4: a waiting one) */
         if (D->state == BK_COLLAPSING) collapse_step(D, &b->g, bki_solid(x, b), dt);
         if (D->rub_version != D->version) rubble_heights(D, &b->g, bki_solid(x, b));
     }
@@ -1575,20 +1665,22 @@ void hulk_wasm_break_update(int frame, float dt) {
                 s_rebuilds ? s_rebuild_ms / s_rebuilds : 0.0);
 }
 
-/* the setting (port_settings.c dev_break): off puts every room's own arrays back and forgets the buildings */
+/* the setting (port_settings.c dev_break: 0 off, 1 on, 2 missions break theirs too): off puts every room's own arrays
+ * back and forgets the buildings */
 void hulk_wasm_break_apply(int value) {
     if (!value && G.on) {
         for (int s = 0; s < BK_ROOMS; s++) unbind(&G.room[s]);
         for (int e = 0; e < BK_TABLE; e++) G.dmg[e].used = 0;
     }
     if (!value) {
+        bkm_reset();
         G.npending = 0;
         G.nblasts = 0;
         memset(G.props, 0, sizeof G.props);
         memset(G.seen, 0, sizeof G.seen);
         memset(G.checked, 0, sizeof G.checked);
     }
-    G.on = value != 0;
+    G.on = value;                               /* (wbreak4: 1 protect missions' buildings, 2 missions break too) */
 }
 
 /* ---------------------------------------------------------------------------------------- to the runner */
@@ -1642,7 +1734,18 @@ void hulk_wasm_break_flush(void) {
             if (!len) break;
             n += len, nb++;
         }
-        if (show_mode()) {
+        if (show_mode() == 2 && here >= 0 && bki_get(here)) {
+            /* (wbreak4) the running mission's protected (0x40000000) and no-collapse (0x20000000) buildings */
+            const bki_index* x = bki_get(here);
+            for (int k = 0; k < x->nb && k < BKM_BITS && nb < BK_MAX_RECORDS; k++) {
+                uint32_t fl = (bkm_protected(here, k) ? 0x40000000u : 0u) | (bkm_nocollapse(here, k) ? 0x20000000u : 0u);
+                if (!fl || entry_of(here, k, 0, 0) >= 0) continue;
+                uint32_t len = put_record(w + n, BLOCK_WORDS - n, (uint32_t)k | BK_SHOW << 16 | 0x80000000u | fl, x,
+                                          &x->b[k], 0);
+                if (!len) break;
+                n += len, nb++;
+            }
+        } else if (show_mode()) {
             /* every indexed building of the rooms the queries saw lately, by its number (picture only) */
             static uint8_t sent[0x10000 / 8];
             memset(sent, 0, sizeof sent);
@@ -1655,7 +1758,9 @@ void hulk_wasm_break_flush(void) {
                 for (int k = 0; k < x->nb && nb < BK_MAX_RECORDS; k++) {
                     if (sent[k >> 3] >> (k & 7) & 1 || !reaches(x, &x->b[k], room)) continue;
                     sent[k >> 3] |= (uint8_t)(1u << (k & 7));
-                    uint32_t len = put_record(w + n, BLOCK_WORDS - n, (uint32_t)k | BK_SHOW << 16 | 0x80000000u, x,
+                    uint32_t fl = (bkm_protected(CR->loc, k) ? 0x40000000u : 0u) |
+                                  (bkm_nocollapse(CR->loc, k) ? 0x20000000u : 0u);
+                    uint32_t len = put_record(w + n, BLOCK_WORDS - n, (uint32_t)k | BK_SHOW << 16 | 0x80000000u | fl, x,
                                               &x->b[k], 0);
                     if (!len) break;
                     n += len, nb++;

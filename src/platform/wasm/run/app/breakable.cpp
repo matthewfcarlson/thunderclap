@@ -74,6 +74,7 @@ constexpr int kMaxB = BK_MAX_RECORDS;
 struct Building {
     bool present = false, show = false;   // show: a HULK_BREAK_SHOW record (coloured by its number, never cut)
     uint32_t key = 0;
+    uint32_t tint = 0;                     // (wbreak4) a show record's mission flags: 0x40000000 protected, 0x20000000 never collapses
     int state = 0;
     bk_foot foot = {};
     std::vector<uint32_t> fbits;
@@ -166,6 +167,7 @@ class BreakPass final : public rm::Pass {
                 memset(oldRemoved, 0, sizeof oldRemoved);
             B.present = true;
             B.key = key;
+            B.tint = r[1] & 0x60000000u;
             B.show = (r[1] & 0x80000000u) != 0;
             B.hash = r[2];
             B.gridHash = gh;
@@ -599,7 +601,9 @@ class BreakPass final : public rm::Pass {
                         hit = b;
                 if (hit >= 0 && m_b[hit].show && c.v.size() + 3 <= 60000) {
                     // (HULK_BREAK_SHOW: the triangle in its building's colour, its baked light kept)
-                    uint32_t col = showColour(m_b[hit].key & 0xffff);
+                    // (wbreak4: the mission's protected buildings red, those that never collapse orange)
+                    uint32_t col = (m_b[hit].tint & 0x40000000u) ? 0xff2020u : (m_b[hit].tint & 0x20000000u) ? 0xffa000u
+                                                                                                    : showColour(m_b[hit].key & 0xffff);
                     for (int k = 0; k < 3; k++) {
                         SinkVertex v = t[k];
                         uint32_t a = v.colour0, o = a & 0xff000000u;

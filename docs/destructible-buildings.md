@@ -1,4 +1,4 @@
-# Destructible buildings (wbreak1, D258 stage 1: feasibility and a prototype; wbreak2: stage 2a/2b; wbreak3: 2c/2d/2f)
+# Destructible buildings (wbreak1, D258 stage 1: feasibility and a prototype; wbreak2: stage 2a/2b; wbreak3: 2c/2d/2f; wbreak4: 3a)
 
 The user's goal (D258): ideally every building in the city can be destroyed. Sections 1-8 are stage 1: how the game
 represents buildings and how its collision is queried, what can be hooked to cut and replace geometry and collision,
@@ -7,10 +7,13 @@ plan for stage 2 (every building, persistence) and stage 3 (polish, mission prot
 original breaks things (smart props, decals) is [destruction.md](destruction.md) 1.1-1.6; this page does not repeat it.
 Section 9 is stage 2a/2b (wbreak2): a building index per location and storage for any number of damaged buildings; it
 replaces the prototype's flood fill and two slots (sections 3.1, 3.9 and 7.1-7.2 describe what it replaced). Section 10
-is stage 2c/2d/2f (wbreak3): everything drawn follows the damage, props on a broken part break, and the tuning.
+is stage 2c/2d/2f (wbreak3): everything drawn follows the damage, props on a broken part break, and the tuning. Section 11
+is stage 3a (wbreak4): missions stay finishable (a running mission's buildings are protected, restored at its start;
+no collapse onto spawns and mission markers or onto a mission's characters), and why the player row waits (11.5).
 
-Remastered only: the row is a developer row (off in faithful sessions, replays and tests unless pinned), it changes the
-game, so it is per session, and with it off play3's records are unchanged (section 6).
+Remastered only: the row is a developer row (`dev_break`: Off / On / Missions Too since wbreak4; off in faithful
+sessions, replays and tests unless pinned), it changes the game, so it is per session, and with it off play3's records
+are unchanged (sections 6, 11.4).
 
 ## 1. How buildings are represented
 
@@ -210,13 +213,13 @@ Estimates are one lane, as wdest0's table (destruction.md 6) counts them.
 
 | step | content | size |
 |---|---|---|
-| 3a | mission protection: a list per mission of buildings that must stand (objectives, trigger volumes `<prop>_tv`, scripted climbs, spawn points), from the missions' scripts and data handlers (names and volumes, paraphrased into build/ data); protected buildings take decals only | 1-2 weeks |
+| 3a | **done (wbreak4, §11: from the mission's data handler file at run time, no list)** mission protection: a list per mission of buildings that must stand (objectives, trigger volumes `<prop>_tv`, scripted climbs, spawn points), from the missions' scripts and data handlers (names and volumes, paraphrased into build/ data); protected buildings take decals only | 1-2 weeks |
 | 3b | the look: Voronoi-cut cells (the cell boundaries jittered per building, the same in module and runner), textured insides (floors, rebar, ceiling slabs), broken edges taking the facade's texture | 2-3 weeks |
 | 3c | the collapse: structural (a floor without support below falls as a slab and breaks on landing), lumps as simulated bodies in the game's own physics through the smart-prop spawner (wdest0 B2), dust clouds and camera shake by the game's own effects | 2-3 weeks |
 | 3d | AI and streaming: patrol paths across rubble (ray checks), the despawn and streaming budgets with rubble, clean-up crews (destruction.md 4.4) | 1 week (crews 3-4 more) |
 
-The decisions to take with the user: whether missions may break their buildings at all (3a), and whether broken
-buildings persist across saves (2e) or only for a session.
+The decisions to take with the user: whether missions may break their buildings at all (3a: built as a switch,
+default protect, §11), and whether broken buildings persist across saves (2e) or only for a session.
 
 ## 9. Stage 2a/2b: the building index and the damage table (wbreak2)
 
@@ -479,3 +482,124 @@ which could be an objective, a trigger volume or a scripted climb), the 2e decis
 a player who saves), and the look of the cut (3b: box-shaped holes, the rubble's flat slabs at a footprint's edge). Props
 break but do not tumble off a roof (3c). The proposal: after 3a, a remastered-only Gameplay row "Breakable Buildings
 (Experimental)", off by default.
+
+## 11. Stage 3a: missions stay finishable (wbreak4)
+
+Files: src/platform/wasm/gfx/break_mission.c / .h (new: the mission's sets), gfx/breakable.c (the rules applied, the
+restore, the policy), port_settings.c (`dev_break`'s third choice), tools/wasm_port.py (one more entry hook),
+run/app/breakable.cpp (the protected buildings' tint). The policy is a switch (D258 leaves it open): **protect** (the
+default: `dev_break` On) or **Missions Too** (`dev_break` 2: missions break theirs as well; `HULK_BREAK_MISSIONS=0|1`
+overrides in tests). The native harness build/wbreak4/harness (break_index.c + break_mission.c with `BKM_TEST`, stubs
+in bkm_test_stubs.h) prints any mission's sets from the disc.
+
+### 11.1 What a mission depends on
+
+Every mission has a data handler file, `art/missions/<id>/<id>.dh` (text: `object TYPE NAME` and `attr` lines), which
+the game's level load hands the data-handler manager (FUN_00088940 -> World +0x48 FUN_001faf70; a retry or a mission
+swap in place reloads it through FUN_001cd410). It places everything the mission's scripts name by place: locators
+(the Hulk's spawn, enemy and vehicle spawns, cameras, objective and checkpoint spots, landing pads), state props
+(objectives to break or defend, health pickups, generators, cargo), patrol paths (control points), volumes (trigger
+volumes and whole sub-mission areas) and effects. The location's own file (`art/locations/<loc>/<stem>.dh`) holds the
+city's mission start markers (`cNmN_mission_start`, many on roofs), jump spots and hint volumes. Nothing is committed:
+the module reads the player's art.rcf (the RCF directory, the name hash FUN_002673d0), parses the file in host memory
+(a function of the disc) and keeps the result in game state. The files' z runs the other way (game z = -file z).
+
+| item | protects (policy protect, while the mission runs) | never collapses (every policy) |
+|---|---|---|
+| locator, state prop, effect | above the street (1.5 units over the foot): over the footprint within 2 units, from the ground - 2 to the roof + 6; at the street: inside the footprint itself | a spawn, checkpoint, mission start or respawn (by its name) within 3 units of the footprint |
+| patrol path point | as a locator, within 1 unit | - |
+| volume | one of at most 40 x 40 units meeting the footprint above the street (a sub-mission's area volume, up to 330 units, protects nothing) | - |
+
+Sets found (native harness build/wbreak4/harness = the module's numbers): c00m01 1 building, c01m00 1, c01m01 8
+(electric fences' compounds, a landing pad, a trigger volume's two blocks), c01m02 17 (the Division HQ tower and its
+neighbours with the map icon and enemy spawns, roof props: AC units, generators, flood lights; the roof the Hulk spawns
+on), c01m03 5 (the heli landing roof, the ending spot, a roof health pickup, the bio building), c01m04 15 (the roofs the
+soldiers stand on), c10m21 2, c02m01 (outskirts) 17. Downtown's location file keeps 14 buildings from collapsing (the
+roofs with side-mission start markers, the hub spawns).
+
+### 11.2 When a mission runs
+
+play3's timeline (`HULK_BREAK_LOG=1`, the row off: `hulk: break: mission: present N: cNNmNN state S progress "..."`):
+every mission starts with a level load of its data (the scenario manager's state, World +0x2c +0x0c, goes 2 then 0);
+it ends with state 3 (success), 5 (a hand-over to an interlude such as c00m10) or 1 (failed: a retry reloads the data,
+state 2 then 0). After a story mission's success the city is free roam **with that mission's data still loaded**: the
+game-flow manager (*0x004dd6ec +0x38: +0x80 chapter, +0x84 mission) keeps its number, the state goes back to 0 and its
+progress (the manager's table at +0x158: 100 entries of a FUN_002672f0 name hash and a 16-byte text) says "complete";
+a save loaded into free roam loads the last mission's data with its progress already "complete". So a mission runs
+from the load of its data (the entry hook on FUN_001faf70 records which, game state) while the game flow's mission is
+that one, its state is 0 or 2, its progress was not "complete" when it loaded and its state has not reached 1, 3 or 5
+since (c00m01's progress turns "complete" one update after its start, so the progress at load time is the test).
+
+| play3 (null presents) | mission | runs |
+|---|---|---|
+| 570 - 8,717 | c00m01 desert tutorial | success |
+| 8,878 - 13,018 | c00m02 | (hand-over) |
+| 13,023 - 13,088 | c01m10 church interlude | success |
+| 13,320 - 17,372 | c01m00 | |
+| 17,377 - 22,688 | c01m01 | success; free roam to 26,652 (c10m21 23,347 - 24,564 with a retry at 23,634) |
+| 26,657 - 30,600 | c01m02 | success; c00m10 interlude 33,213 - 34,545 |
+| 36,071 - 50,680 | c01m03 | a retry at 43,016; success |
+| 52,177 - | c01m04 | (play4: success at Metal present 63,731; c01m05 66,606 - 76,097 with a retry; c02m00; c02m01 77,485 - 89,589) |
+
+### 11.3 The rules
+
+- **Protected** (policy protect, a running mission): a hit or an explosion never starts or adds to a protected
+  building's damage (the damage entry is refused, `building ... is protected: the mission needs it`); the game's own
+  hit effects (decals, debris, sounds) still happen.
+- **Restored at the mission's start:** a protected building with a damage entry (damaged in free roam or by an earlier
+  mission) loses it when the set is made: the entry is dropped, its rooms are rebuilt without it (or given back their
+  own arrays, with a fresh query-cache stamp), so the mission finds the building whole; the runner drops its record and
+  draws the original. A start is a level load, so the change is hidden by the load. Smart props that 2d broke on it stay
+  broken (the game's own prop state).
+- **Never collapse:** a building beside a spawn, checkpoint or mission marker keeps standing whatever it took (holes,
+  floors falling, but no collapse and no rubble mound over the marker); its collapse stays due.
+- **Characters:** while a mission runs a due collapse waits while a character of the actor manager (World +0x20: +0x0c
+  count, +0x10 ids, the registry World +0x44, FUN_00059c10) other than a Hulk stands in or on the building (footprint +
+  1.5 units, ground - 1 to roof + 3); it starts the update the building is clear. Holes still open under them (they fall,
+  as the Hulk does), which traps nobody: only the rubble mound encloses.
+- **Free roam:** nothing is protected; the no-collapse set stays (the loaded mission's spawns and the location's
+  mission markers).
+- **State:** the mission's key, the policy, whether it runs, the two bit sets (4,096 buildings each) and their hash are
+  in hulk_game_state, made again when the mission, the location, the policy or "runs" changes (`hulk: break: mission
+  ...: N buildings protected ..., M never collapse, K restored; ... set H`); the set's hash is part of the state lines'
+  hash that peers and rollbacks compare. `HULK_BREAK_LOG=2` names each protected building's item; `HULK_BREAK_SHOW=2`
+  sends the protected buildings (red) and the never-collapsing ones (orange) to the runner as show records.
+- **Never call the game from a per-update check:** a call from the update's hook (ff_call_this) writes the game's dead
+  stack, which code reading uninitialised locals then sees; a call made only when a host-side static says so (a log on a
+  change) differs between co-op peers and desynced them. The progress is read from the table, not through
+  gfm_GetMissionProgressSimple.
+
+### 11.4 Checks (wbreak4)
+
+| check | result | job |
+|---|---|---|
+| play3 to 60,000, null renderer, row off, `HULK_BREAK_LOG=1`, against a HEAD control (15969ce96, job 113315) | records identical ("no divergence", 0 diverged tags) | 113371, the landed code (also 113363, 113336, 113325, 113319) |
+| the mission timeline, row off: play3 (null) and play4 to 91,500 (Metal) | §11.2's table; play4's own records `records_ok` | 113336, 113347 |
+| restore across a mission start: play3 from 26,600 (`HULK_BREAK_NATURAL=0`), at the last free-roam update (present 26,652) b217 takes a hole, b195 starts to collapse, b143 takes a hole; c01m02's data loads at 26,654 | at 26,657 c01m02 runs with 17 protected, **3 restored** (states 0, 1, 0); the records match the reference to 27,600 (only its known transients): the restored world is the original | 113372, the landed code (also 113359) |
+| the same with Missions Too (`dev_break=2`) | c01m02 runs with 0 protected, 0 restored; the damage stays and the Hulk's path leaves the recording at 26,832 | 113374 |
+| rollbacks across that start: `HULK_ROLLDEEP=26625-26720:10` in the same run | 96 rollbacks of 10 frames, 96 identical (the damage, the load, the set and the restore replay exactly) | 113372, 113359 |
+| HULK_ROLLTEST 250..2,150 across the PRESSSTART->GAME load (c00m01's set made at 1,303) and three holes and collapses (1,900 / 2,000) | identical game hash | 113342 |
+| co-op `coop:3200`, `HULK_COOP_MISPREDICT=5`, holes at 1,700 and collapses at 1,900 (studio) | no desync, 32 checks agreed, 118 / 119 rollbacks; both peers made c00m01's set (1 protected, set 46422d84) and agree on every state line (8f7b4401, 95e55e9d, d66cc799: the set's hash is in them) | 113373, the landed code (also 113357) |
+| (found) co-op tests on **mac2** desync at 1,680 / 1,860 whatever the row: HEAD's build with the row off too (113362), on (113355, 113358), this lane's build with its mission code switched off (113354); on studio the same tests agree (113357, 113352, 113350) | a mac2-only co-op desync in HEAD, not breakable's: open (for the lead) | |
+| Metal, `HULK_BREAK_SHOW=2`, play3 from 13,300 without natural damage | the protected buildings red in c01m01 (21,500) and c01m02 (27,500: the Division HQ tower with its targets; 29,000: the roof the cutscene plays on); records as the reference's known transients | 113361; crops build/wbreak4/crops |
+| natural play (the row on, `HULK_BREAK_FROM` at each mission's start: play3 0, 13,300, 26,600, 36,000; play4 Metal from 57,000) | the recording's inputs leave its path within a few hundred updates of the first damage near the Hulk (a broken wall he would have hit, a building he would have climbed) and the recorded missions are not completed by those inputs; the game kept updating (missions failed and retried: state 1 / 2 and a data reload) except the 36,000 run (below); protected buildings refused 25-40 hits a run and took none (c01m02's HQ neighbours b45 / b69, c01m03's heli roof b601 and bio building b661, c01m04's soldier roofs b1133 / b1159) | 113337-113340, 113360 |
+| pre-damaged world, the next mission played without damage: 30 buildings collapsed 700-1,500 units away (35,000), or 30 holes 0-300 units round the Hulk | the recording keeps its path (only the reference's transients) to 52,000: c01m03 is played and completed as recorded | 113368, 113370 |
+| ... one building collapsed beside the Hulk at 35,000 (or 30 round him, 24,800 / 35,000) | his walk to the next marker leaves the recording's path | 113369, 113345, 113344 |
+| (found, open) two runs on such a path crash later: "arena free of 0x028e5830, not an allocation" at present 50,310 (one or 30 collapses at 35,000, the world handed over at state 5, 47,721) and "game arena corrupt ... size 0x3e99999a" (a float 0.3 over a block header) at 51,660 (natural from 36,000, handed over at 44,467) | **HEAD's build crashes identically** (113364): a stage 2 bug (or a port bug on a path no recording takes), not 3a's; props off changes nothing (113365, 113366); far collapses and holes don't crash | 113345, 113340, 113364-113369 |
+
+A replay cannot judge "finishable" once anything near the Hulk is damaged: its inputs are the original world's. What the
+checks show is that nothing a mission's data places can be damaged while it runs, that damage from before is undone
+exactly at its start, that damage away from the mission's path leaves the recorded mission playable to its end, and that
+the sets are deterministic (rollbacks, a free-run snapshot round trip, co-op peers). Missions finished by hand with the
+row on are the remaining check (a player).
+
+### 11.5 The player row: not yet
+
+The protection is in, but the row stays developer-only: two diverged natural runs corrupt the game arena about 3,000
+presents after the world is handed over (11.4), and HEAD's build does the same, so a stage 2 bug sits under it (the
+room slots' pointer swap and its put-back before SharedData's destructor are the first suspects: a destructor path
+the entry hook on 0x002f3be0 misses, or a SharedData address reused after a heap reset, would hand the game a stale
+array to free). Once that is found: Gameplay Options > Breakable Buildings (Experimental) (`breakable`, Off / On with
+the game's own strings, remastered default Off, remastered-only, per session: port_settings.c changes_game and
+playthrough.py SIM_KEYS; one new string, the label), `dev_break` kept as its developer twin with Missions Too. Caveats a
+player would meet: damage lasts the session only (2e), holes are boxes (3b), props break but don't tumble (3c).

@@ -402,11 +402,12 @@ static port_setting k_settings[] = {
      0, 0, 0, hulk_wasm_traversal_force_fling},
     {"dev_air", "Force Air Control", PS_SCREEN_GAMEPLAY, PS_CHOICE, 4, {0, 1, 2, 3}, {"Off", "I", "II", "III"},
      0, 0, 0, hulk_wasm_traversal_force_air},
-    /* (wbreak1, D258 stage 1; breakable.c, run/app/breakable.cpp, docs/destructible-buildings.md) the walls the Hulk
-     * hits break cell by cell, the collision with them, and a building collapses into rubble: changes the game, per
-     * session; a prototype, so developer mode only */
-    {"dev_break", "Breakable Buildings", PS_SCREEN_GAMEPLAY, PS_CHOICE, 2, {0, 1}, {"Off", "On"}, 0, 0, 0,
-     hulk_wasm_break_apply},
+    /* (wbreak1, D258; breakable.c, run/app/breakable.cpp, docs/destructible-buildings.md) the walls the Hulk hits break
+     * cell by cell, the collision with them, and a building collapses into rubble: changes the game, per session;
+     * developer mode only. On protects a running mission's own buildings (the default policy, wbreak4, §11), Missions
+     * Too lets missions break theirs as well */
+    {"dev_break", "Breakable Buildings", PS_SCREEN_GAMEPLAY, PS_CHOICE, 3, {0, 1, 2}, {"Off", "On", "Missions Too"}, 0,
+     0, 0, hulk_wasm_break_apply},
     {"dev_coop_local", "Co-op Hulks", PS_SCREEN_GAMEPLAY, PS_CHOICE, 3, {1, 2, 3}, {"Off", "2 Hulks", "3 Hulks"},
      1, 1, 0, hulk_wasm_coop_apply},
 };

@@ -4537,3 +4537,21 @@ queue shots, the player's settings, TAA, 1280x960):
 - play3:60000 null records identical to HEAD controls (113041, 113210; final app 113250 vs control 113251: 113254);
   HULK_RM_BIND_CHECK=1 HULK_HUD_RES=2 with rain forced: 0 unbound (113045, 113211); 60 fps shots against a control:
   records identical (113212).
+
+## 2026-11-29: wbreak4, mission protection for breakable buildings (D258 stage 3a)
+
+- What a mission depends on is its data handler file, `art/missions/<id>/<id>.dh` (text; read from the player's art.rcf
+  at run time, nothing committed): locators, state props, patrol paths, volumes, effects with their places. The files'
+  z runs the other way (game z = -file z): the first sets were empty until that flip. docs/destructible-buildings.md §11.
+- Free roam after a story mission is that mission's world: its data stays loaded, the game flow keeps its number, the
+  scenario state goes back to 0 and its progress says "complete". A mission runs from the load of its data until state
+  1 / 3 / 5; "complete" counts only when it held at load time (c00m01's progress turns "complete" one update in).
+- Never call game code from a per-update hook check (ff_call_this of gfm_GetMissionProgressSimple): it writes the dead
+  stack that code reading uninitialised locals sees, and a call gated by a host static (a log on change) desynced co-op
+  peers. Read the table instead.
+- Restoring a protected building at its mission's start is exact: damage at the last free-roam update before c01m02's
+  load, three buildings restored at its start, play3's records then match the reference; 96 of 96 deep rollbacks across
+  the start identical (113359).
+- Open, not this lane's: co-op tests desync on mac2 at 1,680 / 1,860 with HEAD's build, the row off too (113362); and
+  two natural-damage replays that left play3's path crash ~3,000 presents after a world hand-over ("arena free ... not an
+  allocation" / a block header overwritten with 0.3f), HEAD's build identically (113364): the player row waits for it.

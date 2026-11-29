@@ -887,6 +887,9 @@ GFX_APP_HOOKS = {0x000df9e0: "ffh_hulk_app_fe_callback", 0x000f8e70: "ffh_hulk_a
                  # its TU) and the mesh data's deleting destructor SharedData::vfunc_2 (every caller in another TU)
                  0x002fa1f0: "ffh_hulk_app_break_box", 0x00307240: "ffh_hulk_app_break_seg",
                  0x002f3be0: "ffh_hulk_app_break_sd_free",
+                 # (wbreak4) the data-handler manager's file load (a level load's and a mission swap's .dh: the
+                 # mission protection's source; called from 0x00088940's and 0x001cd410's TUs)
+                 0x001faf70: "ffh_hulk_app_break_dh",
                  # the picture's camera (src/platform/wasm/gfx/camera.c, wcam1): the frame's render function (the world,
                  # its display lists, the letterbox; a vftable slot), drawn with the Field of View, Camera Shake and
                  # Photo Mode's camera in the logic view and the view put back after it
