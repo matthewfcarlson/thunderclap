@@ -956,6 +956,17 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   / `HULK_BREAK_TUNE` (play3's world-hit scales: punches 0.5-1.4, landings 1-2, thrown props 0.5-2). Test knobs
   `HULK_BREAK_MANY=F:D0:D1:N[:C[:A]]`, `HULK_BREAK_WALL=F,...`, `HULK_BREAK_PROPS=0`. A Desktop-preset replay pins
   `density=0`, or the path leaves play3 at ~2,160.
+  Mission protection (wbreak4, D258 3a, gfx/break_mission.c, docs/destructible-buildings.md 11): a mission's dependencies
+  are its `art/missions/<id>/<id>.dh` (locators, state props, patrol paths, volumes, effects), read from the player's
+  art.rcf at run time (game z = -file z). A mission runs from the load of its data (entry hook on 0x001faf70, game state)
+  until the scenario state (World +0x2c +0x0c) reaches 1/3/5; free roam after a story mission keeps its data loaded with
+  progress "complete" (flow manager *0x004dd6ec +0x38: +0x80 chapter, +0x84 mission, progress table +0x158), so
+  "complete" counts only at load time. Protected buildings take no damage and are restored at their mission's start;
+  buildings beside spawns, checkpoints and mission markers never collapse; a collapse waits while a non-Hulk character is in
+  or on the building. `dev_break=2` (Missions Too) turns protection off; `HULK_BREAK_MISSIONS=0|1`, `HULK_BREAK_SHOW=2`.
+  Never call game code from a per-update hook check (`ff_call_this` writes the dead stack; a call gated by a host static
+  desynced co-op peers): read the game's tables. Natural-damage replays leave the recording's path: judge missions by
+  protection, restore and determinism checks, not recorded completion.
   Picture's camera (wcam1, gfx/camera.c, docs/photo-mode.md, docs/look.md 8): the frame's render function 0x001c3e10 is
   hooked; write the camera into the logic view 0x004e231c on entry and put it back on return when the matrix and FOV are
   still yours (the view's derived values are recomputed during the render: a whole-0x7c compare never matches). The render
