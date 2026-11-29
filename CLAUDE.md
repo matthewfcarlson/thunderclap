@@ -1291,6 +1291,9 @@ Terms: the *Wine build* is the 32-bit clang image run under Wine (`tools/wine_*.
   captures, RAM dumps, Lua script content, game shader bytes, disassembly listings, game screenshots, checkpoint references (`build/ckpt/*.ckref`). The data files
   are generated locally from the player's own XBE. Never commit `farm/endpoints.json` or `.env.local` (farm/ is gitignored since it was archived). Check
   `git ls-files` and `git diff --cached --stat` before pushing.
+- **No built artifacts in the repo (user, 11-29).** The repository never contains built products: apps, APKs, bundles,
+  binaries, objects, wasm modules, packs or release archives. People build it themselves from source plus their own disc;
+  builds are shared privately (family and friends only), never attached to the repo or its releases.
 - **Clean-room.** Never use or look at leaked source (Simpsons: Hit & Run, which shares the engine) or leaked XDK
   or NVIDIA material. No Microsoft or RAD library code in the tree: XDK, CRT, D3D and Bink are reimplemented from
   their interfaces and the game's call sites, never decompiled. Bink plays through FFmpeg loaded at runtime. GPL
