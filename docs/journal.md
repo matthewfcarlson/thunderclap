@@ -4375,6 +4375,28 @@ queue shots, the player's settings, TAA, 1280x960):
 - Runner CPU outside bgfx::frame: Handheld Performance 60 fps 2.51 -> 1.17 ms/upd, Desktop 2.03 -> 1.57; bgfx::frame
   unchanged, so the in-between present is ~15-25% cheaper, not 2x. Halving it needs picture changes (casters /
   G-buffer once an update) for the lead. docs/performance.md 11.
+## 2026-11-29 wcam1: Field of View, Camera Shake and Photo Mode
+
+- **The picture's camera is the render function's.** 0x001c3e10 (World::Render, the display lists flushed after it,
+  the letterbox bars; a vftable slot, so an entry hook takes every call) draws with the logic view 0x004e231c. An entry
+  hook keeps the view's 0x7c bytes, writes the picture's camera, and puts them back on return when the matrix and field
+  of view are still ours (the derived values after them are recomputed during the render: a whole-0x7c compare never
+  matched, so the first build never put the view back and the camera tag moved at 954).
+- **Render-time camera changes move the simulation.** Particle systems are updated for what is drawn: FOV +30% moved
+  play3's particle tag at 3,622 (then everything), Shake Off at 19,326. Field of View and Camera Shake are therefore
+  per-session rows (`changes_game`), like Draw Distance; at their defaults play3's records are byte-identical to HEAD's.
+- **Camera shake** (CGameCamera::vfunc_35 0x000a97e0) composes its offsets onto pure3d::Camera +0x8c (camera-to-world,
+  current while +0xcc is set): reading that matrix before and after the original gives the unshaken and shaken
+  matrices without calling game code; the view holds exactly the shaken one in 355 of play3's 358 shaken frames.
+- **Photo mode leaves no trace by playing each photo frame twice** (ring.c keyframes at the frame-end switch, as the
+  co-op rollback does): shown with the photo camera, then hidden from the keyframe with the game's camera. Swapping the
+  camera alone left render bookkeeping behind (the null D3D's transforms in the sim block, display-list arena pages: the
+  game hash differed to the end of the run). Twice-played, a scripted run (pause, photo mode, fly, photo, leave,
+  resume) has the same game hash as the run that only paused, every frame from the one after B, and the same game dump
+  at 4,600 (build/wcam1/scripts/photo_hash.sh). netplay.c's frame end must ignore these replays (its own resim logic
+  ended them and the ring restored forever). While the game is paused the renderer's +0xd0/+0xd4 hold the pause
+  menu's blur (0x001c22f0 hands them to the framebuffer effects); a photo frame sets them to rest for its render.
+
 ## 2026-11-28 wsway1: Foliage Wind (D255 item 6)
 
 - Video Options > Foliage Wind (`foliage_wind`, rm::kFoliageWind = 36, Off (Original) / On, remastered default On, off

@@ -418,3 +418,38 @@ grade is the step that sets that mood on the whole picture.
   frames instead of ~10 ms), so these are upper bounds at the level of the noise. The first version's own pass with
   HDR off cost +1.3 ms (removed).
 - Pictures: build/wlook1/png/grade-*.png (Original / Natural / Cinematic at game frames 12,000, 19,000 and 25,000).
+
+## 8. Field of view and camera shake (wcam1; Video Options > Field of View, Camera Shake)
+
+Both rows change only the camera the frame is drawn with (gfx/camera.c). The game's render function 0x001c3e10 (the
+world through World::Render, the display lists flushed after it, the letterbox bars) draws with the logic view
+0x004e231c (the camera-to-world matrix at +0x1c, the horizontal field of view in radians at +0x5c, the "derived values
+stale" flag at +0x6c); an entry hook on it keeps the view's 0x7c bytes, writes the picture's camera in and puts the
+bytes back when it returns (when the matrix and field of view are still the ones written: the derived values after
+them are recomputed during the render; coop.c's local view restores its own copy at World::Render's exit, and then
+ours is left alone). The camera manager, the update's readers of the view (audio listener, ambient despawn, streaming,
+scripts) and the checkpoint records' camera tag see the game camera.
+
+- **Field of View**: Original, +10%, +20%, +30%: the tangent of half the view's field of view scaled by 1.1 / 1.2 /
+  1.3 (the frame shows that much more width and height; Hor+ from Aspect Ratio is kept, since the view's field is the
+  camera's real horizontal one, ComputeRealFOV 0x9f790), capped at 150 degrees, only in play (the game camera active,
+  no letterbox): cutscenes keep their framing. The game culls with the view it draws with, so the wider picture is
+  complete; every runner pass takes its projection from the game's draws (room draws, the template room of the far
+  field, the key light through the inverse view), so they follow.
+- **Camera Shake**: On (Original), Reduced, Off (the Fog row's three strings). CGameCamera::vfunc_35 0x000a97e0 composes
+  six damped sines (translations 0..2, rotations 3..5, this +0xf4 + 16i) onto the camera's camera-to-world matrix
+  (pure3d::Camera +0x8c, current while +0xcc is set; vfunc_21 0x00292e70 sets it). lens.c's hook on it hands the matrix
+  before and after the original to camera.c (read directly, no game code called). When the view holds exactly a
+  shaken matrix of this update the picture takes the matrix before the shake (Off) or 35% of the way to the shaken one,
+  rows re-orthonormalised (Reduced). play3: 355 of 358 shaken frames matched (`HULK_CAM_LOG=1`); the other 3 keep their
+  shake. The game camera, its shake timers, the lens effects' shake word (aberration, foliage blasts) stay the game's.
+
+**Per session.** The render function's own work follows the camera it draws with: particle systems are updated for
+what is drawn, so play3's records move with either row on (113078/113081: FOV +30% the particle tag at 3,622, then
+everything; 113077: Shake Off the particle tag at 19,326), as Draw Distance moves render bookkeeping (D235). Both are
+`changes_game` rows (port_settings.c): replays and recordings pin them, netplay peers share the host's. With both at
+their defaults the records are byte-identical to HEAD's over play3 to 60,000 (113058 vs 113053). Knobs: `HULK_FOV=P`,
+`HULK_SHAKE=N` force them whatever the menus say (tests), `HULK_CAM_LOG=1`.
+
+Photo Mode (docs/photo-mode.md) uses the same hook for its free camera; it plays every photo frame twice so that it
+leaves no trace, which these rows cannot afford for every frame of play.

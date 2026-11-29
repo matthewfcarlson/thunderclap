@@ -345,7 +345,9 @@ static void settled_to(uint32_t s, uint32_t f) {
     if (s > g_hash_last) g_hash_last = s;
     if (g_lines_on && s) lines_flush(s - 1);       /* (a line made after frame x's end used frame x+1's set) */
 }
+int hulk_wasm_photo_replaying(void);            /* camera.c (wcam1): photo mode's hidden replay of a frame */
 int ff_coop_frame_end(void) {
+    if (hulk_wasm_photo_replaying()) return 0; /* (photo mode is never on in a session: its replays are its own) */
     if (ff_replay_active()) {                   /* (recordings and playthroughs: never a session) */
         if (snapstat_at(SIM->frame)) return g_cmd = 3, 1;
         return 0;

@@ -46,6 +46,10 @@ static void apply_render_res(int value) { hulk_wasm_render_res_apply(value); }
 static void apply_aspect(int value) { hulk_wasm_aspect_apply(value); }
 static void apply_fog(int value) { hulk_wasm_fog_apply(value); }
 static void apply_hud_edge(int value) { hulk_wasm_hud_edge_apply(value); }
+void hulk_wasm_fov_apply(int value);                                    /* camera.c (wcam1): the picture's camera */
+void hulk_wasm_shake_apply(int value);
+static void apply_fov(int value) { hulk_wasm_fov_apply(value); }
+static void apply_shake(int value) { hulk_wasm_shake_apply(value); }
 static void apply_draw_distance(int value) {
     hulk_wasm_draw_distance_apply(value);
     hulk_wasm_quality_apply(5, value);            /* (the far field starts beyond it: rm_pass.h kDrawDistance) */
@@ -269,6 +273,15 @@ static port_setting k_settings[] = {
      {"4:3 (Original)", "16:9", "16:10", "21:9", "Match Display"}, 43, 0, 1, apply_aspect},
     {"hud_frame", "HUD Frame", PS_SCREEN_VIDEO, PS_CHOICE, 2, {0, 1}, {"Centred (Original)", "Screen Edges"}, 0, 1, 1,
      apply_hud_edge},
+    /* (wcam1; gfx/camera.c, docs/look.md "Field of view and camera shake") the camera the frame is drawn with, in the
+     * render function: the field of view widened in play (cutscenes keep theirs), the game camera's shake reduced or
+     * taken out of the picture; the game camera, its shakes and the view the update reads stay the game's. The render
+     * function's own work follows the picture's camera (particles: play3's particle tag moves), so both are per
+     * session: replays and tests pin them, netplay peers share them */
+    {"fov", "Field of View", PS_SCREEN_VIDEO, PS_CHOICE, 4, {100, 110, 120, 130}, {"Original", "+10%", "+20%", "+30%"},
+     100, 100, 1, apply_fov},
+    {"shake", "Camera Shake", PS_SCREEN_VIDEO, PS_CHOICE, 3, {0, 1, 2}, {"On (Original)", "Reduced", "Off"}, 0, 0, 1,
+     apply_shake},
     {"hud_res", "HUD Resolution", PS_SCREEN_VIDEO, PS_CHOICE, 2, {0, 1}, {"Render (Original)", "Display"}, 0, 1, 1,
      apply_hud_res},
     {"text_spacing", "Tighter Text Spacing", PS_SCREEN_VIDEO, PS_CHOICE, 2, {0, 1}, {"Off (Original)", "On"}, 0, 1, 1,
@@ -689,7 +702,8 @@ void hulk_settings_load(void) {
  * session, wplay4) the menus leave them at their pinned values, so a session's menu presses replay the same */
 static int changes_game(const port_setting* s) {
     static const char* keys[] = {"aspect", "hud_frame", "draw_distance", "tutorial_skip", "remaster_moves", "developer",
-                                 "text_spacing", "comic_skins", "coop_skin", "density", "military"};
+                                 "text_spacing", "comic_skins", "coop_skin", "density", "military", "fov",
+                                 "shake"};
     for (unsigned k = 0; k < sizeof keys / sizeof keys[0]; k++)
         if (!strcmp(s->key, keys[k])) return 1;
     return is_developer(s);

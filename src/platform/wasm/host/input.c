@@ -19,6 +19,8 @@ FFG(003ebaa3) {         /* XGetDeviceChanges(type, inserted*, removed*): pad cha
     *(uint32_t*)PTR(ARG(2)) = rem;
     RET(ins || rem);
 }
+/* (app builds, wcam1) what the game reads of a pad: gfx/camera.c's Photo Mode keeps it neutral while it flies */
+void ff_pad_filter(uint32_t port, uint8_t* pad18) __attribute__((weak));
 FFG(003eb6e5) {         /* XInputOpen(type, port, slot, parameters) -> handle */
     UNUSED;
     uint32_t port = ARG(1);
@@ -35,6 +37,7 @@ FFG(003eb91f) {         /* XInputGetState(handle, XINPUT_STATE*) */
     if (r >= 0) { RET(r); return; }
     *(uint32_t*)s = SIM->frame;                             /* dwPacketNumber */
     memcpy(s + 4, SIM->pads[port], 18);                     /* XINPUT_GAMEPAD */
+    if (ff_pad_filter) ff_pad_filter(port, s + 4);
     RET(0);
 }
 /* XInputSetState(handle, feedback): the motors are the feedback's words at +0x42 (left, the large one) and +0x44; kept

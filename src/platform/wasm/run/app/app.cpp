@@ -47,10 +47,15 @@ static void cbFatal(const char* file, uint32_t line, uint32_t code, const char* 
     fprintf(stderr, "hulk-app: bgfx fatal %s:%u code %u: %s\n", file, line, code, text);
     exit(3);
 }
-// a screenshot bgfx read back: TGA, 32-bit BGRA, top-left origin (as sdl_platform.cpp's)
+// a screenshot bgfx read back: TGA, 32-bit BGRA, top-left origin (as sdl_platform.cpp's); a photo mode photo (a .png
+// path: run/app/photo.cpp) as its PNG
+extern "C" int hulk_app_photo_write(const char* path, uint32_t w, uint32_t h, uint32_t pitch, uint32_t bgra,
+                                    const void* data, uint32_t yflip);
 static void cbScreenshot(const char* path, uint32_t w, uint32_t h, uint32_t pitch, uint32_t bgra, const void* data,
                          uint32_t yflip)
 {
+    if (hulk_app_photo_write(path, w, h, pitch, bgra, data, yflip))
+        return;
     const uint8_t* px = (const uint8_t*)data;
     FILE* f = fopen(path, "wb");
     if (!f)
@@ -771,6 +776,7 @@ extern "C" void hulk_app_weather_location(uint32_t word);  // run/app/weather.cp
 extern "C" void hulk_app_weather_clock(uint32_t ms);
 extern "C" void hulk_app_rumble_word(uint32_t i, uint32_t word);   // run/app/rumble.cpp (wrumble1)
 extern "C" void hulk_app_break_block(const uint32_t* words, uint32_t n);   // run/app/breakable.cpp (wbreak1)
+extern "C" void hulk_app_photo_word(uint32_t i, uint32_t word);   // run/app/photo.cpp
 void w2c_hulk_gfx_quality(struct w2c_hulk*, u32 what, u32 value)
 {
     if (what == 0x100)                      // (fe_options.c, wmenu2: the menus' scroll arrows, not a settings row)
@@ -793,6 +799,8 @@ void w2c_hulk_gfx_quality(struct w2c_hulk*, u32 what, u32 value)
     }
     if (what == 0x111)                      // (debris.c, wpol2: the game's time moves, not a settings row)
         return hulk_app_debris_moving(value);
+    if (what >= 0x130 && what <= 0x133)     // (camera.c, wcam1: photo mode's words, not settings rows)
+        return hulk_app_photo_word(what - 0x130, value);
     rm::setQuality(what, (int32_t)value);
 }
 // the Texture Pack setting (port_settings.c texture_pack; texpack.cpp): the installed packs, the chosen one

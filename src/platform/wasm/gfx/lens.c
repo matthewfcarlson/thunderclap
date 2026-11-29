@@ -49,8 +49,12 @@ static uint32_t g_shake;               /* this update's shake bits (8..23), host
 /* CGameCamera::vfunc_35 0x000a97e0 (thiscall: the camera's update (arg, dt, unused, draw)): the original, then the
  * shakes it advanced */
 void ffgo_000a97e0(uint32_t, uint32_t, void*, void*);
+void hulk_wasm_shake_pre(uint32_t cam);            /* camera.c (wcam1): the Camera Shake row's matrices */
+void hulk_wasm_shake_post(uint32_t cam);
 void ffh_hulk_app_camera_update(uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    hulk_wasm_shake_pre(ecx);
     ffgo_000a97e0(ecx, edx, st, rb);
+    hulk_wasm_shake_post(ecx);
     if (!ecx) return;
     float tr = 0.0f, rot = 0.0f;
     for (uint32_t i = 0; i < 6; i++) {

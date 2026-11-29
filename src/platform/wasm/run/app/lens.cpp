@@ -26,6 +26,9 @@
 //                            impacts: gfx/lens.c reads the game camera's shakes).
 //   Film Grain               a fine grain weighted to the mid-tones, new each presented frame.
 // Vignette and grain alone are one multiply quad; anything else reads a copy of the scene and writes it back once.
+// Photo Mode (wcam1, run/app/photo.cpp, docs/photo-mode.md) drives the same pass while it is on, whatever the rows say:
+// its blur is the depth of field at a fixed focus (the Hulk, or a distance) with its own aperture, its vignette and
+// grain replace the rows', and its exposure and filter are applied in the composite (u_rmPhoto).
 // Output only: nothing here reads or writes the module's memory (the module hands the cutscene and shake word over).
 #include <math.h>
 #include <stdio.h>
@@ -86,7 +89,7 @@ class LensPass final : public rm::Pass {
             m_force = atoi(e);
     }
     bool any() const { return m_on[0] || m_on[1] || m_on[2] || m_on[3] || m_on[4]; }
-    bool midFrame() const override { return any() && !m_abOff; }
+    bool midFrame() const override { return (any() || rm::photoActive()) && !m_abOff; }
     // the cutscene ease and the shake, once an update (the draws of an update come here once at every display rate)
     void packet(DrawPacket& p) override
     {
@@ -118,9 +121,16 @@ class LensPass final : public rm::Pass {
     {
         if (p.viewMode == 0 && rm::passIsScene(p.pass) && !p.state.blend && p.state.depthWrite)
             m_scene = true;
+        // (wcam1: the frame's camera kept for photo mode's post views: the night lights' pass forgets it at its own
+        // postScene, before ours)
+        if (!m_camKept && rm::photoActive())
+            m_camKept = rm::frameCamera(m_camView, m_camInv, m_camProj);
     }
     void copy(uint16_t pass, const SinkTarget& dst) override
     {
+        if (logOn() >= 4)
+            fprintf(stderr, "hulk-app: lens: copy pass %u dst %u mid %d done %d scene %d\n", pass, dst.texture,
+                    (int)midFrame(), (int)m_done, (int)m_scene);
         if (!active())
             return;
         SinkTarget refr = {kSinkNone, kSinkNone};
@@ -130,8 +140,21 @@ class LensPass final : public rm::Pass {
     }
     void fx(const FxPacket& p) override
     {
+        if (logOn() >= 4)
+            fprintf(stderr, "hulk-app: lens: fx pass %u mid %d done %d scene %d\n", p.pass, (int)midFrame(), (int)m_done,
+                    (int)m_scene);
         if (active())
             run(p.pass);
+    }
+    // (wcam1) photo mode's frames: the game's effects may not come (or come before the scene is drawn): the lens goes
+    // over the finished scene, before the present, in post views
+    void postScene(const rm::Scene&, uint16_t& view) override
+    {
+        if (!rm::photoActive() || m_drawn || m_abOff)
+            return;
+        if (logOn() >= 4)
+            fprintf(stderr, "hulk-app: lens: photo frame at the post views (from %u)\n", view);
+        run(rm::kNoView, &view);
     }
     void frame() override
     {
@@ -141,7 +164,7 @@ class LensPass final : public rm::Pass {
                     "%u on the main actor; cutscene %.2f, impact %.2f\n", m_runs, m_dofRuns, m_flareRuns, m_sunRuns,
                     m_caRuns, m_subjectRuns, m_ramp, m_impact),
                 m_runs = m_dofRuns = m_flareRuns = m_sunRuns = m_caRuns = m_subjectRuns = 0;
-        m_done = m_scene = false;
+        m_done = m_scene = m_camKept = m_drawn = false;
         m_seed = (m_seed + 1) % 977;
     }
     float impact() const { return m_impact; }   // (wsway1: foliage.cpp's blasts)
@@ -227,7 +250,18 @@ class LensPass final : public rm::Pass {
         m_subjectRuns++;
     }
 
-    void run(uint16_t pass)
+    // views for the lens's work: before the game pass `pass`, or (post) the post-scene views from *post on
+    bool views(uint16_t pass, uint16_t* post, int n, uint16_t* v)
+    {
+        if (!post)
+            return rm::viewsBefore(pass, n, v);
+        if (*post + n > rm::kFirstView + rm::kViewCount)
+            return false;
+        for (int i = 0; i < n; i++)
+            v[i] = (*post)++;
+        return true;
+    }
+    void run(uint16_t pass, uint16_t* post = nullptr)
     {
         m_done = true;
         uint32_t fb = kSinkNone, colour = kSinkNone, depth = kSinkNone, samples = 1;
@@ -236,13 +270,27 @@ class LensPass final : public rm::Pass {
         if (fb == kSinkNone || !w || !h)
             return;
         float view[3][4], inv[3][3], proj[16];
-        bool cam = rm::frameCamera(view, inv, proj) && depth != kSinkNone;
+        bool cam = rm::frameCamera(view, inv, proj);
+        if (!cam && m_camKept) {
+            memcpy(view, m_camView, sizeof view), memcpy(inv, m_camInv, sizeof inv), memcpy(proj, m_camProj, sizeof proj);
+            cam = true;
+        }
+        cam = cam && depth != kSinkNone;
         bool hdrFmt = rm::hdrSupported();
+        rm::PhotoLens ph;
+        bool photo = rm::photoLens(ph);
+        float ramp = m_ramp, band = m_band, gain = m_gain, maxR = m_maxR;
         bool dof = m_on[0] && m_ramp > 0.0f && cam && hdrFmt;
         bool flare = m_on[1] && hdrFmt;
         bool ca = m_on[3] && m_impact > 0.0f;
         float vig = m_on[2] ? m_vigK : 0.0f, grain = m_on[4] ? m_grainK : 0.0f;
-        bool copyPath = dof || flare || ca;
+        if (photo) {                    // (wcam1: photo mode's lens, the rows' cutscene depth of field aside)
+            dof = ph.aperture > 0.0f && cam && hdrFmt;
+            ramp = 1.0f, band = 0.03f, gain = ph.aperture, maxR = m_maxR * 2.0f;
+            vig = ph.vignette, grain = ph.grain;
+        }
+        float photoU[4] = {photo ? ph.exposure : 1.0f, photo ? (float)ph.filter : 0.0f, 0, 0};
+        bool copyPath = dof || flare || ca || photoU[0] != 1.0f || photoU[1] != 0.0f;
         if (!copyPath && vig <= 0.0f && grain <= 0.0f)
             return;
         if (!dof)
@@ -263,20 +311,21 @@ class LensPass final : public rm::Pass {
                 return;
         }
         float lens[4][4] = {{0, 0, vig, grain}, {0, 0, 0, 0}, {0, (float)m_seed, aspect, 0},
-                            {m_band, m_gain, (float)w, (float)h}};
+                            {band, gain, (float)w, (float)h}};
         if (cam) {
             lens[1][0] = proj[10], lens[1][1] = proj[11], lens[1][2] = proj[14], lens[1][3] = proj[15];
         }
         if (!copyPath) {
             uint16_t mul = rm::program("vs_rm_quad", "fs_rm_lensmul");
             uint16_t v[1];
-            if (mul == rm::kNoHandle || !rm::viewsBefore(pass, 1, v))
+            if (mul == rm::kNoHandle || !views(pass, post, 1, v))
                 return;
             rm::viewInto(v[0], m_fb, w, h);
             rm::uniform("u_rmLens", &lens[0][0], 4);
             rm::quad(v[0], mul, BGFX_STATE_WRITE_RGB | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_DST_COLOR,
                                                                                BGFX_STATE_BLEND_SRC_COLOR));
             m_runs++;
+            m_drawn = true;
             return;
         }
         uint16_t comp = rm::program("vs_rm_quad", "fs_rm_lens");
@@ -299,11 +348,11 @@ class LensPass final : public rm::Pass {
                       !m_fa.ensure(qw, qh, bgfx::TextureFormat::RGBA16F) ||
                       !m_fb2.ensure(qw, qh, bgfx::TextureFormat::RGBA16F)))
             flare = false;
-        if (!dof && !flare && !ca && vig <= 0.0f && grain <= 0.0f)
+        if (!dof && !flare && !ca && vig <= 0.0f && grain <= 0.0f && photoU[0] == 1.0f && photoU[1] == 0.0f)
             return;
         int n = (dof ? 3 : 0) + (flare ? 4 : 0) + 1;
         uint16_t v[8];
-        if (!rm::viewsBefore(pass, n, v))
+        if (!views(pass, post, n, v))
             return;
         // the scene as it is now, into the copy (a view's blits run before its draws: the first view's)
         bgfx::TextureRegion dst, src;
@@ -316,9 +365,12 @@ class LensPass final : public rm::Pass {
             // the focus: last frame's eased towards this frame's subject (1x1); a new cutscene takes it at once
             int cur = m_fi ^ 1;
             float sub[4] = {0, 0, 0, 0};
-            subject(view, proj, sub);
+            if (photo && ph.focus > 0.0f)       // (a fixed focus: w 2, z the distance; 0: the frame's own subject)
+                sub[0] = sub[1] = 0.5f, sub[2] = ph.focus, sub[3] = 2.0f;
+            else if (!photo)
+                subject(view, proj, sub);
             float dofU[3][4] = {{proj[10], proj[11], proj[14], proj[15]},
-                                {m_focusValid ? 0.18f : 1.0f, m_band, m_gain, m_focusValid ? 0.0f : 1.0f},
+                                {m_focusValid && !photo ? 0.18f : 1.0f, band, gain, m_focusValid && !photo ? 0.0f : 1.0f},
                                 {sub[0], sub[1], sub[2], sub[3]}};
             rm::viewInto(v[k], m_focus[cur].fb, 1, 1);
             rm::texture(0, (uint16_t)depth, point);
@@ -337,13 +389,13 @@ class LensPass final : public rm::Pass {
             rm::uniform("u_rmDofG", g);
             rm::quad(v[k++], prepP, write);
             // the gather
-            float r = m_maxR * (float)hh / 240.0f * m_ramp;
-            float g2[4] = {1.0f / hw, 1.0f / hh, r, m_ramp};
+            float r = maxR * (float)hh / 240.0f * ramp;
+            float g2[4] = {1.0f / hw, 1.0f / hh, r, ramp};
             rm::viewInto(v[k], m_blur.fb, hw, hh);
             rm::texture(0, m_prep.tex, point);
             rm::uniform("u_rmDofG", g2);
             rm::quad(v[k++], gatherP, write);
-            lens[0][0] = m_ramp;
+            lens[0][0] = ramp;
             m_dofRuns++;
         }
         if (flare) {
@@ -392,8 +444,10 @@ class LensPass final : public rm::Pass {
         rm::texture(3, focusTex, point);
         rm::texture(4, flare ? m_fb2.tex : m_copy.tex, lin);
         rm::uniform("u_rmLens", &lens[0][0], 4);
+        rm::uniform("u_rmPhoto", photoU);
         rm::quad(v[k], comp, write);
         m_runs++;
+        m_drawn = true;
     }
 
     // HULK_LENS_AB=N: the lens views off and on in turns of N presented frames (GPU and render thread a frame)
@@ -427,7 +481,8 @@ class LensPass final : public rm::Pass {
 
     int m_on[5] = {0, 0, 0, 0, 0};
     int m_force = 0;
-    bool m_done = false, m_scene = false, m_keyKnown = false, m_focusValid = false;
+    bool m_done = false, m_scene = false, m_keyKnown = false, m_focusValid = false, m_camKept = false, m_drawn = false;
+    float m_camView[3][4], m_camInv[3][3], m_camProj[16];
     uint32_t m_lastUpdate = ~0u;
     float m_ramp = 0, m_impact = 0, m_key[3] = {0, 1, 0};
     // tuning: the focus band and the aperture (lensCoc), the largest radius (half-size px at 480 lines)

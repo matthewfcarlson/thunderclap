@@ -255,6 +255,15 @@ bool windSways(const hulk::pddi::DrawPacket& p);
 void windBind(const hulk::pddi::DrawPacket& p, bool prev = false);
 // lens.cpp's: the camera's heavy shake (0..1; foliage.cpp's blasts around the Hulk)
 float lensImpact();
+// wcam1 (photo.cpp, docs/photo-mode.md): photo mode is on (the game paused on a free camera); photoLens: its lens for
+// lens.cpp (focus distance in world units, 0 the frame's nearest subject, aperture 0 = no blur, the exposure's gain, filter 0..6, vignette and grain
+// strengths); false while photo mode is off
+struct PhotoLens {
+    float focus, aperture, exposure, vignette, grain;
+    int filter;
+};
+bool photoActive();
+bool photoLens(PhotoLens& out);
 
 // app.cpp's (render resolution): the scene target and the frame-sized copies are made again between frames
 void appTargetsChanged();

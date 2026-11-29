@@ -452,6 +452,8 @@ uint32_t hulk_gfx_sink_prepare_pipeline(void* p) { return gi_prepare_pipeline(p)
 /* hud_prompt.c (Brief Move Prompts, wprompt1): while set, the draws the game's front end submits stay in the module
  * (the front end did all its work; only the picture lacks them) */
 extern int hulk_gfx_drop_draws;
+/* camera.c (Photo Mode, wcam1): the HUD and menus withheld while photo mode is on */
+extern int hulk_gfx_photo_drop;
 /* skins.c (wskin2): the instance of the skinned draws that follow (draw_sink.h DrawPacket::instance; vertex programs 1
  * and 2 are the skin programs; gfx_abi.cpp checks both offsets; nobody else tags draws): a co-op Hulk drawn tinted */
 uint64_t hulk_gfx_skin_tag;
@@ -464,7 +466,7 @@ void hulk_gfx_sink_submit_draw(const void* p) {
     if (ff_ring_resim()) {
         extern uint64_t hulk_gfx_resim_draws;
         hulk_gfx_resim_draws++;
-    } else if (!hulk_gfx_drop_draws) gi_submit_draw(p);
+    } else if (!hulk_gfx_drop_draws && !hulk_gfx_photo_drop) gi_submit_draw(p);
 }
 void hulk_gfx_sink_combiner_stats(int32_t* a, int32_t* b, int32_t* c) { gi_combiner_stats(a, b, c); }
 uint32_t hulk_gfx_sink_fx_resources(void) { return gi_fx_resources(); }
@@ -492,6 +494,8 @@ void hulk_wasm_break_flush(void);
 /* the location's word for the runner's weather (weather.c, wrain1; picture only) */
 uint32_t hulk_wasm_weather_location(void);
 uint32_t hulk_wasm_weather_clock(void);
+/* photo mode's words (camera.c, wcam1: gfx_quality 0x130..0x133; picture only) */
+void hulk_wasm_photo_present(void);
 uint64_t hulk_gfx_resim_presents, hulk_gfx_resim_paces, hulk_gfx_resim_draws;   /* (netplay.c's statistics) */
 void hulk_gfx_sink_present(const void* p) {
     if (ff_ring_resim()) {
@@ -517,6 +521,7 @@ void hulk_gfx_sink_present(const void* p) {
     }
     hulk_wasm_debris_flush();                                       /* (app.cpp 0x105..0x10d: not rm::Quality rows) */
     hulk_wasm_break_flush();                                        /* (app.cpp 0x110: a block's address) */
+    hulk_wasm_photo_present();                                      /* (app.cpp 0x130..0x133: not rm::Quality rows) */
     gi_present(p);
 }
 void hulk_gfx_sink_frame(void) { if (!ff_ring_resim()) gi_frame(); }

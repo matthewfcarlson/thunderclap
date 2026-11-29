@@ -257,6 +257,7 @@ void ff_playthrough_switch(void);       /* replay.cpp */
 int ff_playthrough_frame_end(void);
 int ff_coop_frame_end(void) __attribute__((weak));      /* gfx/netplay.c (the app): 1 = a co-op snapshot or restore */
 void ff_coop_switch(void) __attribute__((weak));
+void ff_photo_switch(void) __attribute__((weak));      /* gfx/camera.c (the app, wcam1): photo mode's hidden replays */
 
 static long roll_a = -1, roll_b;
 static int rolltest_on(void) {
@@ -353,6 +354,7 @@ __attribute__((noinline)) void ff_sched_loop(hfiber* f) {
         rolltest();
         ff_playthrough_switch();
         if (ff_coop_switch) ff_coop_switch();
+        if (ff_photo_switch) ff_photo_switch();
         if (frame_switch) ff_ring_switch();     /* (ring.c: keyframes and rollbacks at frame ends) */
         frame_switch = 0;
         f = next_fiber;

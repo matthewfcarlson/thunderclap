@@ -8,6 +8,8 @@ $input v_texcoord0
 //   u_rmLens[1] the depth rows (lensViewZ)
 //   u_rmLens[2] x 1: the flare, y the grain's seed, z the aspect (width / height)
 //   u_rmLens[3] x the focus band, y the aperture, zw the target's size (pixels)
+//   u_rmPhoto x the exposure's gain (1 none), y the filter (wcam1's photo mode: 0 none, 1 black and white, 2 sepia,
+//   3 warm, 4 cool, 5 vivid, 6 noir)
 #include <bgfx_shader.sh>
 // (the lens shaders' shared helpers, copied in each: a new .sh include recompiles every runner shader)
 
@@ -41,6 +43,7 @@ SAMPLER2D(s_rmTex2, 2);
 SAMPLER2D(s_rmTex3, 3);
 SAMPLER2D(s_rmTex4, 4);
 uniform vec4 u_rmLens[4];
+uniform vec4 u_rmPhoto;
 
 // a letterbox bar's row: the scene copy (s_rmTex0) black across it (the game draws the bars before its effects)
 float lensBar(float v)
@@ -79,6 +82,25 @@ void main()
     }
     if (u_rmLens[2].x > 0.5)
         c += texture2DLod(s_rmTex4, uv, 0.0).rgb;
+    c *= u_rmPhoto.x;
+    float filt = u_rmPhoto.y;
+    if (filt > 0.5) {
+        float l = lensLum(c);
+        if (filt < 1.5)
+            c = vec3_splat(l);
+        else if (filt < 2.5)
+            c = vec3(l * 1.07 + 0.02, l * 0.88 + 0.01, l * 0.64);
+        else if (filt < 3.5)
+            c = c * vec3(1.08, 1.0, 0.85);
+        else if (filt < 4.5)
+            c = c * vec3(0.87, 0.98, 1.12);
+        else if (filt < 5.5)
+            c = mix(vec3_splat(l), c, 1.45);
+        else {
+            float k = clamp((l - 0.45) * 1.7 + 0.45, 0.0, 1.0);
+            c = vec3_splat(k * k * (3.0 - 2.0 * k));
+        }
+    }
     float vig = u_rmLens[0].z;
     if (vig > 0.0)
         c *= 1.0 - vig * 0.32 * smoothstep(0.35, 1.05, rr);

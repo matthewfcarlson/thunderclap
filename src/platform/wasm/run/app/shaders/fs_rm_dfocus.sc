@@ -6,7 +6,7 @@ $input v_texcoord0
 // focus in log depth.
 //   s_rmTex0 the scene's depth, s_rmTex1 the last focus (x)
 //   u_rmDof[0] the depth rows (lensViewZ); u_rmDof[1] x the ease (1: take this frame's), w 1: no last focus;
-//   u_rmDof[2] the main actor: xy uv, z his view depth, w 1: in the shot
+//   u_rmDof[2] the main actor: xy uv, z his view depth, w 1: in the shot; w 2: z is the focus (photo mode, wcam1)
 #include <bgfx_shader.sh>
 // (the lens shaders' shared helpers, copied in each: a new .sh include recompiles every runner shader)
 
@@ -60,7 +60,9 @@ void main()
             wsum += w;
         }
     float f = wsum > 0.0 ? sum / wsum : log(zmin);
-    if (u_rmDof[2].w > 0.5) {
+    if (u_rmDof[2].w > 1.5)
+        f = log(max(u_rmDof[2].z, 0.3));
+    else if (u_rmDof[2].w > 0.5) {
         vec2 s = u_rmDof[2].xy;
         float zs = min(lensViewZ(texture2DLod(s_rmTex0, s, 0.0).x, u_rmDof[0]),
                        min(lensViewZ(texture2DLod(s_rmTex0, s + vec2(0.0, 0.03), 0.0).x, u_rmDof[0]),

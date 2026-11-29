@@ -207,7 +207,9 @@ void hulk_wasm_rumble_update(int kind, float dt);  /* rumble.c (wrumble1) */
 void hulk_wasm_density_pre_update(void);
 void hulk_wasm_break_update(int kind, float dt);             /* breakable.c (wbreak1) */
 void hulk_wasm_debris_update(float dt);
+void hulk_wasm_camera_pre_update(void);
 void ffh_hulk_app_update_sim(uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    hulk_wasm_camera_pre_update();             /* camera.c (wcam1): last update's shaken cameras forgotten */
     hulk_wasm_coop_pre_update();               /* coop.c (wcoop1): the local view's camera back first */
     hulk_wasm_traversal_pre_update();          /* traversal.c (wtrav2): the game's camera back before the update */
     hulk_wasm_density_pre_update();            /* density.c (wcrowd1): the character cap */

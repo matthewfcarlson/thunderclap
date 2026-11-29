@@ -133,6 +133,7 @@ static const struct { const char* key; const char* from; } k_borrow[] = {
     {"motion_blur", "hdr"},             /* Off (Original) / On (wblur1) */
     {"debris", "hdr"},                  /* Off (Original) / On (wdebris1) */
     {"foliage_wind", "hdr"},            /* Off (Original) / On (wsway1) */
+    {"shake", "fog"},                   /* On (Original) / Reduced / Off (wcam1) */
 };
 static const char* borrowed_from(int i) {
     for (unsigned k = 0; k < sizeof k_borrow / sizeof k_borrow[0]; k++)
@@ -162,6 +163,7 @@ static const char* game_choice_id(int i, int choice) {
         return choice == 0 ? "TBS_PORT_SHADOWS_1" : "TBS_PORT_SHADOWS_2";
     if (!strcmp(key, "military") && choice > 0)
         return choice == 1 ? "TBS_PORT_DENSITY_1" : "TBS_PORT_DENSITY_2";          /* (More / Lots: density's) */
+    if (!strcmp(key, "fov") && choice == 0) return "TBS_PORT_CHAR_LIGHT_0";       /* (Original: char_light's, wcam1) */
     return 0;
 }
 static void str_id(int i, int choice, char* out, size_t cap) {      /* TBS_PORT_<KEY> / TBS_PORT_<KEY>_<choice> */
