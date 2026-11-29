@@ -1,5 +1,5 @@
-# Style for decompiled sources (matches/, experiments/). Whitespace-only changes can't alter
-# codegen except via __LINE__, so tools/format_matches.py re-verifies every file it touches.
+# Style for decompiled sources (the tree TUs). Whitespace-only changes can't alter codegen except via __LINE__:
+# re-check a formatted TU (tools/tree_tu.py check TU --relocs). tools/format_matches.py was removed 2026-11-29.
 BasedOnStyle: LLVM
 IndentWidth: 4
 ColumnLimit: 110
