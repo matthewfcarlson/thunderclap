@@ -937,6 +937,15 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   (DAT_00555448 + 0x3d70000) after changing its faces. `hulk_game_state` statics sit above 1 GB: a pointer check up to
   ARENA_HI rejects them. The runner gets the cell masks at each present (gfx_quality 0x110, a module address) and cuts room
   draws in `late()` by break_geom.h's rule. Knobs `HULK_BREAK_LOG=1|2`, `HULK_BREAK_TEST=F[:G[:X:Y:Z]]`, `HULK_BREAK_AB=N`.
+  Building index (wbreak2, D258 2a/2b, gfx/break_index.c, docs/destructible-buildings.md 9): the module builds each
+  location's buildings from the player's rooms.rcf at first need (collision catalog, 1-unit height map, 81-unit grey opening
+  for the ground, roof regions merged by shared perimeter, walled/flat/compact filters); host memory only, deterministic,
+  its hash in `HULK_BREAK_LOG` state lines (peers compare it). Downtown's day, dusk and night rooms have bit-identical
+  collision: identify a loaded room by signature within the game's location (CWorldStreamManager's name), never by
+  signature alone. A face or render triangle belongs to a building by break_geom.h `bk_owns` (the point half a unit behind
+  it lies in the footprint). Damage lives in a 256-entry table keyed by (location, building); 20 room slots hold room copies
+  (16.7 MB of hulk_game_state worst case, zero pages until used). The proving ground has no buildings. play3 is in
+  downtown_night 13,315..33,213 (church hub at 13,565 and ~30,000). Knobs `HULK_BREAK_FROM/NATURAL/HITS/SHOW`.
   Picture's camera (wcam1, gfx/camera.c, docs/photo-mode.md, docs/look.md 8): the frame's render function 0x001c3e10 is
   hooked; write the camera into the logic view 0x004e231c on entry and put it back on return when the matrix and FOV are
   still yours (the view's derived values are recomputed during the render: a whole-0x7c compare never matches). The render
