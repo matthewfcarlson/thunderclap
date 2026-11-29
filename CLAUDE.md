@@ -897,6 +897,17 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   ring and flush from `ff_frame_checkpoint`, never while resimulating; a new felt-event source pushes through `push()` with a
   stable identity. gfx_quality words 0x120..0x124 are taken. Pads play the mix on the macOS pad thread, elsewhere on the main
   thread at pad reads and paces; a DualSense gets right-trigger resistance via `SDL_SendGamepadEffect`. `HULK_RUMBLE_LOG=1..3`.
+  Spatial Audio (waudio1, D257c, gfx/audio.c, run/app/audio_spatial.h, docs/audio.md): the game never uses DirectSound3D.
+  radsound's Xbox HAL pans each emitter itself (0x0024d140 from listener *0x004e6200: pos +0, forward +0x18, up +0x24) and
+  hands DirectSound four speaker-bin volumes per mono channel (0x00258f90, SetMixBinVolumes(buffer, channel+0x24)). The
+  module finds the channel's emitter on the HAL's player list (*0x004e5ce0 +0x1c; channel n at player +0x20+4n, emitters
+  +0x64) and sends `aud_spatial` (direction in the listener frame, right = up x forward, distance, gain ratio). The runner
+  renders a positional voice from its bins' power: Headphones = Brown-Duda spherical head (ITD, head shadow, pinna, early
+  reflections, air), Speakers = the game's pan plus air/behind filtering, Original = hulk_audio_render unchanged; the SDL
+  mixer is untouched. A run/app file needing audio.cpp's statics is a `.h` included by audio.cpp (every run/app/*.cpp
+  compiles on its own). Sound-only, each co-op player's own. `ff_audio_restored` also restores each voice's mix bins,
+  spatial data and the HAL's I3DL2 settings (*0x004e5ce0 +0x38). Offline renders: `HULK_AUDIO=2 HULK_AUDIO_FRAMES=A:B
+  HULK_AUDIO_CAPTURE=x.wav` in a play3 test; knobs `HULK_SPATIAL=pinna,er,air,rear,level`, `HULK_AUDIO_LOG=1`.
   Grain without TAA (wlook3): under MSAA or no AA nothing resolves per-pixel noise, so a runner pass never relies on TAA
   to clean it (the reflections' blend gathers >= 1.25 trace texels on Low; AO's rotation is a 4x4 Bayer matrix its 4x4
   blur cancels). With AO on, grass blades draw after it (`rm::grassAfterAo`: an empty world-pass view after the apply);
