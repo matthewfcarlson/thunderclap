@@ -877,7 +877,7 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   read its own target). Puddles and ripples are keyed to world x/z (shaders/rm_weather.sh); `rm::weatherSun()` dims sun
   shadows and light shafts. Test with `HULK_WEATHER=RAIN:WET[:PUDDLES]` (`1:1` soaked, `0:0.6` drying; `HULK_WEATHER_ANY=1`
   anywhere), `HULK_WEATHER_LOG=1`, `HULK_WEATHER_AB=N`. gfx_quality words 0x100..0x111 and 0x120..0x124 are taken (0x10f the weather's clock, 0x110 wbreak1's block, 0x111 debris'
-  time-moves flag): check app.cpp's ranges.
+  time-moves flag; 0x130..0x133 photo mode): check app.cpp's ranges.
   Co-op weather (wweather2, docs/multiplayer.md §24): the schedule's clock is SIM->clock (gfx/weather.c word 0x10f),
   followed between updates by the display clock, and the state is stepped on a 0.25 s grid from an exact anchor (two dry
   slots' 430th second; Always Rain two slots back), so it is a function of (seed, location, row, clock): late joiners,
@@ -892,6 +892,13 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   its vertex `$output`s (rm::program returns kNoHandle silently): a runner fragment shader paired with a shared vertex shader
   repeats its outputs. A runner view touched every frame with nothing drawn costs ~0.3 ms of GPU: set a view up only in
   frames that draw into it.
+  Battery pass (wbatt1, docs/performance.md 12): the light shafts' far map is kept in world space (shadows.cpp: a 1152
+  square of the 1024 texel; only rooms new to it are drawn; redrawn when the far slice leaves the square, the sun turns,
+  or a room in it changes or drops; `HULK_RAYS_FARCACHE=0`, `HULK_FARMAP_AB=N`, `HULK_SHADOW_LOG=1`). Soft particles' cost
+  is their shader, not the depth copy or split (`HULK_SOFT_DBG=1|2|4`): `simple` sprites take `fs_pxsoft_<hash>` (constant
+  stages, shaders/px_soft.sh); a runner program rewrapping the faithful combiner is specialised per combiner key, never
+  the generic one. Measure preset costs by in-run `_AB` lines and draw counts (separate runs on a host differ by up to
+  ~50%); Metal picture pairs pin `weather=0` or `HULK_WEATHER_SEED`.
   Density / Military Response (wcrowd1, D257c, gfx/density.c, docs/density.md): the ambient caps come from the Lua bindings
   0x79370 / 0x79440 / 0x79420 / 0x7abc0 (at most 20 / 20 / pool / 10); heat waves are `cloud` and `strike_team`
   encounter-generator adds (0x1f93e0), in free roam only. CActorManager +0x32c = 9 caps characters (0x2b590 kills
@@ -930,6 +937,16 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   (DAT_00555448 + 0x3d70000) after changing its faces. `hulk_game_state` statics sit above 1 GB: a pointer check up to
   ARENA_HI rejects them. The runner gets the cell masks at each present (gfx_quality 0x110, a module address) and cuts room
   draws in `late()` by break_geom.h's rule. Knobs `HULK_BREAK_LOG=1|2`, `HULK_BREAK_TEST=F[:G[:X:Y:Z]]`, `HULK_BREAK_AB=N`.
+  Picture's camera (wcam1, gfx/camera.c, docs/photo-mode.md, docs/look.md 8): the frame's render function 0x001c3e10 is
+  hooked; write the camera into the logic view 0x004e231c on entry and put it back on return when the matrix and FOV are
+  still yours (the view's derived values are recomputed during the render: a whole-0x7c compare never matches). The render
+  updates particles for what it draws, so any render-time camera change moves play3's records: Field of View and Camera
+  Shake are `changes_game`. A shake is the camera's +0x8c matrix before vs after CGameCamera::vfunc_35 (current while
+  +0xcc is set). Photo Mode (R3 in the pause menu) plays each photo frame twice through the ring (shown with the photo
+  camera, then hidden from the keyframe with the game camera), so it leaves no game state; netplay.c ignores
+  `hulk_wasm_photo_replaying()`. The pause wash is CRenderManager's glow words 0x4e2254..60 and 0x4c3bf0..0c (re-sent when
+  0x4e2264 is set), its motion blur 0x001c16e0. Sink overlay slot 3 is photo mode's help; `hulk_gfx_sink_overlays_hidden`
+  hides every overlay. Knobs `HULK_FOV=P`, `HULK_SHAKE=N`, `HULK_CAM_LOG=1|2`, `HULK_PHOTO=0`, `HULK_PHOTO_DIR`.
   Grain without TAA (wlook3): under MSAA or no AA nothing resolves per-pixel noise, so a runner pass never relies on TAA
   to clean it (the reflections' blend gathers >= 1.25 trace texels on Low; AO's rotation is a 4x4 Bayer matrix its 4x4
   blur cancels). With AO on, grass blades draw after it (`rm::grassAfterAo`: an empty world-pass view after the apply);
