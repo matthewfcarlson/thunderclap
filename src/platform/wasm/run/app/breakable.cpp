@@ -64,9 +64,14 @@ struct Rng {
     float range(float a, float b) { return a + (b - a) * unit(); }
 };
 
+constexpr int kMaxB = BK_MAX_RECORDS;
+
 struct Building {
-    bool present = false;
+    bool present = false, show = false;   // show: a HULK_BREAK_SHOW record (coloured by its number, never cut)
+    uint32_t key = 0;
     int state = 0;
+    bk_foot foot = {};
+    std::vector<uint32_t> fbits;
     uint32_t hash = 0, gridHash = 0;
     bk_grid g = {};
     uint32_t solid[BK_MASKW] = {}, removed[BK_MASKW] = {};
@@ -118,55 +123,72 @@ class BreakPass final : public rm::Pass {
         if (n < 2)
             return;
         m_armed = true;
-        uint32_t nb = w[1] & 0xffu;
-        bool seen[8] = {};
+        uint32_t nb = w[1] & 0xffffu;
+        bool seen[kMaxB] = {};
         const uint32_t* r = w + 2;
-        for (uint32_t b = 0; b < nb && (uint32_t)(r - w) + BK_REC_WORDS <= n; b++, r += BK_REC_WORDS) {
-            int slot = r[0] & 0xff;
-            if (slot >= 8)
+        for (uint32_t b = 0; b < nb && (uint32_t)(r - w) + BK_REC_FIXED <= n && r[0] >= BK_REC_FIXED &&
+                             (uint32_t)(r - w) + r[0] <= n;
+             b++, r += r[0]) {
+            uint32_t key = r[1] & 0x8000ffffu;
+            int slot = -1;
+            for (int i = 0; i < kMaxB && slot < 0; i++)
+                if (m_b[i].present && m_b[i].key == key && !seen[i])
+                    slot = i;
+            for (int i = 0; i < kMaxB && slot < 0; i++)
+                if (!m_b[i].present && !seen[i])
+                    slot = i;
+            if (slot < 0)
                 continue;
             seen[slot] = true;
             Building& B = m_b[slot];
-            if (B.present && B.hash == r[1])
+            if (B.present && B.hash == r[2])
                 continue;
             bk_grid g;
             for (int k = 0; k < 3; k++)
-                memcpy(&g.o[k], &r[2 + k], 4), memcpy(&g.c[k], &r[5 + k], 4);
-            g.n[0] = r[8] & 0xff, g.n[1] = r[8] >> 8 & 0xff, g.n[2] = r[8] >> 16 & 0xff;
-            uint32_t gh = 2166136261u;
-            for (int i = 2; i <= 8; i++)
-                gh = (gh ^ r[i]) * 16777619u;
+                memcpy(&g.o[k], &r[3 + k], 4), memcpy(&g.c[k], &r[6 + k], 4);
+            g.n[0] = r[9] & 0xff, g.n[1] = r[9] >> 8 & 0xff, g.n[2] = r[9] >> 16 & 0xff;
+            uint32_t gh = 2166136261u ^ key;
+            for (int i = 3; i <= 15; i++)
+                if (i != 10)
+                    gh = (gh ^ r[i]) * 16777619u;
             bool fresh = !B.present || B.gridHash != gh;
             uint32_t oldRemoved[BK_MASKW];
             memcpy(oldRemoved, B.removed, sizeof oldRemoved);
             if (fresh)
                 memset(oldRemoved, 0, sizeof oldRemoved);
             B.present = true;
-            B.hash = r[1];
+            B.key = key;
+            B.show = (r[1] & 0x80000000u) != 0;
+            B.hash = r[2];
             B.gridHash = gh;
             B.g = g;
-            B.state = r[0] >> 8 & 0xff;
-            memcpy(B.solid, &r[10], sizeof B.solid);
-            memcpy(B.removed, &r[10 + BK_MASKW], sizeof B.removed);
-            memcpy(B.rub, &r[10 + 2 * BK_MASKW], sizeof B.rub);
+            B.state = r[1] >> 16 & 0xff;
+            memcpy(B.solid, &r[BK_REC_SOLID], sizeof B.solid);
+            memcpy(B.removed, &r[BK_REC_SOLID + BK_MASKW], sizeof B.removed);
+            memcpy(B.rub, &r[BK_REC_SOLID + 2 * BK_MASKW], sizeof B.rub);
+            B.foot.x0 = (int32_t)r[11], B.foot.z0 = (int32_t)r[12];
+            B.foot.w = (int32_t)(r[13] & 0xffff), B.foot.h = (int32_t)(r[13] >> 16);
+            memcpy(&B.foot.ground, &r[14], 4), memcpy(&B.foot.roof, &r[15], 4);
+            B.fbits.assign(r + BK_REC_FIXED, r + r[0]);
+            B.foot.bits = B.fbits.data();
             for (int k = 0; k < 3; k++)
                 B.lo[k] = g.o[k], B.hi[k] = g.o[k] + g.c[k] * (float)g.n[k];
             B.version++;
-            if (fresh)
+            if (fresh && !B.show)
                 buildingColour(B);
             int broke = 0;
             int nc = g.n[0] * g.n[1] * g.n[2];
             for (int c = 0; c < nc; c++)
-                if (bk_bit(B.solid, c) && bk_bit(B.removed, c) && !bk_bit(oldRemoved, c)) {
+                if (!B.show && bk_bit(B.solid, c) && bk_bit(B.removed, c) && !bk_bit(oldRemoved, c)) {
                     breakCell(B, slot, c);
                     broke++;
                 }
             if (logLevel() && (broke || fresh))
-                fprintf(stderr, "hulk-app: break: building %d: state %d, %dx%dx%d cells, %d broke now%s\n", slot,
-                        B.state, g.n[0], g.n[1], g.n[2], broke, fresh ? " (new)" : "");
+                fprintf(stderr, "hulk-app: break: building %d (key %08x): state %d, %dx%dx%d cells, %d broke now%s\n",
+                        slot, key, B.state, g.n[0], g.n[1], g.n[2], broke, fresh ? " (new)" : "");
             m_meshDirty = true;
         }
-        for (int s = 0; s < 8; s++)
+        for (int s = 0; s < kMaxB; s++)
             if (!seen[s] && m_b[s].present) {
                 m_b[s] = Building();
                 m_meshDirty = true;
@@ -315,6 +337,25 @@ class BreakPass final : public rm::Pass {
             return std::tie(vb, ib, first, count, prim) < std::tie(o.vb, o.ib, o.first, o.count, o.prim);
         }
     };
+    static bool triNormal(const SinkVertex* t, float* n)
+    {
+        float e1[3], e2[3];
+        for (int k = 0; k < 3; k++)
+            e1[k] = t[0].pos[k] - t[1].pos[k], e2[k] = t[0].pos[k] - t[2].pos[k];
+        n[0] = e1[1] * e2[2] - e1[2] * e2[1], n[1] = e1[2] * e2[0] - e1[0] * e2[2], n[2] = e1[0] * e2[1] - e1[1] * e2[0];
+        float l = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        if (!(l > 1e-12f))
+            return false;
+        for (int k = 0; k < 3; k++)
+            n[k] /= l;
+        return true;
+    }
+    static uint32_t showColour(uint32_t id)
+    {
+        uint32_t h = hash32(id * 2654435761u + 17u);
+        uint32_t r = 70 + (h & 0xff) * 185 / 255, g = 70 + (h >> 8 & 0xff) * 185 / 255, b = 70 + (h >> 16 & 0xff) * 185 / 255;
+        return b | g << 8 | r << 16;     // (SinkVertex colour0 is ARGB)
+    }
     static bool boxMeets(const float* alo, const float* ahi, const float* blo, const float* bhi)
     {
         for (int k = 0; k < 3; k++)
@@ -459,8 +500,8 @@ class BreakPass final : public rm::Pass {
     bool prepare(Cut& c, const VB& vb, const DrawPacket& p)
     {
         uint32_t gh = 0, ver = 0;
-        for (int i = 0; i < 8; i++)
-            if (m_b[i].present)
+        for (int i = 0; i < kMaxB; i++)
+            if (m_b[i].present && boxMeets(vb.lo, vb.hi, m_b[i].lo, m_b[i].hi))
                 gh = gh * 31u + m_b[i].gridHash + (uint32_t)i, ver = ver * 131u + m_b[i].version;
         if (c.gridHash != gh) {
             // the pieces: every triangle that reaches a building's box (the rest kept whole)
@@ -503,19 +544,35 @@ class BreakPass final : public rm::Pass {
                 if (tri[i] >= vb.v.size() || tri[i + 1] >= vb.v.size() || tri[i + 2] >= vb.v.size())
                     continue;
                 SinkVertex t[3] = {vb.v[tri[i]], vb.v[tri[i + 1]], vb.v[tri[i + 2]]};
+                // the building owning it (break_geom.h bk_owns: the module decides collision faces the same way)
                 int hit = -1;
-                for (int b = 0; b < 8 && hit < 0; b++) {
-                    if (!m_b[b].present)
-                        continue;
-                    float lo[3], hi[3];
-                    for (int k = 0; k < 3; k++) {
-                        lo[k] = std::min(t[0].pos[k], std::min(t[1].pos[k], t[2].pos[k]));
-                        hi[k] = std::max(t[0].pos[k], std::max(t[1].pos[k], t[2].pos[k]));
-                    }
-                    if (boxMeets(lo, hi, m_b[b].lo, m_b[b].hi))
-                        hit = b;
+                float lo[3], hi[3], ctr[3], nrm[3];
+                for (int k = 0; k < 3; k++) {
+                    lo[k] = std::min(t[0].pos[k], std::min(t[1].pos[k], t[2].pos[k]));
+                    hi[k] = std::max(t[0].pos[k], std::max(t[1].pos[k], t[2].pos[k]));
+                    ctr[k] = (t[0].pos[k] + t[1].pos[k] + t[2].pos[k]) / 3.0f;
                 }
-                if (hit < 0 || c.v.size() > 60000) {
+                bool hasN = triNormal(t, nrm);
+                for (int b = 0; b < kMaxB && hit < 0 && hasN; b++)
+                    if (m_b[b].present && boxMeets(lo, hi, m_b[b].lo, m_b[b].hi) && bk_owns(&m_b[b].foot, ctr, nrm))
+                        hit = b;
+                if (hit >= 0 && m_b[hit].show && c.v.size() + 3 <= 60000) {
+                    // (HULK_BREAK_SHOW: the triangle in its building's colour, its baked light kept)
+                    uint32_t col = showColour(m_b[hit].key & 0xffff);
+                    for (int k = 0; k < 3; k++) {
+                        SinkVertex v = t[k];
+                        uint32_t a = v.colour0, o = a & 0xff000000u;
+                        float l = (0.3f * (a >> 16 & 0xff) + 0.59f * (a >> 8 & 0xff) + 0.11f * (a & 0xff)) / 255.0f;
+                        l = 0.35f + 0.65f * std::min(1.0f, l * 1.6f);
+                        for (int ch = 0; ch < 24; ch += 8)
+                            o |= (uint32_t)std::min(255.0f, (float)(col >> ch & 0xff) * l) << ch;
+                        v.colour0 = o;
+                        c.keep.push_back((uint32_t)c.v.size());
+                        c.v.push_back(v);
+                    }
+                    continue;
+                }
+                if (hit < 0 || m_b[hit].show || c.v.size() > 60000) {
                     c.keep.push_back(tri[i]), c.keep.push_back(tri[i + 1]), c.keep.push_back(tri[i + 2]);
                     continue;
                 }
@@ -700,9 +757,9 @@ class BreakPass final : public rm::Pass {
         m_meshDirty = false;
         std::vector<MV> inside, floors, rubble;
         m_rocks.clear();
-        for (int bi = 0; bi < 8; bi++) {
+        for (int bi = 0; bi < kMaxB; bi++) {
             const Building& B = m_b[bi];
-            if (!B.present)
+            if (!B.present || B.show)
                 continue;
             const bk_grid& g = B.g;
             int nc = g.n[0] * g.n[1] * g.n[2];
@@ -945,7 +1002,7 @@ class BreakPass final : public rm::Pass {
         };
         float base[3] = {0.55f, 0.53f, 0.5f};
         for (auto& b : m_b)
-            if (b.present)
+            if (b.present && !b.show)
                 memcpy(base, b.rgb, sizeof base);
         float dark[3] = {base[0] * 0.38f, base[1] * 0.37f, base[2] * 0.36f};
         float flr[3] = {base[0] * 0.55f, base[1] * 0.54f, base[2] * 0.52f};
@@ -1043,7 +1100,7 @@ class BreakPass final : public rm::Pass {
         float p[3], q[4], size, rgb[3];
     };
     bool m_armed = false, m_any = false, m_meshDirty = false;
-    Building m_b[8];
+    Building m_b[kMaxB];
     std::unordered_map<uint32_t, VB> m_vb;
     std::unordered_map<uint32_t, std::vector<uint16_t>> m_ib;
     std::map<CutKey, Cut> m_cuts;

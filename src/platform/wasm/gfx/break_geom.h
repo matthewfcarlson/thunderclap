@@ -77,6 +77,28 @@ static inline int bk_piece_dropped(int state, const int samples[4], int ground, 
     return 0;
 }
 
+/* A building's footprint (wbreak2, the building index, gfx/break_index.c): a bitmap of 1-unit columns in integer world
+ * coordinates (x0, z0, w x h; bit (z - z0) * w + (x - x0)) and the ground and roof heights over it. A surface (a
+ * collision face or a render triangle, by its centroid and unit normal) is the building's when the point half a unit
+ * behind it lies in the footprint and the surface is above the street at the foot (up-facing surfaces 1.5 units above
+ * it) and below the roof. The module (collision) and the runner (picture) decide by the same test. */
+typedef struct {
+    int32_t x0, z0, w, h;
+    float ground, roof;
+    const uint32_t* bits;
+} bk_foot;
+static inline int bk_foot_has(const bk_foot* f, float x, float z) {
+    float fx = x - (float)f->x0, fz = z - (float)f->z0;
+    if (!(fx >= 0.0f) || !(fz >= 0.0f) || fx >= (float)f->w || fz >= (float)f->h) return 0;
+    int ix = (int)fx, iz = (int)fz;
+    return bk_bit(f->bits, iz * f->w + ix);
+}
+static inline int bk_owns(const bk_foot* f, const float* ctr, const float* nrm) {
+    float ny = nrm[1] < 0 ? -nrm[1] : nrm[1];
+    if (ctr[1] < f->ground + (ny > 0.7f ? 1.5f : 0.25f) || ctr[1] > f->roof + 2.0f) return 0;
+    return bk_foot_has(f, ctr[0] - 0.5f * nrm[0], ctr[2] - 0.5f * nrm[2]);
+}
+
 /* the rubble's height at grid corner (x, z) (0..n): the mean of the up to four columns around it (heights in
  * twentieths of a unit, one byte a column), so the pile tapers to the street at the footprint's edge */
 static inline float bk_rubble_corner(const bk_grid* g, const uint8_t* rub, int x, int z) {
@@ -92,13 +114,19 @@ static inline float bk_rubble_corner(const bk_grid* g, const uint8_t* rub, int x
 /* The export block the module hands the runner at a present (gfx_quality 0x110, the block's module address; app.cpp
  * reads it): words
  *   0          the block's length in words
- *   1          the number of buildings
- * then per building:
- *   +0         the slot | the state << 8 | bound << 16 (1: its room is loaded)
- *   +1         the content hash (the runner rebuilds when it changes)
- *   +2..+4     o (float bits), +5..+7 c, +8 n[0] | n[1] << 8 | n[2] << 16
- *   +9         the collapse's progress (float bits, 0..1)
- *   +10..      BK_MASKW words solid, BK_MASKW words removed, BK_NX * BK_NZ / 4 words of rubble heights (bytes) */
-#define BK_REC_WORDS (10 + 2 * BK_MASKW + BK_NX * BK_NZ / 4)
+ *   1          the number of records (| 0x80000000 while the row is on)
+ * then records of variable length:
+ *   +0         the record's length in words
+ *   +1         its key: the damage table entry (or, in HULK_BREAK_SHOW's records, the building's number) | the state << 16
+ *              | 1 << 24 (one of its rooms is bound) | 0x80000000 (a show record: picture only, never broken)
+ *   +2         the content hash (the runner rebuilds when it changes)
+ *   +3..+5     o (float bits), +6..+8 c, +9 n[0] | n[1] << 8 | n[2] << 16, +10 the collapse's progress (0..1)
+ *   +11..+15   the footprint: x0, z0, w | h << 16, ground and roof (float bits)
+ *   +16..      BK_MASKW words solid, BK_MASKW words removed, BK_NX * BK_NZ / 4 words of rubble heights (bytes), then
+ *              the footprint's bits ((w * h + 31) / 32 words) */
+#define BK_SHOW 3               /* (a show record's state) */
+#define BK_REC_SOLID 16
+#define BK_REC_FIXED (BK_REC_SOLID + 2 * BK_MASKW + BK_NX * BK_NZ / 4)
+#define BK_MAX_RECORDS 255
 
 #endif
