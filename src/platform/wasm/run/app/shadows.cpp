@@ -9,6 +9,12 @@
 // caster goes only into the cascades its bounding sphere (its prim buffer's box through its modelview) reaches. The game's own stencil
 // shadow (its volumes' darkening quad) is hidden while this is on. Output only: nothing here reads or writes the
 // module's memory.
+// winterp2 (docs/performance.md 11): at 60/120 fps the casters are drawn at an update's last present and reused by the
+// next update's in-between presents (rm::PresentInfo::reuse; HULK_INTERP_REUSE=0 off): the cascades keep that present's
+// world-space fit (the receivers' and casters' camera-space rows are rebuilt from it at every present, so the atlas and
+// its lookups agree), the world row and the far map stay as drawn, and the objects' row is the objects that did not
+// move over the last two updates (drawn into a static layer, blitted into the row) plus, at every present, the rest
+// (characters, moving props and cars, new draws) where they are now.
 #include "shadows.h"
 
 #include <math.h>
@@ -17,6 +23,7 @@
 #include <string.h>
 
 #include <unordered_map>
+#include <utility>
 
 #include <bgfx/bgfx.h>
 
@@ -24,6 +31,7 @@
 #include "rm_pass.h"
 #include "rm_post.h"
 #include "rays.h"
+#include "reuse.h"
 #include "weather.h"
 
 using namespace hulk::pddi;
@@ -63,6 +71,7 @@ class ShadowPass final : public rm::Pass {
         if (level != m_level)
             fprintf(stderr, "hulk-app: shadows %s\n", level == 0 ? "original" : level == 1 ? "low" : "high");
         m_level = level;
+        m_cacheSerial = 0;
         m_size = level >= 2 ? 2048 : 1024;
         m_cascades = level >= 2 ? 2 : 1;
         if (const char* e = getenv("HULK_SHADOW"))       // (tuning: baked darkening, key light, cascade 0 far, far)
@@ -79,19 +88,39 @@ class ShadowPass final : public rm::Pass {
     void sceneBegin(SinkPass&) override
     {
         m_haveViews = false;
+        m_mode = kFull;
         if (!m_level || m_abOff)
             return;
+        // winterp2: this present's kind
+        const rm::PresentInfo& pi = rm::presentInfo();
+        if (pi.reuse && m_cacheSerial && m_cacheSerial == pi.prev)
+            m_mode = kReuse;
+        else if (pi.update && pi.last)
+            m_mode = kSplit;
+        if (m_mode == kSplit)                            // (the static layer's views run before the atlas's)
+            for (int c = 0; c < m_cascades; c++)
+                if ((m_sviews[c] = rm::newView()) == rm::kNoView) {
+                    m_mode = kFull;
+                    break;
+                }
         int n = 2 * m_cascades;
         for (int i = 0; i < n; i++)
             if ((m_views[i] = rm::newView()) == rm::kNoView)
                 return;
         m_haveViews = true;
-        m_viewsSet = false;
+        m_viewsSet = m_row1Set = false;
         // wrays2: the light shafts' coarse far map (the world's casters only, beyond the cascades' reach)
-        m_farSet = false;
-        m_farOn = rm::raysWantFar(&m_farEnd) && m_farEnd > 0;
+        m_farSet = m_farViewSet = false;
+        if (m_mode == kReuse)
+            m_farOn = m_farCached;
+        else
+            m_farOn = rm::raysWantFar(&m_farEnd) && m_farEnd > 0;
         if (m_farOn && (m_farView = rm::newView()) == rm::kNoView)
             m_farOn = false;
+        if (m_mode == kReuse)
+            m_farSet = m_farOn;                          // (the far map as drawn: farConstants)
+        if (m_mode == kSplit)
+            m_next.begin(pi.update);
     }
     // wperf1: each prim buffer's bounding sphere (object space), for culling casters per cascade
     void vertices(uint32_t sinkBuffer, const SinkVertexData& d) override
@@ -127,7 +156,7 @@ class ShadowPass final : public rm::Pass {
         }
         if (rm::currentGamePass() != m_worldPass)      // (the game's pass: views of ours may split it)
             return;
-        if (p.lighting && p.lights && !m_sunFixed)
+        if (p.lighting && p.lights && !m_sunFixed && m_mode != kReuse)   // (winterp2: the atlas's sun stays)
             sunFrom(p);
         if (m_haveViews && p.viewMode == 0 && !p.state.blend && p.state.depthWrite && p.state.writeMask &&
             !p.state.stencil && p.query == kSinkNone && p.transient == kSinkNone && p.vertexConstants &&
@@ -142,8 +171,24 @@ class ShadowPass final : public rm::Pass {
                     "%.1f culled), sun %.2f %.2f %.2f (%s)\n", m_casts / 300.0, m_worldCasts / 300.0, m_culled / 300.0,
                     m_farCasts / 300.0, m_farCulled / 300.0, m_sun.x, m_sun.y, m_sun.z,
                     m_sunFixed ? "fixed" : m_sunSeen ? "key light" : "default");
+            fprintf(stderr, "hulk-app: shadows: reuse: %u presents reused, %u drew the static layer; %.1f casters "
+                    "a reused present (%.1f skipped)\n", m_nReuse, m_nSplit, m_nReuse ? m_reuseCasts / m_nReuse : 0.0,
+                    m_nReuse ? m_reuseSkips / m_nReuse : 0.0);
             m_casts = m_worldCasts = m_culled = m_farCasts = m_farCulled = 0;
+            m_nReuse = m_nSplit = 0, m_reuseCasts = m_reuseSkips = 0;
         }
+        // winterp2: the record of what this update's last present drew stands for the next update's in-between presents
+        if (m_mode == kSplit && m_ready && m_haveViews && m_atlas.fb != rm::kNoHandle && m_static.fb != rm::kNoHandle) {
+            std::swap(m_rec, m_next);
+            m_cacheSerial = m_rec.serial();
+            m_farCached = m_farOn && m_farSet;
+            m_nSplit++;
+        } else if (m_mode == kReuse && m_ready) {
+            m_nReuse++;
+        } else if (m_mode != kReuse) {
+            m_cacheSerial = 0;
+        }
+        m_mode = kFull;
         m_ready = false;
     }
 
@@ -191,6 +236,11 @@ class ShadowPass final : public rm::Pass {
         m_inv[2][0] = (m[1][0] * m[2][1] - m[1][1] * m[2][0]) * id;
         m_inv[2][1] = (m[0][1] * m[2][0] - m[0][0] * m[2][1]) * id;
         m_inv[2][2] = (m[0][0] * m[1][1] - m[0][1] * m[1][0]) * id;
+        for (int i = 0; i < 3; i++) {       // (winterp2: camera space -> world, for rm::worldOf)
+            for (int j = 0; j < 3; j++)
+                m_invRows[i][j] = m_inv[i][j];
+            m_invRows[i][3] = -(m_inv[i][0] * m_view[0][3] + m_inv[i][1] * m_view[1][3] + m_inv[i][2] * m_view[2][3]);
+        }
         m_tanX = 1.0f / fabsf(c[16]);       // (c4.x, c5.y: the projection's scales)
         m_tanY = 1.0f / fabsf(c[21]);
         m_worldPass = rm::currentGamePass();
@@ -233,19 +283,38 @@ class ShadowPass final : public rm::Pass {
         out[0] = r[0], out[1] = r[1], out[2] = r[2];
         out[3] = o - (r[0] * m_view[0][3] + r[1] * m_view[1][3] + r[2] * m_view[2][3]);
     }
+    // winterp2: a world row (a.P + o) of the cascades' fit, kept from the present that drew the atlas
+    struct Row { V3 a; float o; };
     void compute(const DrawPacket&)
     {
         m_ready = true;
-        if (!m_atlas.ensure((uint32_t)(m_size * m_cascades), (uint32_t)(2 * m_size), bgfx::TextureFormat::D16))
+        uint32_t aw = (uint32_t)(m_size * m_cascades), ah = (uint32_t)(2 * m_size);
+        if (!ensureAtlas(aw, ah)) {
+            m_cacheSerial = 0;
             return;
+        }
+        if (m_mode != kFull && !m_static.ensure(aw, (uint32_t)m_size, bgfx::TextureFormat::D16)) {
+            m_mode = kFull, m_cacheSerial = 0;
+        }
+        if (m_mode != kReuse)
+            fit();
+        place();
+        if (m_mode != kFull && m_haveViews)
+            setViews();
+    }
+    // the cascades' fit around the camera and the sun (world space), and the camera-independent constants
+    void fit()
+    {
         const bgfx::Caps* caps = bgfx::getCaps();
         bool homog = caps && caps->homogeneousDepth, bottom = caps && caps->originBottomLeft;
+        (void)homog;
         float t3[3] = {m_view[0][3], m_view[1][3], m_view[2][3]};
         float zero[3] = {0, 0, 1};
         V3 cam = toWorldDir(t3);
         cam = v3(-cam.x, -cam.y, -cam.z);
         V3 fwd = norm(toWorldDir(zero));
         V3 s = m_sun;
+        m_fitSun = s;
         V3 up = fabsf(s.y) > 0.99f ? v3(1, 0, 0) : v3(0, 1, 0);
         V3 right = norm(cross(up, s)), up2 = cross(s, right);
         float splits[3] = {0.0f, m_cascades > 1 ? m_far0 : 60.0f, m_far1};      // (Low: one cascade to 60)
@@ -259,28 +328,9 @@ class ShadowPass final : public rm::Pass {
             m_R[c] = R;
             float cx = floorf(dot(centre, right) / texel) * texel, cy = floorf(dot(centre, up2) / texel) * texel;
             float zr = R + 250.0f, cz = dot(centre, s);
-            float rx[4], ry[4], rz[4];
-            camRow(v3(right.x / R, right.y / R, right.z / R), -cx / R, rx);
-            camRow(v3(up2.x / R, up2.y / R, up2.z / R), -cy / R, ry);
-            camRow(v3(s.x / (2 * zr), s.y / (2 * zr), s.z / (2 * zr)), (zr - cz) / (2 * zr), rz);
-            // the casters: the sun's clip space in this cascade's square of the atlas (the view's rectangle)
-            for (int j = 0; j < 4; j++) {
-                m_cast[c][0][j] = rx[j];
-                m_cast[c][1][j] = ry[j];
-                m_cast[c][2][j] = homog ? 2.0f * rz[j] - (j == 3 ? 1.0f : 0.0f) : rz[j];
-                m_cast[c][3][j] = j == 3 ? 1.0f : 0.0f;
-            }
-            // the receivers: the atlas's u, v (first row) and the depth
-            float* u = m_consts[4 * c];
-            float* v = m_consts[4 * c + 1];
-            float* d = m_consts[4 * c + 2];
-            float su = 0.5f / m_cascades, ou = (c + 0.5f) / m_cascades;
-            float sv = bottom ? 0.25f : -0.25f;
-            for (int j = 0; j < 4; j++) {
-                u[j] = rx[j] * su + (j == 3 ? ou : 0.0f);
-                v[j] = ry[j] * sv + (j == 3 ? (bottom ? 0.75f : 0.25f) : 0.0f);
-                d[j] = rz[j];
-            }
+            m_wr[c][0] = Row{v3(right.x / R, right.y / R, right.z / R), -cx / R};
+            m_wr[c][1] = Row{v3(up2.x / R, up2.y / R, up2.z / R), -cy / R};
+            m_wr[c][2] = Row{v3(s.x / (2 * zr), s.y / (2 * zr), s.z / (2 * zr)), (zr - cz) / (2 * zr)};
             // wlook1: the receiver's bias for this cascade, from its own texel (a texel of the far cascade is ~5x
             // the near one's) and the surface's slope to the sun (fs_px_stage.sh pxShadow): the normal offset
             // texel x (n0 + n1 sin), the depth bias texel x (b0 + b1 tan) in the cascade's depth units
@@ -300,10 +350,56 @@ class ShadowPass final : public rm::Pass {
             m_farR = R;
             float cx = floorf(dot(centre, right) / texel) * texel, cy = floorf(dot(centre, up2) / texel) * texel;
             float zr = R + 250.0f, cz = dot(centre, s);
+            m_farWr[0] = Row{v3(right.x / R, right.y / R, right.z / R), -cx / R};
+            m_farWr[1] = Row{v3(up2.x / R, up2.y / R, up2.z / R), -cy / R};
+            m_farWr[2] = Row{v3(s.x / (2 * zr), s.y / (2 * zr), s.z / (2 * zr)), (zr - cz) / (2 * zr)};
+            m_farConsts[3][0] = n;                                    // (where the far map takes over)
+            m_farConsts[3][1] = f;
+            m_farConsts[3][2] = 1.5f * texel / (2.0f * zr);          // (the depth bias: a texel and a half)
+            m_farConsts[3][3] = 0.0f;
+        } else {
+            m_farOn = false;
+        }
+        m_consts[8][0] = (float)m_cascades;
+        m_consts[8][1] = splits[1];
+        m_consts[10][0] = bottom ? -0.5f : 0.5f;                     // (the world's row)
+        m_consts[10][3] = 1.0f / (m_size * m_cascades);
+        m_consts[11][0] = splits[m_cascades];
+    }
+    // this present's camera-space rows of the fit: the casters' sun clip space and the receivers' lookups
+    void place()
+    {
+        const bgfx::Caps* caps = bgfx::getCaps();
+        bool homog = caps && caps->homogeneousDepth, bottom = caps && caps->originBottomLeft;
+        for (int c = 0; c < m_cascades; c++) {
             float rx[4], ry[4], rz[4];
-            camRow(v3(right.x / R, right.y / R, right.z / R), -cx / R, rx);
-            camRow(v3(up2.x / R, up2.y / R, up2.z / R), -cy / R, ry);
-            camRow(v3(s.x / (2 * zr), s.y / (2 * zr), s.z / (2 * zr)), (zr - cz) / (2 * zr), rz);
+            camRow(m_wr[c][0].a, m_wr[c][0].o, rx);
+            camRow(m_wr[c][1].a, m_wr[c][1].o, ry);
+            camRow(m_wr[c][2].a, m_wr[c][2].o, rz);
+            // the casters: the sun's clip space in this cascade's square of the atlas (the view's rectangle)
+            for (int j = 0; j < 4; j++) {
+                m_cast[c][0][j] = rx[j];
+                m_cast[c][1][j] = ry[j];
+                m_cast[c][2][j] = homog ? 2.0f * rz[j] - (j == 3 ? 1.0f : 0.0f) : rz[j];
+                m_cast[c][3][j] = j == 3 ? 1.0f : 0.0f;
+            }
+            // the receivers: the atlas's u, v (first row) and the depth
+            float* u = m_consts[4 * c];
+            float* v = m_consts[4 * c + 1];
+            float* d = m_consts[4 * c + 2];
+            float su = 0.5f / m_cascades, ou = (c + 0.5f) / m_cascades;
+            float sv = bottom ? 0.25f : -0.25f;
+            for (int j = 0; j < 4; j++) {
+                u[j] = rx[j] * su + (j == 3 ? ou : 0.0f);
+                v[j] = ry[j] * sv + (j == 3 ? (bottom ? 0.75f : 0.25f) : 0.0f);
+                d[j] = rz[j];
+            }
+        }
+        if (m_farOn) {
+            float rx[4], ry[4], rz[4];
+            camRow(m_farWr[0].a, m_farWr[0].o, rx);
+            camRow(m_farWr[1].a, m_farWr[1].o, ry);
+            camRow(m_farWr[2].a, m_farWr[2].o, rz);
             float sv = bottom ? 0.5f : -0.5f;
             for (int j = 0; j < 4; j++) {
                 m_castFar[0][j] = rx[j];
@@ -314,26 +410,71 @@ class ShadowPass final : public rm::Pass {
                 m_farConsts[1][j] = ry[j] * sv + (j == 3 ? 0.5f : 0.0f);
                 m_farConsts[2][j] = rz[j];
             }
-            m_farConsts[3][0] = n;                                    // (where the far map takes over)
-            m_farConsts[3][1] = f;
-            m_farConsts[3][2] = 1.5f * texel / (2.0f * zr);          // (the depth bias: a texel and a half)
-            m_farConsts[3][3] = 0.0f;
-        } else {
-            m_farOn = false;
         }
+        V3 s = m_fitSun;
         float sunCam[3];
         for (int i = 0; i < 3; i++)
             sunCam[i] = -(m_view[i][0] * s.x + m_view[i][1] * s.y + m_view[i][2] * s.z);
         float l = sqrtf(sunCam[0] * sunCam[0] + sunCam[1] * sunCam[1] + sunCam[2] * sunCam[2]);
-        m_consts[8][0] = (float)m_cascades;
-        m_consts[8][1] = splits[1];
         m_consts[8][2] = m_baked * rm::weatherSun();           // (wrain1: the sun behind the rain's clouds)
         m_consts[8][3] = m_key * rm::weatherSun();
         for (int i = 0; i < 3; i++)
             m_consts[9][i] = l > 0 ? sunCam[i] / l : 0.0f;
-        m_consts[10][0] = bottom ? -0.5f : 0.5f;                     // (the world's row)
-        m_consts[10][3] = 1.0f / (m_size * m_cascades);
-        m_consts[11][0] = splits[m_cascades];
+    }
+    // the atlas: a depth target that is also a blit destination (winterp2: the static layer is blitted into it)
+    bool ensureAtlas(uint32_t w, uint32_t h)
+    {
+        if (m_atlas.tex != rm::kNoHandle && m_atlas.w == w && m_atlas.h == h)
+            return m_atlas.fb != rm::kNoHandle;
+        m_atlas.drop();
+        m_cacheSerial = 0;
+        bgfx::TextureHandle t = bgfx::createTexture2D((uint16_t)w, (uint16_t)h, false, 1, bgfx::TextureFormat::D16,
+                                                      BGFX_TEXTURE_RT | BGFX_TEXTURE_BLIT_DST | BGFX_SAMPLER_U_CLAMP |
+                                                          BGFX_SAMPLER_V_CLAMP);
+        if (!bgfx::isValid(t))
+            return false;
+        bgfx::FrameBufferHandle f = bgfx::createFrameBuffer(1, &t, true);
+        if (!bgfx::isValid(f)) {
+            bgfx::destroy(t);
+            return false;
+        }
+        m_atlas.tex = t.idx, m_atlas.fb = f.idx, m_atlas.w = w, m_atlas.h = h;
+        m_atlas.format = bgfx::TextureFormat::D16;
+        return true;
+    }
+    void viewOf(uint16_t v, uint16_t fb, int x, int y, bool clear)
+    {
+        bgfx::setViewFrameBuffer(v, bgfx::FrameBufferHandle{fb});
+        bgfx::setViewMode(v, bgfx::ViewMode::Sequential);
+        bgfx::setViewRect(v, (uint16_t)(x * m_size), (uint16_t)(y * m_size), (uint16_t)m_size, (uint16_t)m_size);
+        bgfx::setViewClear(v, clear ? BGFX_CLEAR_DEPTH : BGFX_CLEAR_NONE, 0, 1.0f, 0);
+        bgfx::setViewTransform(v, nullptr, nullptr);
+        rm::touch(v);
+    }
+    // winterp2: the views of a present that keeps a static layer (kSplit: it is drawn; kReuse: as drawn): the objects'
+    // row starts as the static layer (a view's blits run before its draws), the world's row is cleared only when drawn
+    void setViews()
+    {
+        if (m_mode == kSplit)
+            for (int c = 0; c < m_cascades; c++)
+                viewOf(m_sviews[c], m_static.fb, c, 0, true);
+        for (int c = 0; c < m_cascades; c++)
+            viewOf(m_views[c], m_atlas.fb, c, 0, false);
+        bgfx::TextureRegion dst, src;
+        dst.init(bgfx::TextureHandle{m_atlas.tex}, 0, 0, (uint16_t)(m_size * m_cascades), (uint16_t)m_size);
+        src.init(bgfx::TextureHandle{m_static.tex}, 0, 0, (uint16_t)(m_size * m_cascades), (uint16_t)m_size);
+        bgfx::blit(m_views[0], dst, src);
+        m_viewsSet = true;
+        if (m_mode == kSplit)
+            row1Views();
+    }
+    void row1Views()
+    {
+        if (m_row1Set)
+            return;
+        m_row1Set = true;
+        for (int c = 0; c < m_cascades; c++)
+            viewOf(m_views[m_cascades + c], m_atlas.fb, c, 1, m_mode != kReuse);
     }
     // a caster: the draw again into the atlas (its row by class), once per cascade
     void cast(const DrawPacket& p)
@@ -346,21 +487,34 @@ class ShadowPass final : public rm::Pass {
                                     "fs_rm_cast");
         if (prog == rm::kNoHandle)
             return;
-        if (!m_viewsSet) {
+        bool world = isWorld(p);
+        // winterp2: what of this draw the atlas already holds (kReuse), or where it goes (kSplit: an object that has
+        // not moved since the last update's last present into the static layer)
+        bool toStatic = false;
+        if (m_mode != kFull) {
+            float w[12];
+            bool placed = rm::worldOf(p, m_invRows, w);
+            uint8_t got = placed ? m_rec.get(rm::presentInfo().prev, rm::drawMatch(), p, w) : 0;
+            if (m_mode == kReuse) {
+                if (got & (world ? kRecWorld : kRecStatic)) {
+                    m_reuseSkips++;
+                    return;
+                }
+                m_reuseCasts++;
+                if (world)
+                    row1Views();
+            } else {
+                toStatic = !world && (got & kRecObject);
+                if (placed)
+                    m_next.put(rm::drawIndex(), p, w,
+                               world ? kRecWorld : (uint8_t)(kRecObject | (toStatic ? kRecStatic : 0)));
+            }
+        } else if (!m_viewsSet) {
             m_viewsSet = true;
             for (int r = 0; r < 2; r++)
-                for (int c = 0; c < m_cascades; c++) {
-                    uint16_t v = m_views[r * m_cascades + c];
-                    bgfx::setViewFrameBuffer(v, bgfx::FrameBufferHandle{m_atlas.fb});
-                    bgfx::setViewMode(v, bgfx::ViewMode::Sequential);
-                    bgfx::setViewRect(v, (uint16_t)(c * m_size), (uint16_t)(r * m_size), (uint16_t)m_size,
-                                      (uint16_t)m_size);
-                    bgfx::setViewClear(v, BGFX_CLEAR_DEPTH, 0, 1.0f, 0);
-                    bgfx::setViewTransform(v, nullptr, nullptr);
-                    rm::touch(v);
-                }
+                for (int c = 0; c < m_cascades; c++)
+                    viewOf(m_views[r * m_cascades + c], m_atlas.fb, c, r, true);
         }
-        bool world = isWorld(p);
         DrawPacket q = p;
         q.pipeline = prog;
         q.query = kSinkNone;
@@ -404,7 +558,7 @@ class ShadowPass final : public rm::Pass {
                 m_culled++;
                 continue;
             }
-            q.pass = m_views[(world ? 1 : 0) * m_cascades + c];
+            q.pass = toStatic ? m_sviews[c] : m_views[(world ? 1 : 0) * m_cascades + c];
             rm::uniform("u_rmCast", &m_cast[c][0][0], 4);
             rm::sinkDraw(q, "shadow casters");
         }
@@ -439,12 +593,12 @@ class ShadowPass final : public rm::Pass {
                 return;
             }
         }
-        if (!m_farSet) {
-            m_farSet = true;
+        if (!m_farViewSet) {
+            m_farSet = m_farViewSet = true;
             bgfx::setViewFrameBuffer(m_farView, bgfx::FrameBufferHandle{m_farMap.fb});
             bgfx::setViewMode(m_farView, bgfx::ViewMode::Sequential);
             bgfx::setViewRect(m_farView, 0, 0, (uint16_t)kFarSize, (uint16_t)kFarSize);
-            bgfx::setViewClear(m_farView, BGFX_CLEAR_DEPTH, 0, 1.0f, 0);
+            bgfx::setViewClear(m_farView, m_mode == kReuse ? BGFX_CLEAR_NONE : BGFX_CLEAR_DEPTH, 0, 1.0f, 0);
             bgfx::setViewTransform(m_farView, nullptr, nullptr);
             rm::touch(m_farView);
         }
@@ -497,6 +651,7 @@ class ShadowPass final : public rm::Pass {
         if (++m_abFrame >= (unsigned)n) {
             m_abFrame = 0;
             m_abOff = !m_abOff;
+            m_cacheSerial = 0;
             if (++m_abTurns % 20 == 0 && m_abN[0] && m_abN[1])
                 fprintf(stderr, "hulk-app: shadows cost: GPU %.3f ms off, %.3f ms on; render thread %.3f / %.3f ms "
                         "(%u / %u frames, %ux%u)\n", m_abGpu[0] / m_abN[0], m_abGpu[1] / m_abN[1],
@@ -513,8 +668,23 @@ class ShadowPass final : public rm::Pass {
     float m_bias[4] = {0.6f, 1.4f, 0.35f, 0.6f};
     bool m_sunFixed = false, m_sunSeen = false;
     V3 m_sun = norm(v3(0.35f, -1.0f, 0.25f));
-    bool m_ready = false, m_haveViews = false, m_viewsSet = false;
+    bool m_ready = false, m_haveViews = false, m_viewsSet = false, m_row1Set = false;
     uint16_t m_views[4];
+    // winterp2: the present's kind, the static layer and its views, the fit kept for the in-between presents, and the
+    // record of the last update's last present (m_rec; m_next is being made)
+    enum Mode { kFull, kSplit, kReuse };
+    enum : uint8_t { kRecObject = 1, kRecStatic = 2, kRecWorld = 4 };
+    Mode m_mode = kFull;
+    rm::Target m_static;
+    uint16_t m_sviews[2];
+    Row m_wr[2][3], m_farWr[3];
+    V3 m_fitSun = norm(v3(0.35f, -1.0f, 0.25f));
+    float m_invRows[3][4] = {};
+    rm::DrawCache m_rec, m_next;
+    uint32_t m_cacheSerial = 0;
+    bool m_farCached = false, m_farViewSet = false;
+    unsigned m_nReuse = 0, m_nSplit = 0;
+    double m_reuseCasts = 0, m_reuseSkips = 0;
     uint16_t m_worldPass = 0;
     float m_view[3][4], m_inv[3][3], m_tanX = 1, m_tanY = 1;
     float m_cast[2][4][4];

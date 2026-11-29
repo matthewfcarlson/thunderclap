@@ -88,6 +88,18 @@ struct HookTimer {
 // HULK_RM_PROF=N (winterp1, development): every N presents, each pass's hook time by hook kind, apart for the
 // recorded update's own presents and the in-between ones of a display rate (interp.cpp), plus the sink's submits
 bool g_rmInBetween;
+// winterp2: the present's kind (interp.cpp) and the replayed draw's place in its stream
+namespace {
+PresentInfo s_presentInfo;
+int32_t s_drawIndex = -1, s_drawMatch = -1;
+bool s_tailPresented;
+}
+void setPresentInfo(const PresentInfo& i) { s_presentInfo = i; }
+const PresentInfo& presentInfo() { return s_presentInfo; }
+void setDrawOrigin(int32_t index, int32_t match) { s_drawIndex = index, s_drawMatch = match; }
+int32_t drawIndex() { return s_drawIndex; }
+int32_t drawMatch() { return s_drawMatch; }
+void tailPresented() { s_tailPresented = true; }
 namespace {
 enum { kPkLate, kPkDraw, kPkPost, kPkOther, kPkKinds };
 int s_prof = -1;
@@ -602,7 +614,10 @@ void submitDraw(const DrawPacket& p)
                 s_tVerts = nullptr, s_tCount = 0;
             return;
         }
+        int32_t di = s_drawIndex, dm = s_drawMatch;     // (winterp2: the kept draws are not this one)
+        s_drawIndex = s_drawMatch = -1;
         heldFlush();
+        s_drawIndex = di, s_drawMatch = dm;
     }
     submitNow(p);
 }
@@ -759,10 +774,17 @@ const SinkPresent* currentPresent() { return s_present; }
 
 // whud1: the tail into the scene target, after the post views (the upscalers read the scene without it): each pass as
 // set (the view its id has, as at once), its draws in a view of its own after the post views (no clear)
-static void tailIntoScene()
+static void tailIntoScene(const SinkPresent& pr)
 {
     if (s_hOps.empty())
         return;
+    // winterp2: the hud pass presents its own target with the tail; the scene's copy of it is read only by the next
+    // frame's front buffer (keepFrontBuffer), so without that it is not drawn (HULK_INTERP_REUSE=0: always)
+    static const bool reuse = !getenv("HULK_INTERP_REUSE") || atoi(getenv("HULK_INTERP_REUSE")) != 0;
+    if (reuse && s_tailPresented && !pr.keepFrontBuffer) {
+        heldClear();
+        return;
+    }
     s_inFlush = true;
     uint16_t cont = kNoView;
     const SinkPass* pend = nullptr;
@@ -828,7 +850,8 @@ void present(const SinkPresent& p)
                 s_next = view;
         }
     }
-    tailIntoScene();
+    tailIntoScene(p);
+    s_tailPresented = false;
     s_present = nullptr;
     traceLine("  PRESENT next=%u remap=%u win=%ux%u rect=%d,%d %dx%d scene=%ux%u\n", s_next, s_remap, p.windowWidth,
               p.windowHeight, p.x, p.y, p.w, p.h, s.width, s.height);

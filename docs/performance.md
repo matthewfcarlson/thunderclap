@@ -492,7 +492,7 @@ What changed (picture unchanged, play3 records identical):
 
 The runner's CPU outside bgfx::frame (interp minus bgfx-frame) fell from 2.51 to 1.17 ms/upd on Handheld Performance
 and from 2.03 to 1.57 on Desktop; bgfx::frame itself did not change,
-so an in-between present is ~15-25% cheaper on CPU, not 2x. Halving it needs picture changes, for the lead to decide:
+so an in-between present is ~15-25% cheaper on CPU, not 2x. Halving it needed picture changes (11.1 does them):
 the shadow casters (31% of the draws) drawn once an update and reused by the in-between present, the reflections'
 G-buffer (17%) likewise, or the HUD tail drawn once (section 10's open items).
 
@@ -508,3 +508,66 @@ max 6-12 levels; candidate vs HEAD 112974: mean 0.06-0.07, max 1-13; studio 1129
 noise is run to run, from GPU timing); `HULK_RM_BIND_CHECK=1 HULK_HUD_RES=2` at 60 fps: 0 unbound (112954); a paced
 Metal co-op run at 60 fps with `HULK_COOP_MISPREDICT=7`: 1,095 rollbacks, 4,041 frames played again with as many
 presents and paces withheld, no desync (112968).
+
+### 11.1 Per-update work drawn once (winterp2)
+
+At 60 / 120 fps the shadows' casters, the reflections' G-buffer and the scene's copy of the HUD tail are drawn in full
+only at an update's last present (its own, alpha 1); the next update's in-between presents reuse them
+(`rm::PresentInfo`, set by interp.cpp around each present; `HULK_INTERP_REUSE=0` turns it off for A/B). It acts only
+where the remastered passes run (Shadows, Reflections or the weather's G-buffer, HUD Resolution / EDR); faithful
+sessions draw as before, and 30 fps is unchanged apart from the HUD item.
+
+- **Eligibility.** A present may reuse only when it is an in-between present of update N, the last present drawn was
+  N-1's own, and nothing broke the chain since: interp.cpp clears it at a direct (30 fps or movie) present, a restore
+  (`interp_discontinuity`: rollback, load of a snapshot), a context loss and a cut (matchStreams). A pass keeps the serial
+  of the update its cache was drawn for and reuses it only for that update's successor; a settings change, a target
+  re-made or an `_AB` toggle drops it. Each replayed draw carries its index in its stream and its match's index in the
+  previous one (`rm::drawIndex` / `drawMatch`); reuse.h's `DrawCache` records, at the own present, each draw a pass drew
+  again with its geometry (buffers, first index, count) and its world placement (inverse room view x modelview), and at
+  an in-between present tells whether the matched draw is the same geometry in the same place.
+- **Shadows** (shadows.cpp). The cascades' fit (world-space rows around the camera and the sun) is made at the own
+  present and kept; at every present the casters' and receivers' camera-space rows are rebuilt from it with that
+  present's view, so the atlas and its lookups agree and nothing swims (the sun's smoothing also advances only at own
+  presents). The world row and the light shafts' far map stay as drawn (rooms do not move; a room new this update is drawn
+  into them). The objects' row is split: objects that did not move over the last two updates are drawn into a static
+  layer (D16, the row's size), which is blitted into the row at every present (a view's blits run before its draws), and
+  the rest (characters, moving props and cars, new or jumped draws) are drawn over it at every present where they are
+  now. So the Hulk's self-shadowing and contact shadow are exact at every present; an object that starts moving leaves a
+  copy of its shadow where it stood for the in-between presents of one update.
+- **Reflections** (ssr.cpp). The own present's G-buffer is kept; an in-between present reprojects it to its own camera
+  into a second G-buffer (fs_rm_ssrrepro.sc: per pixel, four fixed-point steps of backward reprojection over the old
+  depth, the normal turned to the new camera, the depth written in the new projection), then draws over it only the draws
+  that moved or are new (characters, moving props, water, camera-facing sprites); the trace and the composite run at
+  every present against that, and the weather's wet look and rain read it too. A moving thing's old place keeps its
+  G-buffer word for those presents (a sliver without reflection behind it); without the reprojection the camera's pan
+  shifted every reflective edge by several pixels on alternate presents.
+- **HUD tail.** When the hud pass presents its own present-size target with the tail, rm skips drawing the tail into the
+  scene target unless the next frame reads the scene as presented (`SinkPresent::keepFrontBuffer`, the motion trail):
+  interp clears that flag on every present but the update's last, so in-between presents draw the tail once.
+- Per present by nature: the window interiors (94 draws: parallax), TAA's motion (75: per-present velocity) and the
+  game's own draws (452).
+
+| studio M2 Ultra, play3 15,000-17,400, 1920x1200 (HULK_RM_PROF) | in-between present: bgfx draws | renderer CPU | hooks | all |
+|---|---|---|---|---|
+| Desktop, 60 fps (113068) | 1,521 -> 826 | 1.42 -> 1.04 ms | 0.61 -> 0.44 | 2.62 -> 2.06 ms |
+| Desktop, 120 fps (113069) | 1,498 -> 825 | 1.41 -> 1.08 | 0.57 -> 0.41 | 3.54 -> 3.30 |
+| Handheld Performance, 60 fps (113066) | 903 -> 714 | 0.88 -> 0.81 | 0.37 -> 0.34 | 1.74 -> 1.63 |
+| Handheld Performance, 120 fps (113067) | 898 -> 713 | 0.83 -> 0.76 | 0.36 -> 0.32 | 1.91 -> 1.81 |
+
+Desktop's in-between draws: shadow casters 523 -> 48, G-buffer 292 -> 55, the HUD tail 73 -> 37. Handheld Performance
+has Shadows Low and Reflections Off: only its casters (183 -> 25) and the tail go, and depth-only casters are cheap to
+encode. The in-between present is ~21% cheaper on Desktop, ~6% on Handheld Performance, not 2x: what remains is the
+game's own draws, the window interiors and TAA's motion, all per present. On studio the main thread's bgfx::frame
+mostly waits for the render thread and the GPU, so per update the wall clock moved by 1-3% (Desktop 60 8.92 -> 8.77
+ms/upd, 120 18.41 -> 18.10; Handheld Performance 60 5.98 -> 5.93, 120 10.86 -> 10.59); the own present's bgfx::frame grew
+by that wait (+0.5 ms on Desktop 60) while its renderer CPU stayed the same. A CPU-bound handheld gains the renderer
+CPU and hooks columns.
+
+Checks (candidate 113003, HEAD control 113004, both at cdd90b0c8): play3:60000 null at 60 fps, records
+identical (113025); Metal shots at 60 and 120 fps, Desktop, mac2, `HULK_WEATHER_SEED` pinned (the weather is seeded at
+launch: unpinned pairs differ by the rain): candidate vs HEAD mean 0.02-0.20, max 31-56 levels, <= 0.21% of pixels over
+8 levels (113062 at 60, 113064 at 120) against HEAD vs HEAD mean 0.01-0.09, max 1-13, none over 8 (113063, 113065); the
+differences are the wet ground's reflections of moving smoke, debris and a swaying tree (crops in build/winterp2/crops);
+`HULK_RM_BIND_CHECK=1 HULK_HUD_RES=2` at 60 fps: 0 unbound (113070); a paced Metal co-op run at 60 fps with
+`HULK_COOP_MISPREDICT=7` and the remastered defaults: 491 rollbacks on the host, no desync; the host reused 128 of 158
+in-between presents in a log window and drew the rest in full after restores (113071).

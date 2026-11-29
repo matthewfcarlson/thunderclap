@@ -16,6 +16,10 @@
 //
 // The reflection is readable by other passes (ssr.h): the traced target and the G-buffer, valid from the composite to
 // the end of the frame. Output only: nothing here reads or writes the module's memory.
+// winterp2 (docs/performance.md 11): at 60/120 fps the G-buffer is drawn at an update's last present; the next update's
+// in-between presents (rm::PresentInfo::reuse; HULK_INTERP_REUSE=0 off) move it to their camera (fs_rm_ssrrepro.sc,
+// into a second G-buffer) and draw over it only the draws that moved since or are new (characters, moving props, water,
+// sprites); the trace and the composite run at every present against that.
 #include "ssr.h"
 
 #include <math.h>
@@ -23,11 +27,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <utility>
+
 #include <bgfx/bgfx.h>
 
 #include "pddi/bgfx_bridge.h"
 #include "rm_pass.h"
 #include "rm_post.h"
+#include "reuse.h"
 #include "water.h"
 #include "weather.h"
 
@@ -70,15 +77,35 @@ class SsrPass final : public rm::Pass {
     bool midFrame() const override { return (m_level > 0 && !m_abOff) || rm::weatherWantsGbuffer(); }
     void sceneBegin(SinkPass&) override
     {
-        m_view = rm::kNoView;
+        m_view = m_rview = rm::kNoView;
+        m_mode = kFull;
+        m_cfb = m_gfb, m_ccol = m_gcol, m_cdepth = m_gdepth;
         if (!midFrame())
             return;
         uint32_t w = hulk_gfx_sink_target_width(), h = hulk_gfx_sink_target_height();
         if (!w || !h || !ensureG(w, h))
             return;
+        // winterp2: this present's kind
+        const rm::PresentInfo& pi = rm::presentInfo();
+        if (pi.reuse && m_cacheSerial && m_cacheSerial == pi.prev && ensureB(w, h))
+            m_mode = kReuse;
+        else if (pi.update && pi.last)
+            m_mode = kSplit;
+        if (m_mode == kReuse) {
+            if ((m_rview = rm::newView()) == rm::kNoView)
+                return;
+            m_cfb = m_bfb, m_ccol = m_bcol, m_cdepth = m_bdepth;
+            if ((m_view = rm::newView()) == rm::kNoView)
+                return;
+            rm::viewInto(m_rview, m_bfb, m_gw, m_gh);
+            rm::viewInto(m_view, m_bfb, m_gw, m_gh);
+            return;
+        }
         if ((m_view = rm::newView()) == rm::kNoView)
             return;
         rm::viewInto(m_view, m_gfb, m_gw, m_gh, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH, 0, 1.0f);
+        if (m_mode == kSplit)
+            m_next.begin(pi.update);
     }
     void draw(const DrawPacket& p) override
     {
@@ -139,6 +166,20 @@ class SsrPass final : public rm::Pass {
                                     "fs_rm_ssrmask");
         if (prog == rm::kNoHandle)
             return;
+        // winterp2: a draw the moved G-buffer holds where it is now is not drawn again (kReuse); kSplit records it
+        if (m_mode != kFull) {
+            float w[12];
+            if (rm::worldOf(p, m_world, w)) {
+                if (m_mode == kSplit)
+                    m_next.put(rm::drawIndex(), p, w, 1);
+                else if (m_rec.get(rm::presentInfo().prev, rm::drawMatch(), p, w)) {
+                    m_reuseSkips++;
+                    return;
+                }
+            }
+            if (m_mode == kReuse)
+                m_reuseDraws++;
+        }
         DrawPacket q = p;
         q.pipeline = prog;
         q.pass = m_view;
@@ -195,15 +236,34 @@ class SsrPass final : public rm::Pass {
                     m_glows / 300.0, m_lastFog, m_night ? "night" : "day");
             m_runs = 0, m_draws = m_reflective = m_glows = 0;
         }
+        if (logOn() && m_frames % 300 == 0) {
+            fprintf(stderr, "hulk-app: reflections: reuse: %u presents moved the G-buffer, %u drew it to keep; %.1f "
+                    "draws a moved present (%.1f skipped)\n", m_nReuse, m_nSplit, m_nReuse ? m_reuseDraws / m_nReuse : 0.0,
+                    m_nReuse ? m_reuseSkips / m_nReuse : 0.0);
+            m_nReuse = m_nSplit = 0, m_reuseDraws = m_reuseSkips = 0;
+        }
+        // winterp2: this update's last present's G-buffer stands for the next update's in-between presents
+        if (m_mode == kSplit && m_ready && m_frameDraws) {
+            std::swap(m_rec, m_next);
+            m_cacheSerial = m_rec.serial();
+            memcpy(m_oldProj, m_proj, sizeof m_oldProj);
+            memcpy(m_oldWorld, m_world, sizeof m_oldWorld);
+            m_nSplit++;
+        } else if (m_mode == kReuse) {
+            m_nReuse += m_ready;
+        } else {
+            m_cacheSerial = 0;
+        }
+        m_mode = kFull;
         m_ready = m_done = m_traced = false;
         m_frameDraws = 0;
     }
 
     bool gbuffer(uint16_t* g, uint16_t* d, uint32_t* w, uint32_t* h) const
     {
-        if (m_view == rm::kNoView || !m_ready || m_gfb == rm::kNoHandle)
+        if (m_view == rm::kNoView || !m_ready || m_cfb == rm::kNoHandle)
             return false;
-        *g = m_gcol, *d = m_gdepth, *w = m_gw, *h = m_gh;
+        *g = m_ccol, *d = m_cdepth, *w = m_gw, *h = m_gh;
         return true;
     }
     bool traced(rm::SsrResult* out) const
@@ -211,8 +271,8 @@ class SsrPass final : public rm::Pass {
         if (!m_traced)
             return false;
         out->reflection = m_trace.tex;
-        out->gbuffer = m_gcol;
-        out->depth = m_gdepth;
+        out->gbuffer = m_ccol;
+        out->depth = m_cdepth;
         out->width = m_trace.w, out->height = m_trace.h;
         out->gwidth = m_gw, out->gheight = m_gh;
         memcpy(out->proj, m_proj, sizeof m_proj);
@@ -256,6 +316,29 @@ class SsrPass final : public rm::Pass {
         if (m_gfb != rm::kNoHandle)
             bgfx::destroy(bgfx::FrameBufferHandle{m_gfb});
         m_gfb = m_gcol = m_gdepth = rm::kNoHandle;
+        m_cacheSerial = 0;
+        if (!makeG(w, h, &m_gfb, &m_gcol, &m_gdepth))
+            return false;
+        m_gw = w, m_gh = h;
+        m_cfb = m_gfb, m_ccol = m_gcol, m_cdepth = m_gdepth;
+        fprintf(stderr, "hulk-app: reflections: G-buffer %ux%u\n", w, h);
+        return true;
+    }
+    // winterp2: the in-between presents' G-buffer (the moved one), the size of the first
+    bool ensureB(uint32_t w, uint32_t h)
+    {
+        if (m_bfb != rm::kNoHandle && m_bw == w && m_bh == h)
+            return true;
+        if (m_bfb != rm::kNoHandle)
+            bgfx::destroy(bgfx::FrameBufferHandle{m_bfb});
+        m_bfb = m_bcol = m_bdepth = rm::kNoHandle;
+        if (!makeG(w, h, &m_bfb, &m_bcol, &m_bdepth))
+            return false;
+        m_bw = w, m_bh = h;
+        return true;
+    }
+    bool makeG(uint32_t w, uint32_t h, uint16_t* fbo, uint16_t* col, uint16_t* dep)
+    {
         const bgfx::Caps* caps = bgfx::getCaps();
         const uint32_t need = BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER | BGFX_CAPS_FORMAT_TEXTURE_2D;
         bgfx::TextureFormat::Enum df = caps && (caps->formats[bgfx::TextureFormat::D32F] & need) == need
@@ -272,10 +355,8 @@ class SsrPass final : public rm::Pass {
         bgfx::FrameBufferHandle f = bgfx::createFrameBuffer(2, t, true);
         if (!bgfx::isValid(f))
             return false;
-        m_gfb = f.idx, m_gcol = t[0].idx, m_gdepth = t[1].idx;
-        m_gw = w, m_gh = h;
-        fprintf(stderr, "hulk-app: reflections: G-buffer %ux%u (%s depth)\n", w, h,
-                df == bgfx::TextureFormat::D32F ? "D32F" : "D24");
+        *fbo = f.idx, *col = t[0].idx, *dep = t[1].idx;
+        (void)df;
         return true;
     }
     // the world's view and projection: a room draw (unlit fixed function, a world shader, opaque; its modelview is
@@ -304,6 +385,8 @@ class SsrPass final : public rm::Pass {
         worldRows();
         m_worldPass = rm::currentGamePass();
         m_ready = true;
+        if (m_mode == kReuse)
+            reproject();
         return true;
     }
     // wrain1: camera space -> world (the view's inverse) and the world's x / z axes in camera space (u_rmSsrWorld)
@@ -333,6 +416,35 @@ class SsrPass final : public rm::Pass {
                 m_world[3 + a][i] = l > 1e-9f ? m[i][c] / l : 0.0f;
             m_world[3 + a][3] = 0;
         }
+    }
+    // winterp2: the last update's last present's G-buffer moved to this present's camera, into the second one
+    void reproject()
+    {
+        uint16_t prog = rm::program("vs_rm_quad", "fs_rm_ssrrepro");
+        if (prog == rm::kNoHandle || m_rview == rm::kNoView) {
+            m_ready = false;
+            return;
+        }
+        const bgfx::Caps* caps = bgfx::getCaps();
+        float flip = caps && caps->originBottomLeft ? 1.0f : 0.0f;
+        float u[9][4];
+        const float* projs[2] = {m_oldProj, m_proj};
+        for (int k = 0; k < 2; k++) {
+            const float* c = projs[k];
+            float r0[4] = {c[0], c[5], c[2], c[6]}, r1[4] = {c[10], c[11], c[14], c[15]}, r2[4] = {c[3], c[7], flip, 0};
+            memcpy(u[3 * k], r0, 16), memcpy(u[3 * k + 1], r1, 16), memcpy(u[3 * k + 2], r2, 16);
+        }
+        for (int i = 0; i < 3; i++)                                  // (the new view after the old one's inverse)
+            for (int j = 0; j < 4; j++)
+                u[6 + i][j] = m_viewM[i][0] * m_oldWorld[0][j] + m_viewM[i][1] * m_oldWorld[1][j] +
+                              m_viewM[i][2] * m_oldWorld[2][j] + (j == 3 ? m_viewM[i][3] : 0.0f);
+        const uint32_t point = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_POINT;
+        rm::texture(0, m_gdepth, point);
+        rm::texture(1, m_gcol, point);
+        rm::uniform("u_rmRp", &u[0][0], 9);
+        rm::quad(m_rview, prog, BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z |
+                                    BGFX_STATE_DEPTH_TEST_ALWAYS);
+        m_frameDraws++;
     }
     bool isWorld(const DrawPacket& p) const
     {
@@ -383,8 +495,8 @@ class SsrPass final : public rm::Pass {
         src.init(bgfx::TextureHandle{(uint16_t)colour});
         bgfx::blit(v[0], dst, src);
         rm::viewInto(v[0], m_trace.fb, m_trace.w, m_trace.h, BGFX_CLEAR_COLOR, 0);
-        rm::texture(0, m_gdepth, point);
-        rm::texture(1, m_gcol, point);
+        rm::texture(0, m_cdepth, point);
+        rm::texture(1, m_ccol, point);
         rm::texture(2, m_copy.tex, lin);
         rm::uniform("u_rmSsr0", u0);
         rm::uniform("u_rmSsr1", u1);
@@ -399,8 +511,8 @@ class SsrPass final : public rm::Pass {
         // texels, High's by 0.75)
         float a2[4] = {c[3], c[7], high ? 0.75f : 1.25f, 1.0f};   // (w: wsweep2, the bars' test)
         rm::viewInto(v[1], (uint16_t)fb, w, h);
-        rm::texture(0, m_gdepth, point);
-        rm::texture(1, m_gcol, point);
+        rm::texture(0, m_cdepth, point);
+        rm::texture(1, m_ccol, point);
         rm::texture(2, m_trace.tex, lin);
         rm::texture(3, m_copy.tex, point);                         // (wsweep2: the letterbox bars' rows)
         rm::uniform("u_rmSsr0", u0);
@@ -432,6 +544,7 @@ class SsrPass final : public rm::Pass {
         if (++m_abFrame >= (unsigned)n) {
             m_abFrame = 0;
             m_abOff = !m_abOff;
+            m_cacheSerial = 0;
             if (++m_abTurns % 20 == 0 && m_abN[0] && m_abN[1])
                 fprintf(stderr, "hulk-app: reflections cost: GPU %.3f ms off, %.3f ms on; render thread %.3f / %.3f "
                         "ms (%u / %u frames, %ux%u)\n", m_abGpu[0] / m_abN[0], m_abGpu[1] / m_abN[1],
@@ -453,6 +566,19 @@ class SsrPass final : public rm::Pass {
     unsigned m_fogN = 0;
     uint16_t m_gfb = rm::kNoHandle, m_gcol = rm::kNoHandle, m_gdepth = rm::kNoHandle;
     uint32_t m_gw = 0, m_gh = 0;
+    // winterp2: the present's kind, the moved G-buffer (B), the G-buffer this present's readers take (c), what the
+    // kept one was drawn with, and the record of its draws
+    enum Mode { kFull, kSplit, kReuse };
+    Mode m_mode = kFull;
+    uint16_t m_rview = rm::kNoView;
+    uint16_t m_bfb = rm::kNoHandle, m_bcol = rm::kNoHandle, m_bdepth = rm::kNoHandle;
+    uint32_t m_bw = 0, m_bh = 0;
+    uint16_t m_cfb = rm::kNoHandle, m_ccol = rm::kNoHandle, m_cdepth = rm::kNoHandle;
+    float m_oldProj[16] = {}, m_oldWorld[3][4] = {};
+    rm::DrawCache m_rec, m_next;
+    uint32_t m_cacheSerial = 0;
+    unsigned m_nReuse = 0, m_nSplit = 0;
+    double m_reuseDraws = 0, m_reuseSkips = 0;
     rm::Target m_copy, m_trace;
     unsigned m_frames = 0, m_runs = 0, m_frameDraws = 0;
     double m_draws = 0, m_reflective = 0, m_glows = 0;

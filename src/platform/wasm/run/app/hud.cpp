@@ -99,6 +99,7 @@ class HudPass final : public rm::Pass {
         }
         rm::drawTail(view, m_fb, ow, oh, (float)ow / (float)s.width, (float)oh / (float)s.height);
         hulk_gfx_sink_present_source(m_colour);
+        rm::tailPresented();                            // (winterp2: the scene's copy of the tail may be skipped)
         m_frames++;
     }
     void frame() override

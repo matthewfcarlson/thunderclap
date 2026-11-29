@@ -70,6 +70,7 @@ struct Stream {
     std::vector<float> mats;
     std::vector<SinkLight> lights;
     double stamp;            // the display clock when the update was recorded (wgrass1: interp_display_time)
+    uint32_t serial;         // winterp2: the update's number (rm::PresentInfo)
     bool valid;
     void clear()
     {
@@ -86,6 +87,17 @@ uint32_t s_lastMat[3] = {kNoCopy, kNoCopy, kNoCopy}, s_lastLights = kNoCopy;   /
 bool s_recording;                  // this update's drawing goes to s_cur
 bool s_closed;                     // s_cur holds a closed stream not yet drawn
 bool s_havePrev;
+// winterp2 (HULK_INTERP_REUSE): the update whose last present was the last present drawn (0: another present came
+// since: a direct one, a restore, a cut), the serials' counter and whether this update's matching found a cut
+uint32_t s_lastOwn, s_serials;
+bool s_cutNow;
+bool reuseOn()
+{
+    static int on = -1;
+    if (on < 0)
+        on = !getenv("HULK_INTERP_REUSE") || atoi(getenv("HULK_INTERP_REUSE")) != 0;
+    return on != 0;
+}
 // the display clock (wgrass1): seconds of the original's fields since the start, at the start of the update being
 // drawn (advanced in interp_pace); while a recorded stream is drawn, its time between the previous update's and its own
 double s_clock, s_drawTime;
@@ -357,6 +369,7 @@ void matchStreams(Stream& cur, const Stream& prev)
             d.snap = 1, jumps++;
     }
     bool cut = known >= 8 && jumps * 2 > known;
+    s_cutNow = cut;
     if (cut) {
         s_st.cuts++;
         for (Draw& d : cur.draws)
@@ -598,7 +611,9 @@ void drawStream(const Stream& s, const Stream* prev, float t, bool last)
                 p.transient = tok;
                 rm::setTransient(v, d.nt);               // (wlook2: the night lights read glow sprites)
             }
+            rm::setDrawOrigin((int32_t)op.index, prev && d.match >= 0 && !d.snap ? d.match : -1);
             rm::submitDraw(p);
+            rm::setDrawOrigin(-1, -1);
             break;
         }
         }
@@ -738,7 +753,7 @@ void interp_set_rate(int r)
         fprintf(stderr, "hulk-app: display rate %s\n", r == 0 ? "the display's" : r == 60 ? "60" : r == 120 ? "120" : "30");
     s_rate = r;
 }
-void interp_discontinuity() { s_havePrev = false; }
+void interp_discontinuity() { s_havePrev = false, s_lastOwn = 0; }
 // a playthrough session's hand-off (wplay4; the module's plat_record_live): paced from here on, as free play
 void interp_record_live()
 {
@@ -850,6 +865,7 @@ void interp_destroy(int kind, uint32_t a, uint32_t b)
 bool interp_frame()
 {
     if (!s_recording) {
+        s_lastOwn = 0;                              // (a direct present: nothing of an update's may stand)
         if (!s_closed && !s_deferred.empty())
             runDeferred();                          // (whud1: what waited for a frame's kept draws)
         if (s_sampleNs) {
@@ -872,6 +888,7 @@ bool interp_frame()
     s_closed = true;
     s_cur->valid = true;
     s_cur->stamp = s_clock;
+    s_cur->serial = ++s_serials ? s_serials : ++s_serials;
     return true;
 }
 double interp_display_time() { return s_inStream ? s_drawTime : s_clock; }
@@ -882,6 +899,7 @@ void interp_context_destroyed()
     s_prev->clear();
     s_havePrev = false;
     s_closed = false;
+    s_lastOwn = 0;
 }
 
 // the module's SwapBuffers wait (sdl_platform.cpp platformFramePace -> gfx.c -> plat_pace): fields of 60 Hz this
@@ -930,8 +948,10 @@ void interp_pace(uint32_t fields)
                 slots[n++] = Slot{0, (float)(k + 1) / m};
         }
         bool prev = s_havePrev && s_prev->valid;
+        s_cutNow = false;
         if (prev)
             matchStreams(*s_cur, *s_prev);
+        bool movie = moviePlaying();
         planStream(*s_cur, prev ? s_prev : nullptr);
         dumpStream(*s_cur);
         s_st.recMs += nowMs() - t0;
@@ -947,6 +967,16 @@ void interp_pace(uint32_t fields)
             uint64_t gsT0 = gs_enabled() || g_perfOv ? gs_now() : 0;
             uint64_t pfT0 = gs_now();
             rm::g_rmInBetween = prev && slots[k].a < 1.0f;
+            {
+                rm::PresentInfo pi = {};
+                if (reuseOn() && !movie) {
+                    pi.update = s_cur->serial;
+                    pi.prev = prev ? s_prev->serial : 0;
+                    pi.last = last;
+                    pi.reuse = prev && !last && !s_cutNow && s_lastOwn == s_prev->serial;
+                }
+                rm::setPresentInfo(pi);
+            }
             drawStream(*s_cur, prev ? s_prev : nullptr, slots[k].a, last);
             if (s_sampleNs && (k == 0 || last)) {
                 double l = (nsNow() - s_sampleNs) / 1e6;
@@ -962,6 +992,9 @@ void interp_pace(uint32_t fields)
             rm::frame();
             rm::profPresent(gs_now() - pfT0, pfF);
             rm::g_rmInBetween = false;
+            rm::setPresentInfo(rm::PresentInfo{});
+            if (last)
+                s_lastOwn = reuseOn() && !movie ? s_cur->serial : 0;
             s_st.drawMs += nowMs() - a;
             if (gsT0 && gs_enabled())
                 gs_extra(kGxInterp, gsT0);

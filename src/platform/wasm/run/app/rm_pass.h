@@ -137,6 +137,23 @@ void frame();                                      // after the sink's frame
 // HULK_RM_PROF (winterp1, development): interp.cpp's in-between presents (alpha < 1 of a recorded update) are timed
 // apart; profPresent: a present's whole time and its bgfx frame's
 extern bool g_rmInBetween;
+// winterp2 (HULK_INTERP_REUSE, on unless 0; docs/performance.md 11): at 60/120 fps a pass may draw per-update work (the
+// shadows' casters, the reflections' G-buffer) once, at an update's last present, and reuse it in the next update's
+// in-between presents. interp.cpp says which present this is: `update` the serial of the update it draws (0: not an
+// interpolated update's present, or reuse off: draw everything), `prev` the serial of the update it blends from (0:
+// none), `last` the update's last present, `reuse` an in-between present whose previous present was the last of
+// update `prev` (no cut, restore or direct present since): what that present drew may stand
+struct PresentInfo { uint32_t update, prev; bool last, reuse; };
+void setPresentInfo(const PresentInfo& i);         // (interp.cpp, around each present; zeros after it)
+const PresentInfo& presentInfo();
+// the game draw being handed to the hooks: its index in its update's stream and its match's in the previous one
+// (-1: unknown / none, or it jumped); interp.cpp sets them around each replayed draw
+void setDrawOrigin(int32_t index, int32_t match);
+int32_t drawIndex();
+int32_t drawMatch();
+// winterp2: the hud pass drew this present's tail at the present size and presents that (rm then draws the tail into
+// the scene target only when the next frame reads the scene as presented: SinkPresent::keepFrontBuffer)
+void tailPresented();
 void profPresent(uint64_t allNs, uint64_t frameNs);
 void profDraw(const char* who);                    // (a sink draw or submit: counted by the hook's pass)
 void traceShot();                                  // (HULK_RM_TRACE: a screenshot was requested)
