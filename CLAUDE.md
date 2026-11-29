@@ -815,6 +815,17 @@ layout: invokes read it as a struct of the instantiation's types, never by 32-bi
   bit 0), movies or cuts. Shutter 1/120 s of `interp_display_time`, at most 0.35 of a presented frame and 2.5 px at 480
   lines (the user wants it very subtle: 1/100 s / 0.6 / 5 px was plainly visible). Knobs
   `HULK_MBLUR=shutter,maxPx480,skinned,minPx480,maxShare`, `HULK_MBLUR_AB=N`, `HULK_MBLUR_LOG=1`.
+  Extra Debris (wdebris1, D255, `rm::kDebris` = 35, gfx/debris.c, run/app/debris.cpp, docs/destruction.md "Extra debris"):
+  events come from entry hooks on `FUN_001f6cd0` (world hits) and `FUN_0027d4f0` (CSPHulkPropInstance transitions: key 1 a
+  hit it survives, 13 out of HP, 7/8/9 collisions; state +0x40 before/after), read after the original, queued with
+  `SIM->frame` and an identity and handed over only at a presented frame (gfx_quality 0x105..0x10d); the runner drops an
+  event within 6 frames of a thrown one with the same identity or within 1.5 units (rollback re-sends them). The null
+  renderer passes none: check with Metal. Collision faces' material bits (+0x16, bits 5..9) are 0 (Concretewall) on every
+  face play3 hits, so the game always runs `Damage_<type>_Concretewall`: a pass needing a hit's material reads the room
+  buffer drawn around the point (texture mean, baked vertex light); a prop's type is its StatePropData's Entity name hash.
+  A runner pass's own world-space draws lit by the key light alone are too bright at night (the night key is a street rig;
+  the city's light is baked into vertex colours): damp key and ambient by `rm::nightAmount` and scale by the rooms' baked
+  light. Knobs `HULK_DEBRIS_LOG=1|2|3`, `HULK_DEBRIS=count,speed,size,life,dust`, `HULK_DEBRIS_AB=N`.
   Grain without TAA (wlook3): under MSAA or no AA nothing resolves per-pixel noise, so a runner pass never relies on TAA
   to clean it (the reflections' blend gathers >= 1.25 trace texels on Low; AO's rotation is a 4x4 Bayer matrix its 4x4
   blur cancels). With AO on, grass blades draw after it (`rm::grassAfterAo`: an empty world-pass view after the apply);
