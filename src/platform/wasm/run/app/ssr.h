@@ -20,5 +20,9 @@ struct SsrResult {
 // sample it in views that run after it, i.e. views taken after the composite (rm::viewsBefore / newView later in the
 // frame, or postScene)
 bool ssrResult(SsrResult* out);
+// wrain1 (weather.cpp): the G-buffer as the world pass's opaque draws fill it (its view runs before the world's, so a
+// view taken later in the frame reads every opaque draw of it): valid from the frame's first room draw to the frame's
+// end, with Reflections Off too while the weather is wet (rm::weatherWantsGbuffer); false: none this frame
+bool ssrGbuffer(uint16_t* gbuffer, uint16_t* depth, uint32_t* width, uint32_t* height);
 
 } // namespace rm

@@ -48,6 +48,7 @@ enum Quality : uint32_t {
     kMotionBlur,                          // wblur1 (mblur.cpp, docs/hdr-shadows.md "Motion blur"): 0 off, 1 subtle
     kDebris,                              // wdebris1 (debris.cpp, docs/destruction.md): 0 off, 1 chunks and dust at smashes
     kFoliageWind,                         // wsway1 (foliage.cpp, docs/foliage.md): 0 still, 1 trees and bushes sway
+    kWeather,                             // wrain1 (weather.cpp, docs/weather.md): 0 off, 1 occasional rain, 2 always
     kQualityCount
 };
 struct Settings {

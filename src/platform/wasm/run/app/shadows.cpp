@@ -24,6 +24,7 @@
 #include "rm_pass.h"
 #include "rm_post.h"
 #include "rays.h"
+#include "weather.h"
 
 using namespace hulk::pddi;
 
@@ -326,8 +327,8 @@ class ShadowPass final : public rm::Pass {
         float l = sqrtf(sunCam[0] * sunCam[0] + sunCam[1] * sunCam[1] + sunCam[2] * sunCam[2]);
         m_consts[8][0] = (float)m_cascades;
         m_consts[8][1] = splits[1];
-        m_consts[8][2] = m_baked;
-        m_consts[8][3] = m_key;
+        m_consts[8][2] = m_baked * rm::weatherSun();           // (wrain1: the sun behind the rain's clouds)
+        m_consts[8][3] = m_key * rm::weatherSun();
         for (int i = 0; i < 3; i++)
             m_consts[9][i] = l > 0 ? sunCam[i] / l : 0.0f;
         m_consts[10][0] = bottom ? -0.5f : 0.5f;                     // (the world's row)

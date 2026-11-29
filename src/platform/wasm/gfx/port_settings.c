@@ -82,6 +82,7 @@ static void apply_motion_blur(int value) { hulk_wasm_quality_apply(34, value); }
 void hulk_wasm_debris_apply(int value);                                 /* debris.c (wdebris1) */
 static void apply_debris(int value) { hulk_wasm_debris_apply(value); }            /* (rm_pass.h kDebris = 35) */
 static void apply_foliage_wind(int value) { hulk_wasm_quality_apply(36, value); }   /* (wsway1: run/app/foliage.cpp) */
+static void apply_weather(int value) { hulk_wasm_quality_apply(37, value); }        /* (wrain1: run/app/weather.cpp) */
 static void apply_text_spacing(int value) { hulk_wasm_text_spacing_apply(value); }
 static void apply_move_prompts(int value) { hulk_wasm_move_prompts_apply(value); }
 static void apply_tutorial_skip(int value) { hulk_wasm_tutorial_skip_apply(value); }
@@ -304,6 +305,10 @@ static port_setting k_settings[] = {
      apply_atmosphere},
     {"light_shafts", "Light Shafts", PS_SCREEN_VIDEO, PS_CHOICE, 2, {0, 1}, {"Off (Original)", "On"}, 0, 1, 1,
      apply_light_shafts},
+    /* (wrain1, D255; run/app/weather.cpp, docs/weather.md) rain, wet streets and puddles where the sky is open (never
+     * in the desert): picture only, the runner's own model (the location from gfx/weather.c), so not per session */
+    {"weather", "Weather", PS_SCREEN_VIDEO, PS_CHOICE, 3, {0, 1, 2}, {"Off (Original)", "Occasional", "Always Rain"}, 0, 1,
+     1, apply_weather},
     {"grade", "Colour Grade", PS_SCREEN_VIDEO, PS_CHOICE, 3, {0, 1, 2}, {"Original", "Natural", "Cinematic"}, 0, 2, 1,
      apply_grade},
     {"dof", "Cutscene Depth of Field", PS_SCREEN_VIDEO, PS_CHOICE, 2, {0, 1}, {"Off (Original)", "On"}, 0, 1, 1,
@@ -388,6 +393,7 @@ static const struct { const char* key; int v[3]; } k_presets[] = {
     {"night_lights",   {0,     1,          1}},
     {"atmosphere",     {0,     1,          1}},
     {"light_shafts",   {0,     0,          1}},
+    {"weather",        {0,     1,          1}},       /* (wrain1: its G-buffer with Reflections Off ~ Low's) */
     {"particles",      {0,     1,          1}},
     {"debris",         {0,     1,          1}},       /* (wdebris1: ~0.02 ms GPU in play3's fights) */
     {"water",          {1,     1,          1}},

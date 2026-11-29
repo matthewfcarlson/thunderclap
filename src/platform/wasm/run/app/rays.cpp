@@ -28,6 +28,7 @@
 #include "rm_post.h"
 #include "rays.h"
 #include "shadows.h"
+#include "weather.h"
 
 using namespace hulk::pddi;
 
@@ -222,7 +223,7 @@ class RaysPass final : public rm::Pass {
         for (float& x : up)
             x = ul > 0 ? x / ul : 0;
         float night = rm::nightAmount();
-        float k = m_strength * (1.0f + (m_moon - 1.0f) * night);
+        float k = m_strength * (1.0f + (m_moon - 1.0f) * night) * rm::weatherSun();   // (wrain1: clouds)
         float u[8][4] = {
             {P[0], P[5], P[2], P[6]},
             {P[10], P[11], P[14], P[15]},

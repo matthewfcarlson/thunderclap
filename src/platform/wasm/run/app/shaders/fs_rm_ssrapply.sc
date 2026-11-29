@@ -58,7 +58,8 @@ void main()
     float show = u_rmSsr4.y;
     if (show > 0.5 && show < 1.5) {                         // (development: HULK_SSR_SHOW=1, the G-buffer)
         vec3 n = octDecode(g.xy);
-        vec3 k = vec3(floor(g.w) * 0.5, 1.0 - floor(g.w) * 0.5, n.y * 0.5 + 0.5);   // (class red/green, normal's y)
+        float kc = mod(floor(g.w), 4.0);
+        vec3 k = vec3(kc * 0.5, 1.0 - kc * 0.5, n.y * 0.5 + 0.5);   // (class red/green, normal's y)
         gl_FragColor = vec4(g.z > 0.0 ? k * saturate(g.z) : vec3_splat(0.0), 1.0);
         return;
     }
@@ -74,6 +75,7 @@ void main()
     vec3 n = octDecode(g.xy);
     float cls = floor(g.w);
     float rough = (g.w - cls) * 2.0;
+    cls = mod(cls, 4.0);                                    // (wrain1: + 4 marks a wet room's surface)
     // the gather: centre + 8 taps on a ring at the roughness's radius, weighted by depth likeness
     // (wlook3: at least a small radius, even on smooth wet ground: the trace's per-pixel start offsets, and Low's
     // half-size texels, read as grain when they are taken one by one, and nothing resolves them without TAA)

@@ -29,6 +29,7 @@
 #include "rm_pass.h"
 #include "rm_post.h"
 #include "water.h"
+#include "weather.h"
 
 using namespace hulk::pddi;
 
@@ -65,7 +66,8 @@ class SsrPass final : public rm::Pass {
         if (const char* e = getenv("HULK_SSR"))
             sscanf(e, "%f,%f,%f,%f,%f,%f", &m_strength, &m_wetNight, &m_wetDay, &m_building, &m_maxRay, &m_wetF0);
     }
-    bool midFrame() const override { return m_level > 0 && !m_abOff; }
+    // (wrain1: the G-buffer also for the weather's wet look, with Reflections Off too)
+    bool midFrame() const override { return (m_level > 0 && !m_abOff) || rm::weatherWantsGbuffer(); }
     void sceneBegin(SinkPass&) override
     {
         m_view = rm::kNoView;
@@ -105,17 +107,31 @@ class SsrPass final : public rm::Pass {
         bool world = !glow && isWorld(p);
         if (world && p.fog)
             m_fogLum += 0.3f * p.frag[1][0] + 0.59f * p.frag[1][1] + 0.11f * p.frag[1][2], m_fogN++;
+        // wrain1: the weather's wetness (0 unless it is wet: weather.cpp)
+        float wet = rm::weatherWantsGbuffer() ? rm::weather().wet : 0.0f;
+        float wetU[4] = {0, 0, 0, 0};
         if (!glow) {
             if (world) {
                 mat[0] = p.shaderKind == 2 ? m_building : 0.0f;
                 mat[3] = p.shaderKind == 2 ? 3.0f : 0.0f;          // (the glass by stage 0's alpha)
                 mat[1] = m_night ? 0.1f : 0.3f;
                 mat[2] = m_night ? m_wetNight : m_wetDay;
+                if (wet > 0) {                                      // (soaked ground: stronger and smoother)
+                    mat[2] = fmaxf(mat[2], m_wetNight * (0.15f + 0.55f * wet));
+                    mat[1] = mat[1] + (0.08f - mat[1]) * wet;
+                }
+                if (rm::weatherWantsGbuffer()) {                    // (a room's surface: the weather's mask, class + 4)
+                    const rm::Weather& wx = rm::weather();
+                    wetU[0] = fmaxf(wet, 1e-4f), wetU[1] = wx.rain, wetU[2] = (float)wx.time, wetU[3] = wx.puddles;
+                }
             } else if (p.shaderKind == 3) {
                 mat[0] = 0.8f, mat[1] = 0.06f, mat[3] = 1.0f;
             } else if (p.shaderKind == 2) {
                 mat[0] = m_building, mat[1] = 0.1f, mat[3] = 3.0f;
             }
+            // wrain1: a lit prop or car (fixed function, not skinned) takes a wet sheen
+            if (!world && wet > 0 && p.lighting && p.vertexProgram == 0 && mat[0] < 0.3f * wet)
+                mat[0] = 0.3f * wet, mat[1] = 0.12f;
         }
         static const char* const kVs[3] = {"vs_px_ff", "vs_px_skin", "vs_px_skin_onebone"};
         bool wind = rm::windSways(p);                    // (wsway1: bent as the scene's draw is)
@@ -142,6 +158,8 @@ class SsrPass final : public rm::Pass {
         rm::uniform("u_rmSsrUp", m_up);
         if (wind)
             rm::windBind(p);
+        rm::uniform("u_rmSsrWet", wetU);
+        rm::uniform("u_rmSsrWorld", &m_world[0][0], 5);
         rm::sinkDraw(q, "reflections G-buffer");
         m_draws++, m_frameDraws++;
         m_reflective += mat[0] > 0 || mat[2] > 0;
@@ -181,6 +199,13 @@ class SsrPass final : public rm::Pass {
         m_frameDraws = 0;
     }
 
+    bool gbuffer(uint16_t* g, uint16_t* d, uint32_t* w, uint32_t* h) const
+    {
+        if (m_view == rm::kNoView || !m_ready || m_gfb == rm::kNoHandle)
+            return false;
+        *g = m_gcol, *d = m_gdepth, *w = m_gw, *h = m_gh;
+        return true;
+    }
     bool traced(rm::SsrResult* out) const
     {
         if (!m_traced)
@@ -276,9 +301,38 @@ class SsrPass final : public rm::Pass {
             return false;
         m_up[0] = ux / l, m_up[1] = uy / l, m_up[2] = uz / l;
         m_up[3] = 0.85f;                                            // (ground: within ~32 degrees of level)
+        worldRows();
         m_worldPass = rm::currentGamePass();
         m_ready = true;
         return true;
+    }
+    // wrain1: camera space -> world (the view's inverse) and the world's x / z axes in camera space (u_rmSsrWorld)
+    void worldRows()
+    {
+        const float(*m)[4] = m_viewM;
+        float det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) +
+                    m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+        if (fabsf(det) < 1e-12f)
+            return;
+        float inv[3][3] = {
+            {(m[1][1] * m[2][2] - m[1][2] * m[2][1]) / det, (m[0][2] * m[2][1] - m[0][1] * m[2][2]) / det,
+             (m[0][1] * m[1][2] - m[0][2] * m[1][1]) / det},
+            {(m[1][2] * m[2][0] - m[1][0] * m[2][2]) / det, (m[0][0] * m[2][2] - m[0][2] * m[2][0]) / det,
+             (m[0][2] * m[1][0] - m[0][0] * m[1][2]) / det},
+            {(m[1][0] * m[2][1] - m[1][1] * m[2][0]) / det, (m[0][1] * m[2][0] - m[0][0] * m[2][1]) / det,
+             (m[0][0] * m[1][1] - m[0][1] * m[1][0]) / det}};
+        for (int i = 0; i < 3; i++) {
+            for (int j = 0; j < 3; j++)
+                m_world[i][j] = inv[i][j];
+            m_world[i][3] = -(inv[i][0] * m[0][3] + inv[i][1] * m[1][3] + inv[i][2] * m[2][3]);
+        }
+        for (int a = 0; a < 2; a++) {                               // (x: column 0, z: column 2)
+            int c = a ? 2 : 0;
+            float l = sqrtf(m[0][c] * m[0][c] + m[1][c] * m[1][c] + m[2][c] * m[2][c]);
+            for (int i = 0; i < 3; i++)
+                m_world[3 + a][i] = l > 1e-9f ? m[i][c] / l : 0.0f;
+            m_world[3 + a][3] = 0;
+        }
     }
     bool isWorld(const DrawPacket& p) const
     {
@@ -295,6 +349,8 @@ class SsrPass final : public rm::Pass {
     void run(uint16_t pass)
     {
         m_done = true;
+        if (m_level == 0 || m_abOff)                                // (wrain1: the G-buffer alone, for the weather)
+            return;
         uint32_t fb = kSinkNone, colour = kSinkNone, depth = kSinkNone, samples = 1;
         hulk_gfx_sink_scene_handles(&fb, &colour, &depth, &samples);
         uint32_t w = hulk_gfx_sink_target_width(), h = hulk_gfx_sink_target_height();
@@ -392,7 +448,7 @@ class SsrPass final : public rm::Pass {
           m_wetF0 = 0.15f;
     uint16_t m_view = rm::kNoView, m_worldPass = 0;
     bool m_ready = false, m_done = false, m_traced = false, m_night = false;
-    float m_proj[16], m_viewM[3][4], m_up[4] = {0, 1, 0, 0.85f};
+    float m_proj[16], m_viewM[3][4], m_up[4] = {0, 1, 0, 0.85f}, m_world[5][4] = {};
     float m_fogLum = 0, m_lastFog = 0;
     unsigned m_fogN = 0;
     uint16_t m_gfb = rm::kNoHandle, m_gcol = rm::kNoHandle, m_gdepth = rm::kNoHandle;
@@ -406,3 +462,4 @@ HULK_RM_REGISTER_PASS(SsrPass);
 } // namespace
 
 bool rm::ssrResult(SsrResult* out) { return s_pass && s_pass->traced(out); }
+bool rm::ssrGbuffer(uint16_t* g, uint16_t* d, uint32_t* w, uint32_t* h) { return s_pass && s_pass->gbuffer(g, d, w, h); }

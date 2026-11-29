@@ -152,6 +152,7 @@ static const char* game_choice_id(int i, int choice) {
     if (!strcmp(key, "coop_skin") && choice < (int)(sizeof skins / sizeof skins[0])) return skins[choice];
     if (!strcmp(key, "comic_skins")) return choice ? "TBS_MENU_ITEM_CHOICE_ON" : "TBS_MENU_ITEM_CHOICE_OFF";
     if (!strcmp(key, "hdr_out") && choice == 2) return "TBS_PORT_UPSCALER_1";     /* (Auto: another row's, wedr1) */
+    if (!strcmp(key, "weather") && choice == 0) return "TBS_PORT_HDR_0";          /* (Off (Original): hdr's, wrain1) */
     return 0;
 }
 static void str_id(int i, int choice, char* out, size_t cap) {      /* TBS_PORT_<KEY> / TBS_PORT_<KEY>_<choice> */

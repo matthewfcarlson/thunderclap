@@ -4389,3 +4389,33 @@ queue shots, the player's settings, TAA, 1280x960):
   of many bushes (100 units wide): no foot, so it only rustles.
 - Checks: play3 to 60,000 records identical to HEAD (112967); Metal on/off records identical; bind check 0 unbound;
   cost +0.003 ms GPU / +0.008 ms render thread over play3 (+0.008 / +0.012 with trees on screen; 112976).
+## 2026-11-28 wrain1: weather, rain and wet streets (D255 item 8)
+
+- Video Options > Weather: Off (Original) / Occasional / Always Rain (rm::kWeather = 37; run/app/weather.cpp,
+  shaders/rm_weather.sh, fs_rm_wet.sc, fs_rm_rain.sc, gfx/weather.c; docs/weather.md). Picture only: the runner's model
+  advances on `interp_display_time()` once a presented frame (a restore or a pause passes no time), and nothing it
+  keeps is game state. Quality Preset: Battery Off, Performance / Quality / Desktop Occasional.
+- Where it may rain comes from the module: gfx/weather.c reads the location's folder name at each present (CGame =
+  World +0x54, its +0x28 CWorldStreamManager, char[32] at +4) and sends a hash and class through gfx_quality 0x10e
+  (0x105..0x10d are wdebris1's). play3/play4 log desert_tutorial_dusk (dry), banners_cabin_day, downtown_night,
+  division_bio_facility_night (dry) and outskirts_day; desert_tutorial_dusk also comes back briefly at 33,272, 64,698
+  and 90,119 (between missions). The stream manager is CGame's +0x28, not the World's (stream.c's comment says "the
+  World's"; it gets the manager from its hook's `this`).
+- The wet look needs a mask of the rooms' surfaces: the reflections' G-buffer (ssr.cpp) is built whenever the weather is
+  visible, with Reflections Off too (no trace then), and a room's surfaces carry class + 4 (the composite reads the class
+  mod 4). The sky for the overcast is taken from the G-buffer, not by depth: outskirts_day's sky layers sit at depths
+  that cross 600 units, and a depth threshold cut its sky in two at one row (112977).
+- Some locations draw sky layers after the world pass's first translucent draw, so the overcast's sky dimming and grey
+  ride on the rain's pass at the first effect (blend one / src-alpha), while the ground's darkening stays at the first
+  translucent draw (before decals, smoke and glows, as contact.cpp's multiply).
+- Rain over the letterbox bars: the rain pass blits three columns of the scene (3 x height) and leaves rows black across
+  them alone (wsweep2's test; the rain pass cannot read the target it draws into).
+- Verified (Metal, the player's settings of build/wfire1/settings.txt plus weather, 1280x960): HULK_WEATHER=1:1 over
+  play3 and play4 to 86,000 against a HEAD control: records identical, both records_ok (112985 vs 112984 on the landed
+  base; before the rebase 112981 / 112963 to 91,500 / 112977 vs 112958); desert shots unchanged (play3 6000);
+  HULK_WEATHER=0:0.6 (drying) 112943; HULK_RM_BIND_CHECK=1 HULK_HUD_RES=2: 0 unbound in every run. The schedule unforced
+  (HULK_WEATHER_SEED=7): Occasional dry to ~700 s, then clouds, rain 0.47 from ~720 s soaking the streets in ~200 s and
+  drying after (112982); Always Rain 0.56..0.99 (112983).
+- Cost (studio, 1280x960, raining everywhere with HULK_WEATHER_ANY=1, HULK_WEATHER_AB=30 over play3 to 30,000): 0.23 ms
+  GPU with Reflections Low (112957), 0.24 ms with Reflections Off (the G-buffer for the mask; 112964); render thread
+  +0.02 / +0.15 ms.
