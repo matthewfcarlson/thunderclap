@@ -24,6 +24,7 @@
 #include "pddi/bgfx_bridge.h"
 #include "rm_pass.h"
 #include "rm_post.h"
+#include "rays.h"
 #include "shadows.h"
 
 using namespace hulk::pddi;
@@ -49,6 +50,9 @@ class ParticlesPass final : public rm::Pass {
         // HULK_SOFT=fade,nearStart,nearLength,cityLight,shadow,additiveHdrGain (development tuning)
         if (const char* e = getenv("HULK_SOFT"))
             sscanf(e, "%f,%f,%f,%f,%f,%f", &m_fade, &m_near0, &m_nearLen, &m_cityK, &m_shadowK, &m_addGain);
+        // HULK_SOFT_RAYS=fireForward,depth (wrays2, with Light Shafts on)
+        if (const char* e = getenv("HULK_SOFT_RAYS"))
+            sscanf(e, "%f,%f", &m_fireFwd, &m_rayDepth);
     }
     bool midFrame() const override { return m_on && !m_abOff; }
     void late(DrawPacket& p) override
@@ -201,6 +205,17 @@ class ParticlesPass final : public rm::Pass {
         const float* sc = additive ? nullptr : rm::shadowConstants(true, &atlas);
         if (sc)
             u[2][3] = m_shadowK;
+        // wrays2 (Light Shafts on): smoke and dust scatter the key light where the sun reaches them (the shadow along
+        // the view ray through the sprite, wide and weak) and the fires' and city lights forward; u_rmSoft[1] the key
+        // light's share (rgb) and the phase's g, u_rmSoft[3] y the forward scattering of the city lights, z the depth
+        // through the sprite the shadow is taken over
+        float sm[4];
+        if (sc && rm::raysSmoke(sm)) {
+            u[1][0] = sm[0], u[1][1] = sm[1], u[1][2] = sm[2], u[1][3] = fmaxf(sm[3], 0.01f);
+            u[3][2] = m_rayDepth;
+        }
+        if (!additive && rm::raysSmoke(sm))
+            u[3][1] = m_fireFwd;
         bgfx::setUniform(m_uSoft, u, 4);
         bgfx::setUniform(m_uShadow, sc ? sc : &kNoShadow[0][0], 12);
         if (atlas == rm::kNoHandle)
@@ -253,6 +268,8 @@ class ParticlesPass final : public rm::Pass {
     // the fade distance (camera units), the near fade (start, length), the city lights' and the shadow's strength on
     // smoke, the additive sprites' gain under HDR (wsweep1: 0.6; at 1 a stack of explosion flashes summed far past 1
     // and the tone map turned most of the frame white, play3 f39000 / f45001)
+    // wrays2: the city / fire lights' forward scattering in smoke (Light Shafts on), the depth through a sprite
+    float m_fireFwd = 0.5f, m_rayDepth = 1.5f;
     float m_fade = 1.0f, m_near0 = 0.4f, m_nearLen = 1.6f, m_cityK = 0.35f, m_shadowK = 0.3f, m_addGain = 0.6f;
     unsigned m_frames = 0, m_copies = 0, m_notFacing = 0;
     double m_draws = 0;

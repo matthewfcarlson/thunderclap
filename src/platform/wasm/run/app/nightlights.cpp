@@ -259,6 +259,8 @@ class NightLightsPass final : public rm::Pass {
         return !p.state.blend && p.viewMode == 0 && p.query == kSinkNone && rm::currentGamePass() == m_worldPass;
     }
     float night() const { return m_night; }
+    float nearLamp() const { return active() ? m_nearLamp : 1e9f; }
+    float m_nearLamp = 1e9f;
     bool camera(float view[3][4], float inv[3][3], float proj[16]) const
     {
         if (!m_haveView)
@@ -1357,6 +1359,7 @@ class NightLightsPass final : public rm::Pass {
             for (int k = 0; k < 4; k++)
                 data[4 * (tileTexel0 + t) + k] = -1.0f;
         int shopsPlaced = 0;
+        m_nearLamp = 1e9f;
         for (int i = 0; i < n; i++) {
             const Pick& k = picks[i];
             float* rec = data + 4 * kTexelsPerLight * i;
@@ -1368,6 +1371,8 @@ class NightLightsPass final : public rm::Pass {
             memcpy(m_sphere + 4 * i, k.bc, 3 * sizeof(float));
             m_sphere[4 * i + 3] = k.br;
             shopsPlaced += k.kind == kLine;
+            if (k.kind == kLamp)                        // (wrays2: the nearest lamp, for HULK_RAYS_LOG)
+                m_nearLamp = fminf(m_nearLamp, sqrtf(k.cam[0] * k.cam[0] + k.cam[1] * k.cam[1] + k.cam[2] * k.cam[2]));
             spots += k.kind == kSpot;
             // its screen rectangle: the corners of the sphere's box, projected (one behind the camera: all of it)
             float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
@@ -1577,6 +1582,7 @@ bool rm::nightLightsBindPost(uint8_t stage)
     s_pass.bind(true, stage);
     return true;
 }
+float rm::nightNearestLamp() { return s_pass.nearLamp(); }
 float rm::nightAmount() { float n = s_pass.night(); return n < 0 ? 0 : n; }
 bool rm::nightFogColour(float rgb[3]) { return s_pass.fog(rgb); }
 bool rm::frameCamera(float view[3][4], float inv[3][3], float proj[16]) { return s_pass.camera(view, inv, proj); }

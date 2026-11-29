@@ -3971,6 +3971,25 @@ queue shots, the player's settings, TAA, 1280x960):
   remastered=1 (112399, heaps doubled, 4,096 entries) against control 112395. Metal Video Options shots with
   remastered on show every row's text (112400).
 
+## 2026-11-28 wrays2: Light Shafts' open items (D255 item 3)
+
+- Finding: wrays1's lamp cones washed the whole frame in a lamp's colour whenever the camera was near a lamp (play3
+  passes within 2-4 units of a street lamp hundreds of times at night; f36975 +28 levels mean against Light Shafts off,
+  f15524 +24, f38685 +21): with the camera in or beside a cone, every view ray passes its axis. The mist within 1.5-6
+  units of the camera is now clear for the cones, and their sum takes a soft limit (x / (1 + x / 0.03)); far cones
+  look as before. Found with `HULK_RAYS_LOG=2` (presents with a lamp within 12 units) and Metal shots there.
+- Smoke and dust scatter the key light (with Light Shafts on): fs_px_soft takes the sun's shadow at three points along
+  the view ray through the card (wide, weak: six world-row taps plus two objects-row taps, fewer than wfx1's ten) and
+  adds the key light x 0.12 x a forward lobe where lit; the Night Lights' list (fires, lamps) adds a forward lobe per
+  light that reaches the smoke. Additive sprites are untouched (no part in white-outs).
+- Past the shadows' reach: a coarse far map of the rooms (1024, to 400 units; shadows.cpp castFar) that the march
+  reads beyond the cascades, dimming only (lit far air is the atmosphere's haze already), at most 10%; the shadowed
+  air dims x0.3 at night (the night key light is a street rig).
+- Checks: records identical to HEAD (Metal 112836 / 112875, null play3:60000 112839); 0 unbound samplers (112838,
+  112876). Cost against HEAD in the same job: rays +0.15 ms bgfx timer and +0.09 ms render thread (112803, the far
+  map's casters); soft particles +0.37 ms bgfx timer (~0.2 ms real; 112874), spread over the new light terms (fewer
+  shadow taps did not move it).
+
 ## 2026-11-28 wrays1: Light Shafts (D249/D250, the user's visual pick #5)
 
 - New Video Options row Light Shafts (`light_shafts`, `rm::kLightShafts` = 32, Off (Original) / On, remastered default

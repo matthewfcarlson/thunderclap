@@ -50,8 +50,41 @@ Two common ways to draw light shafts:
   stays as it was. The mission beacons are left alone: Night Lights skips beam-like glows (wfx1: the beacon flooded a
   rooftop), so they are not in the list. The sun part takes the night's key light at 0.15 (play3's night key light is a
   warm street rig, (0.52, 0.55, 0.33): stronger, it washed the night city yellow).
+  Near a lamp (wrays2): play3 passes within 2-4 units of a street lamp hundreds of times at night (`HULK_RAYS_LOG=2`
+  names the presents), and there the cones washed the whole frame in the lamp's colour (f36975: +28 levels mean over
+  the frame against Light Shafts off, f15524 +24, f38685 +21; lamps 0.5 made it +33..41): with the camera in or
+  beside a cone, every view ray passes the axis. Two changes: the mist within 1.5-6 units of the camera is clear for
+  the cones too (as for the sun part), and the cones' sum takes a soft limit per channel, x / (1 + x / 0.03), so a
+  pixel looking up through a lamp's cone or down a row of lamps keeps a glow and never a wash. The strength (0.2) is
+  unchanged: distant cones stay under the limit and look as before.
 - **Needs.** The sun part needs Shadows (Low or High: the atlas); the lamp cones need Night Lights. With neither, the
   pass draws nothing.
+- **Past the shadows' reach** (wrays2). While the shafts are on, the shadow pass draws one more depth map, coarse
+  (1024 square, ~0.8 unit texels), of the world's casters only (the rooms: `shadowWorldDraw`), over the view from the
+  cascades' reach to 400 units (the game streams rooms to ~390); rooms wholly nearer than half the reach are culled
+  (shadows.cpp `castFar`, `rm::shadowFarConstants`). The march's visibility fades from the cascades to that map over
+  the last fifth of the reach (it used to fade to lit), and 8 more steps, one tap each, walk the ray from the reach to
+  400 units. That far air only dims (its lit share is the atmosphere's haze already: counting it too lifted every far
+  view), at 0.35 of a near shadowed step, at most 10% (both x0.3 at night), and the map fades to lit over its last
+  quarter. So a canyon rim's or a tower's shadow in the distant air reads as a faint darker band instead of stopping
+  at 150 units (60 on Low).
+
+## 2a. Smoke and dust in the light (wrays2)
+
+The shafts are drawn under the particles, so smoke never caught them. With Light Shafts on, the soft particles
+(particles.cpp, fs_px_soft.sc; wfx1) light smoke and dust as part of the same air:
+
+- **The sun through the sprite.** The shadow is taken at three points along the view ray (1.5 units before, at and
+  behind the card), two taps each turned against the other pairs, both atlas rows (six taps as wide as wfx1's five, so
+  the cloud still takes the shadow as a soft gradient: the "wide, weak lookup" rule). Shadowed smoke darkens as before
+  (at most 30%); lit smoke adds the key light's colour x 0.12 x a forward lobe (Henyey-Greenstein, g 0.55: 1 side-on,
+  up to 2.8 looking towards the sun), the moon's share (0.15) at night. Only blended smoke and dust: additive fire,
+  flashes and glows are untouched (no part in white-outs), and the result is clamped as the combiner's is.
+- **Fire through its smoke.** The Night Lights' list (fires from wfire1, lamps, signs) already lit smoke as a volume;
+  each light that reaches the point is now stronger where the camera looks through the smoke into it (the same lobe,
+  g 0.5, x0.5, at most +100%): a fire's own smoke glows on the side facing the camera.
+- Off: wfx1's lighting exactly (the shadow at the card, no scattering). Knobs `HULK_RAYS_SMOKE=sun,g`,
+  `HULK_SOFT_RAYS=fireForward,depth`.
 
 ## 3. Water
 
@@ -68,7 +101,9 @@ translucent draw.
   when there are none), and the apply's depth and half-size target. After its submits the pass re-binds the lighting
   pass's samplers for the draw being handed over (`rm::lightingRebind`; Vulkan drops texture bindings at each submit).
 - Handles: one half-size RGBA16F target (a texture and a frame buffer), one frame buffer over the scene's colour, one
-  1x1 texture: three textures/frame buffers in all, made once and remade only when the scene target changes.
+  1x1 texture: three textures/frame buffers in all, made once and remade only when the scene target changes. wrays2:
+  the far map (shadows.cpp: one 1024 D16 texture and its frame buffer, one view) and the march's `s_rmRaysFar`
+  (stage 6, a compare sampler; the shadow pass's 1x1 dummy when there is no far map; rm_bind.cpp's table).
 - The shaders build for metal, spirv and essl (tools/rm_shaders.py). Not run on a Linux or Android device in this lane.
 - Untested on OpenGL (origin bottom-left): the tile lookup scales gl_FragCoord to the full size and rm_city.sh's flip
   takes the full height, as the atmosphere's does.
@@ -97,10 +132,33 @@ translucent draw.
   M3 Air at 1280x960 that is ~0.2-0.3 ms; Steam Deck (800p, ~0.45x the M3) ~0.3 ms; an Android handheld ~0.4-0.6 ms.
   Within the 0.5 ms a new full-screen pass may take (docs/performance.md section 3).
 
+- **wrays2** (D255 item 3; play3 on Metal, 1280x960, the player's settings pinned (build/wfire1/settings.txt); app
+  112873 against HEAD 112835 in test 112875 (and 112834 / 112836 before the smoke's last cost trim), Light Shafts off
+  112837; crops in build/wrays2/crops, never committed):
+  - Near lamps: HEAD's frames with a lamp within a few units washed in its colour; now f36975 -26.7 levels mean
+    against HEAD (+1.9 against shafts off), f15524 -22.4 (+1.5), f37006 -21.5 (+0.7), f38685 -21.9 (-0.7), f45001
+    -17.3 (+0.4). A lamp's cone still shows as a soft glow under its head.
+  - Smoke and dust: f54000's cloud is a little brighter where the sun reaches it and darker in shadow (+0.4 mean
+    against HEAD, the cloud's edges as before); the f35000 cutscene's dust and f2500's car dust catch the light (+0.4,
+    lit side brighter); explosions (f38685, f41022, f45001) keep their flashes, their smoke warmer on the fire's side.
+  - Past the reach: f34000's far canyon wall reads with a little less haze (-2.4 mean, at most -21 levels, the far
+    map's 10% cap); f2500 -0.3; f7000 unchanged.
+  - Night dimming: the near part's shadowed air dims x0.3 at night (it darkened f38685's street by ~5 levels against
+    shafts off; now -0.7).
+- **wrays2 checks**: play3's records identical to HEAD with the row on (Metal pairs 112836 and 112875; null pair 112839
+  to 60,000); `HULK_RM_BIND_CHECK=1 HULK_HUD_RES=2` over play3 to 56,100: 0 unbound in all 188 windows (112838, 112876).
+- **wrays2 cost** (studio, `--control` HEAD in the same job, the player's settings): Light Shafts (`HULK_RAYS_AB=30`,
+  112803) bgfx GPU timer +0.46 ms against HEAD's +0.30 (+0.15 ms, ~0.09 real: the far march), render thread +0.115
+  against +0.026 ms (+0.09 ms: the far map's casters, ~60-280 room draws a frame again); the soft particles
+  (`HULK_SOFT_AB=30`, play3 to 56,000) +0.84 ms bgfx timer against HEAD's +0.47 on mac2 (112874; +0.37 ms, ~0.2 ms
+  real, averaged over the replay, more in smoke-heavy frames). Turning off the smoke's key light or its fire lobe alone
+  (112847 / 112848) and going from twelve shadow taps to eight (112853 -> 112874) each moved it little: the cost is
+  spread over the extra light terms, not the taps.
+
 ## 6. Not done yet
 
-- Smoke and dust do not scatter the shafts themselves (the shafts are drawn under the particles); a volumetric smoke
-  term would need the particles' density in the march.
-- The lamp cones are faint at play3's distances; a stronger cone setting was not tried against a near lamp.
-- No shafts from beyond the shadows' reach (150 units High, 60 Low).
+- The smoke scatters the key light and the city/fire lights at the card (three points along the ray for the shadow),
+  not the shafts' march itself: a cloud does not cast a shaft of its own or shadow the air behind it.
+- The far map holds the world's rooms only (no characters, props or cars past the reach) and is redrawn every frame
+  (its casters cost ~0.09 ms of render thread); a cached far map in world space would make it nearly free.
 - Not run on Linux (Vulkan) or Android; the shaders build for spirv and essl.

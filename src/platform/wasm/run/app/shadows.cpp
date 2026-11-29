@@ -23,6 +23,7 @@
 #include "pddi/bgfx_bridge.h"
 #include "rm_pass.h"
 #include "rm_post.h"
+#include "rays.h"
 
 using namespace hulk::pddi;
 
@@ -85,6 +86,11 @@ class ShadowPass final : public rm::Pass {
                 return;
         m_haveViews = true;
         m_viewsSet = false;
+        // wrays2: the light shafts' coarse far map (the world's casters only, beyond the cascades' reach)
+        m_farSet = false;
+        m_farOn = rm::raysWantFar(&m_farEnd) && m_farEnd > 0;
+        if (m_farOn && (m_farView = rm::newView()) == rm::kNoView)
+            m_farOn = false;
     }
     // wperf1: each prim buffer's bounding sphere (object space), for culling casters per cascade
     void vertices(uint32_t sinkBuffer, const SinkVertexData& d) override
@@ -131,10 +137,11 @@ class ShadowPass final : public rm::Pass {
     {
         abCost();
         if (logOn() && ++m_frames % 300 == 0) {
-            fprintf(stderr, "hulk-app: shadows: %.1f casters a frame (%.1f world; %.1f cascade draws culled), sun %.2f "
-                    "%.2f %.2f (%s)\n", m_casts / 300.0, m_worldCasts / 300.0, m_culled / 300.0, m_sun.x, m_sun.y,
-                    m_sun.z, m_sunFixed ? "fixed" : m_sunSeen ? "key light" : "default");
-            m_casts = m_worldCasts = m_culled = 0;
+            fprintf(stderr, "hulk-app: shadows: %.1f casters a frame (%.1f world; %.1f cascade draws culled; far map %.1f, "
+                    "%.1f culled), sun %.2f %.2f %.2f (%s)\n", m_casts / 300.0, m_worldCasts / 300.0, m_culled / 300.0,
+                    m_farCasts / 300.0, m_farCulled / 300.0, m_sun.x, m_sun.y, m_sun.z,
+                    m_sunFixed ? "fixed" : m_sunSeen ? "key light" : "default");
+            m_casts = m_worldCasts = m_culled = m_farCasts = m_farCulled = 0;
         }
         m_ready = false;
     }
@@ -282,6 +289,37 @@ class ShadowPass final : public rm::Pass {
             b[2] = m_bias[2] * texel / (2.0f * zr);
             b[3] = m_bias[3] * texel / (2.0f * zr);
         }
+        // wrays2: the far map, one coarse square from the cascades' reach to the shafts' far end (rows u, v, depth and
+        // the depth bias, camera space)
+        if (m_farOn && m_farEnd > splits[m_cascades] + 1.0f && m_farMap.ensure(kFarSize, kFarSize, bgfx::TextureFormat::D16)) {
+            float n = splits[m_cascades], f = m_farEnd, mid = 0.5f * (n + f);
+            V3 centre = v3(cam.x + fwd.x * mid, cam.y + fwd.y * mid, cam.z + fwd.z * mid);
+            float hx = f * m_tanX, hy = f * m_tanY, R = ceilf(sqrtf(0.25f * (f - n) * (f - n) + hx * hx + hy * hy));
+            float texel = 2.0f * R / kFarSize;
+            m_farR = R;
+            float cx = floorf(dot(centre, right) / texel) * texel, cy = floorf(dot(centre, up2) / texel) * texel;
+            float zr = R + 250.0f, cz = dot(centre, s);
+            float rx[4], ry[4], rz[4];
+            camRow(v3(right.x / R, right.y / R, right.z / R), -cx / R, rx);
+            camRow(v3(up2.x / R, up2.y / R, up2.z / R), -cy / R, ry);
+            camRow(v3(s.x / (2 * zr), s.y / (2 * zr), s.z / (2 * zr)), (zr - cz) / (2 * zr), rz);
+            float sv = bottom ? 0.5f : -0.5f;
+            for (int j = 0; j < 4; j++) {
+                m_castFar[0][j] = rx[j];
+                m_castFar[1][j] = ry[j];
+                m_castFar[2][j] = homog ? 2.0f * rz[j] - (j == 3 ? 1.0f : 0.0f) : rz[j];
+                m_castFar[3][j] = j == 3 ? 1.0f : 0.0f;
+                m_farConsts[0][j] = rx[j] * 0.5f + (j == 3 ? 0.5f : 0.0f);
+                m_farConsts[1][j] = ry[j] * sv + (j == 3 ? 0.5f : 0.0f);
+                m_farConsts[2][j] = rz[j];
+            }
+            m_farConsts[3][0] = n;                                    // (where the far map takes over)
+            m_farConsts[3][1] = f;
+            m_farConsts[3][2] = 1.5f * texel / (2.0f * zr);          // (the depth bias: a texel and a half)
+            m_farConsts[3][3] = 0.0f;
+        } else {
+            m_farOn = false;
+        }
         float sunCam[3];
         for (int i = 0; i < 3; i++)
             sunCam[i] = -(m_view[i][0] * s.x + m_view[i][1] * s.y + m_view[i][2] * s.z);
@@ -354,6 +392,8 @@ class ShadowPass final : public rm::Pass {
                 }
             }
         }
+        if (world && m_farOn && m_farMap.fb != rm::kNoHandle)
+            castFar(p, q);
         for (int c = 0; c < m_cascades; c++) {
             if (!reach[c]) {
                 m_culled++;
@@ -366,7 +406,58 @@ class ShadowPass final : public rm::Pass {
         m_casts++;
         m_worldCasts += world;
     }
+    // wrays2: a room into the far map (its bounding sphere in the far square, else culled)
+    void castFar(const DrawPacket& p, DrawPacket& q)
+    {
+        auto it = m_bounds.find(p.vertexBuffer);
+        if (it != m_bounds.end() && p.vertexConstantCount >= 4) {
+            const float* m = p.vertexConstants;
+            const Sphere& b = it->second;
+            float cc[3], sc = 0;
+            for (int i = 0; i < 3; i++) {
+                cc[i] = m[4 * i] * b.c[0] + m[4 * i + 1] * b.c[1] + m[4 * i + 2] * b.c[2] + m[4 * i + 3];
+                sc = fmaxf(sc, sqrtf(m[i] * m[i] + m[4 + i] * m[4 + i] + m[8 + i] * m[8 + i]));
+            }
+            // (nearer than the far map's start by more than its radius: the cascades hold it)
+            float d = sqrtf(cc[0] * cc[0] + cc[1] * cc[1] + cc[2] * cc[2]);
+            if (d + b.r * sc < m_farConsts[3][0] * 0.5f) {
+                m_farCulled++;
+                return;
+            }
+            const float* rx = m_castFar[0];
+            const float* ry = m_castFar[1];
+            float x = rx[0] * cc[0] + rx[1] * cc[1] + rx[2] * cc[2] + rx[3];
+            float y = ry[0] * cc[0] + ry[1] * cc[1] + ry[2] * cc[2] + ry[3];
+            float rr = 1.0f + b.r * sc / m_farR;
+            if (fabsf(x) > rr || fabsf(y) > rr) {
+                m_farCulled++;
+                return;
+            }
+        }
+        if (!m_farSet) {
+            m_farSet = true;
+            bgfx::setViewFrameBuffer(m_farView, bgfx::FrameBufferHandle{m_farMap.fb});
+            bgfx::setViewMode(m_farView, bgfx::ViewMode::Sequential);
+            bgfx::setViewRect(m_farView, 0, 0, (uint16_t)kFarSize, (uint16_t)kFarSize);
+            bgfx::setViewClear(m_farView, BGFX_CLEAR_DEPTH, 0, 1.0f, 0);
+            bgfx::setViewTransform(m_farView, nullptr, nullptr);
+            rm::touch(m_farView);
+        }
+        q.pass = m_farView;
+        rm::uniform("u_rmCast", &m_castFar[0][0], 4);
+        rm::sinkDraw(q, "shadow casters");
+        m_farCasts++;
+    }
+
   public:
+    // wrays2: the far map's rows (null: none this frame)
+    const float* farConstants(uint16_t* map) const
+    {
+        if (!m_level || m_abOff || !m_ready || !m_farOn || !m_farSet || m_farMap.tex == rm::kNoHandle)
+            return nullptr;
+        *map = m_farMap.tex;
+        return &m_farConsts[0][0];
+    }
     // a room: unlit fixed function, a world shader (simple, layered or layeredReflect: wlook1, the desert's ground and
     // the tutorial's buildings are `simple`), the modelview the view itself
     bool isWorld(const DrawPacket& p) const
@@ -430,6 +521,13 @@ class ShadowPass final : public rm::Pass {
     struct Sphere { float c[3], r; };
     std::unordered_map<uint32_t, Sphere> m_bounds;
     float m_R[2] = {1, 1};
+    // wrays2: the light shafts' far map
+    static const uint32_t kFarSize = 1024;
+    bool m_farOn = false, m_farSet = false;
+    uint16_t m_farView = 0;
+    float m_farEnd = 0, m_farR = 1, m_castFar[4][4] = {}, m_farConsts[4][4] = {};
+    rm::Target m_farMap;
+    double m_farCasts = 0, m_farCulled = 0;
 };
 HULK_RM_REGISTER_PASS(ShadowPass);
 
@@ -443,4 +541,9 @@ const float* rm::shadowConstants(bool takesWorld, uint16_t* atlas)
     return c;
 }
 bool rm::shadowWorldDraw(const DrawPacket& p) { return s_pass && s_pass->isWorld(p); }
+const float* rm::shadowFarConstants(uint16_t* map)
+{
+    *map = rm::kNoHandle;
+    return s_pass ? s_pass->farConstants(map) : nullptr;
+}
 uint16_t rm::shadowDummy() { return s_pass ? s_pass->dummy() : rm::kNoHandle; }

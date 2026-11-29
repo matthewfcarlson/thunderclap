@@ -26,6 +26,7 @@
 #include "pddi/bgfx_bridge.h"
 #include "rm_pass.h"
 #include "rm_post.h"
+#include "rays.h"
 #include "shadows.h"
 
 using namespace hulk::pddi;
@@ -33,6 +34,9 @@ using namespace hulk::pddi;
 extern "C" void hulk_gfx_sink_scene_handles(uint32_t* fb, uint32_t* colour, uint32_t* depth, uint32_t* samples);
 
 namespace {
+
+class RaysPass;
+RaysPass* s_rays;
 
 int envInt(const char* name)
 {
@@ -42,6 +46,7 @@ int envInt(const char* name)
 
 class RaysPass final : public rm::Pass {
   public:
+    RaysPass() { s_rays = this; }
     const char* name() const override { return "rays"; }
     int order() const override { return 32; }            // (after the atmosphere's views: shafts over the fog)
     void settingsChanged(const rm::Settings& s) override
@@ -54,6 +59,30 @@ class RaysPass final : public rm::Pass {
         if (const char* e = getenv("HULK_RAYS"))
             sscanf(e, "%f,%f,%f,%f,%f,%f,%f,%f,%f", &m_strength, &m_density, &m_falloff, &m_dim, &m_g, &m_lamps, &m_steps,
                    &m_moon, &m_base);
+        // HULK_RAYS_FAR=end,steps,weight,cap (wrays2: the far map's reach, its march steps, its shadowed air's weight and
+        // the most it dims)
+        if (const char* e = getenv("HULK_RAYS_FAR"))
+            sscanf(e, "%f,%f,%f,%f", &m_farEnd, &m_farSteps, &m_farWeight, &m_farCap);
+        // HULK_RAYS_SMOKE=sun,g (wrays2: the key light's scattering in smoke and dust, its phase's g)
+        if (const char* e = getenv("HULK_RAYS_SMOKE"))
+            sscanf(e, "%f,%f", &m_smoke, &m_smokeG);
+    }
+    // wrays2 (rays.h)
+    bool wantFar(float* end) const
+    {
+        *end = m_farEnd;
+        return m_on && !m_abOff && m_farEnd > 0 && m_farSteps >= 1;
+    }
+    bool smoke(float rgbg[4]) const
+    {
+        if (!m_on || m_abOff || !m_keyKnown || m_smoke <= 0)
+            return false;
+        float night = rm::nightAmount();
+        float k = m_smoke * m_strength * (1.0f + (m_moon - 1.0f) * night);
+        for (int i = 0; i < 3; i++)
+            rgbg[i] = m_key[i] * k;
+        rgbg[3] = m_smokeG;
+        return true;
     }
     bool midFrame() const override { return m_on && !m_abOff; }
     void draw(const DrawPacket& p) override
@@ -102,10 +131,22 @@ class RaysPass final : public rm::Pass {
     void frame() override
     {
         abCost();
+        // wrays2: HULK_RAYS_LOG=2 also names the presented frames with a street lamp within 12 units of the camera
+        m_presents++;
+        if (envInt("HULK_RAYS_LOG") > 1 && m_on) {
+            float d = rm::nightNearestLamp();
+            if (d < 12.0f && (m_presents - m_lastNear > 30 || d < m_nearBest - 2.0f)) {
+                fprintf(stderr, "hulk-app: rays: present %u: lamp %.1f units from the camera\n", m_presents, d);
+                m_lastNear = m_presents, m_nearBest = d;
+            }
+            if (m_presents - m_lastNear > 30)
+                m_nearBest = 1e9f;
+        }
         if (envInt("HULK_RAYS_LOG") > 0 && ++m_frames >= 300) {
-            fprintf(stderr, "hulk-app: rays: %u runs in 300 frames (%u with the sun, %u with lamps); key %.2f %.2f %.2f, "
-                    "night %.2f\n", m_runs, m_sunRuns, m_lampRuns, m_key[0], m_key[1], m_key[2], rm::nightAmount());
-            m_frames = m_runs = m_sunRuns = m_lampRuns = 0;
+            fprintf(stderr, "hulk-app: rays: %u runs in 300 frames (%u with the sun, %u with the far map, %u with lamps); "
+                    "key %.2f %.2f %.2f, night %.2f\n", m_runs, m_sunRuns, m_farRuns, m_lampRuns, m_key[0], m_key[1],
+                    m_key[2], rm::nightAmount());
+            m_frames = m_runs = m_sunRuns = m_lampRuns = m_farRuns = 0;
         }
         m_done = m_opaque = m_worldKnown = m_shadowKnown = false;
     }
@@ -164,6 +205,15 @@ class RaysPass final : public rm::Pass {
             m_sShadow = bgfx::createUniform("s_rmShadow", bgfx::UniformType::Sampler).idx;
             m_uShadow = bgfx::createUniform("u_rmShadow", bgfx::UniformType::Vec4, 12).idx;
         }
+        // wrays2: the far map (the world's casters past the shadows' reach), else a 1x1 depth texture and no far part
+        uint16_t farMap = rm::kNoHandle;
+        const float* fc = sun ? rm::shadowFarConstants(&farMap) : nullptr;
+        float far[4][4] = {};
+        if (fc && farMap != rm::kNoHandle) {
+            memcpy(far, fc, sizeof far);
+            m_farRuns++;
+        }
+        float farSteps = fc && farMap != rm::kNoHandle ? fminf(fmaxf(m_farSteps, 1.0f), 16.0f) : 0.0f;
         uint16_t v[2];
         if (!(gamePass < 0 ? rm::viewsHere(2, v) : rm::viewsBefore((uint16_t)gamePass, 2, v)))
             return;
@@ -180,9 +230,17 @@ class RaysPass final : public rm::Pass {
             {up[0], up[1], up[2], m_falloff},
             {m_key[0] * k, m_key[1] * k, m_key[2] * k, m_density},
             {m_shadow[9][0], m_shadow[9][1], m_shadow[9][2], m_g},
-            {m_dim, lamps ? m_lamps : 0.0f, (float)w / (float)m_half.w, 600.0f},
+            // (wrays2: the shadowed air dims less at night, x0.3: the night key light is a street rig, and the air in
+            // its "shadow" darkened explosion and street frames by ~5 levels, play3 f38685)
+            {m_dim * (1.0f - 0.7f * night), lamps ? m_lamps : 0.0f, (float)w / (float)m_half.w, 600.0f},
             {m_phaseCap, 6.0f, 0.55f, m_base},
         };
+        // (the far air is mostly the fog's: its shadowed share dims less, and less again at night, when the key light
+        // is a street rig and the far city's own lights fill the air)
+        far[3][3] = farSteps > 0 ? m_farWeight * (1.0f - 0.7f * night) : 0.0f;
+        float farRow[5][4];
+        memcpy(farRow, far, sizeof far);
+        farRow[4][0] = farSteps, farRow[4][1] = m_farCap * (1.0f - 0.7f * night), farRow[4][2] = farRow[4][3] = 0;
         const uint32_t point = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_POINT;
         // the march (every sampler the program declares is bound: Vulkan reads an unbound one as garbage)
         rm::viewInto(v[0], m_half.fb, m_half.w, m_half.h);
@@ -196,6 +254,12 @@ class RaysPass final : public rm::Pass {
                              BGFX_SAMPLER_COMPARE_LEQUAL | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
         if (!lamps || !rm::nightLightsBindPost(5))
             noLights();
+        if (m_sFar == rm::kNoHandle)
+            m_sFar = bgfx::createUniform("s_rmRaysFar", bgfx::UniformType::Sampler).idx;
+        rm::uniform("u_rmRaysFar", &farRow[0][0], 5);
+        uint16_t farTex = farSteps > 0 ? farMap : rm::shadowDummy();
+        if (farTex != rm::kNoHandle)
+            rm::bindTexture(6, m_sFar, farTex, BGFX_SAMPLER_COMPARE_LEQUAL | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
         rm::quad(v[0], march, BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
         // the apply: blurred and added over the scene
         static const int show = envInt("HULK_RAYS_SHOW");
@@ -263,7 +327,13 @@ class RaysPass final : public rm::Pass {
     float m_strength = 1.0f, m_density = 0.0015f, m_falloff = 0.012f, m_dim = 2.0f, m_g = 0.7f, m_lamps = 0.2f;
     float m_steps = 24.0f, m_moon = 0.15f, m_phaseCap = 5.0f, m_base = 0.85f;
     rm::Target m_half;
-    unsigned m_frames = 0, m_runs = 0, m_sunRuns = 0, m_lampRuns = 0;
+    unsigned m_frames = 0, m_runs = 0, m_sunRuns = 0, m_lampRuns = 0, m_farRuns = 0;
+    // wrays2: the far map's reach (view distance), its march steps and its shadowed air's weight; the smoke's share of
+    // the key light (at the shafts' strength) and its phase's g
+    float m_farEnd = 400.0f, m_farSteps = 8.0f, m_farWeight = 0.35f, m_farCap = 0.1f, m_smoke = 0.12f, m_smokeG = 0.55f;
+    uint16_t m_sFar = rm::kNoHandle;
+    unsigned m_presents = 0, m_lastNear = 0;
+    float m_nearBest = 1e9f;
     bool m_abOff = false;
     unsigned m_abFrame = 0, m_abTurns = 0, m_abN[2] = {0, 0};
     double m_abGpu[2] = {0, 0}, m_abCpu[2] = {0, 0};
@@ -271,3 +341,10 @@ class RaysPass final : public rm::Pass {
 HULK_RM_REGISTER_PASS(RaysPass);
 
 } // namespace
+
+bool rm::raysWantFar(float* end)
+{
+    *end = 0;
+    return s_rays && s_rays->wantFar(end);
+}
+bool rm::raysSmoke(float rgbg[4]) { return s_rays && s_rays->smoke(rgbg); }

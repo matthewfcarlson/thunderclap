@@ -41,6 +41,8 @@ dust cloud against the alley wall and the street), and a flash whose sprite reac
     the shadow's edge into hard dark wedges, as the first try at 55% with a 4-tap lookup did at f54000), plus the Night
     Lights' city lights (rm_city.sh) as a volume (no N.L) at 0.35 of a lit surface's light (at full strength a lamp
     beside the f54000 dust cloud turned it yellow-green);
+    with Light Shafts on (wrays2, docs/light-shafts.md "2a"), the shadow is taken along the view ray through the card
+    and lit smoke scatters the key light and, more, the lights behind it (a fire through its own smoke);
   - additive sprites: a colour gain under HDR (1 by default: see "The flash" below).
   The fade scales alpha for src-alpha blends and colour and alpha for one / x blends. bgfx hands the varyings and
   gl_FragColor to `main` only (its HLSL-style profiles), so the fade rides in a private global from the vertex colour

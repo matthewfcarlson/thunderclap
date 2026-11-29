@@ -14,6 +14,10 @@ const float* shadowConstants(bool takesWorld, uint16_t* atlas);
 // wlook1: the draw is part of the baked world (a room: it casts into the world's row and takes only the
 // characters' and objects' shadows, never its own row's)
 bool shadowWorldDraw(const hulk::pddi::DrawPacket& p);
+// wrays2: the light shafts' coarse far map (the world's casters from the cascades' reach to the shafts' far end):
+// float[4][4], rows u, v, depth (camera space), then x its start, y its end (view distance), z its depth bias; null when
+// it is not drawn this frame. *map: its depth texture
+const float* shadowFarConstants(uint16_t* map);
 // a 1x1 depth texture for programs that declare the shadow sampler but receive nothing
 uint16_t shadowDummy();
 

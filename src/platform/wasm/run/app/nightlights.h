@@ -16,6 +16,8 @@ bool nightLightsTouch(const float centre[3], float radius);
 void nightLightsBind(const hulk::pddi::DrawPacket& p);
 // the same for a full-screen pass of the runner's (atmosphere.cpp): false when there are no lights this frame
 bool nightLightsBindPost(uint8_t stage);
+// wrays2: the camera's distance to the nearest street lamp in the frame's list (1e9: none)
+float nightNearestLamp();
 // the frame's night estimate (0 day .. 1 night: the rooms' fog colour) and fog colour (rgb; false: not known yet)
 float nightAmount();
 bool nightFogColour(float rgb[3]);

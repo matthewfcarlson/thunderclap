@@ -20,12 +20,18 @@ $input v_texcoord0
 //   u_rmRays[7]  x the phase's cap, y the distance before which the air is clear, z the lamps' cone cosine, w the share
 //                of the air's light taken as already there (the atmosphere's haze): only the difference of a ray from
 //                that share shows, light where it is lit more, dimming where it is shadowed more
+//   u_rmRaysFar[0..2]  wrays2: the far map's rows u, v, depth (camera space; shadows.cpp's coarse map of the world's
+//                casters past the shadows' reach)
+//   u_rmRaysFar[3]  x where it takes over (view distance), y its end, z its depth bias, w its shadowed air's weight
+//   u_rmRaysFar[4]  x its march's steps (0: no far part), y the most its shadowed air dims
 #include <bgfx_shader.sh>
 
 SAMPLER2D(s_rmTex0, 0);         // the scene's depth
 SAMPLER2DSHADOW(s_rmShadow, 4); // the sun shadows' atlas
 uniform vec4 u_rmShadow[12];
 uniform vec4 u_rmRays[8];
+uniform vec4 u_rmRaysFar[5];
+SAMPLER2DSHADOW(s_rmRaysFar, 6); // wrays2: the far map
 #include "rm_city.sh"
 
 float viewZ(float d)
@@ -40,6 +46,20 @@ vec3 viewPos(vec2 uv, float d)
     float x = (ndc.x * w - u_rmRays[0].z * z - u_rmRays[2].x) / u_rmRays[0].x;
     float y = (ndc.y * w - u_rmRays[0].w * z - u_rmRays[2].y) / u_rmRays[0].y;
     return vec3(x, y, z);
+}
+
+// wrays2: the sun's visibility at a camera-space point of the air past the shadows' reach (the far map: the world only,
+// one tap), fading to lit at its end
+float raysFarVis(vec3 pos)
+{
+    vec4 p = vec4(pos, 1.0);
+    vec3 q = vec3(dot(p, u_rmRaysFar[0]), dot(p, u_rmRaysFar[1]), dot(p, u_rmRaysFar[2]));
+    if (q.z >= 1.0 || q.z <= 0.0 || q.x <= 0.0 || q.x >= 1.0 || q.y <= 0.0 || q.y >= 1.0)
+        return 1.0;
+    q.z -= u_rmRaysFar[3].z;
+    float vis = shadow2D(s_rmRaysFar, q);
+    float fade = saturate((pos.z - u_rmRaysFar[3].y * 0.75) / (u_rmRaysFar[3].y * 0.25));
+    return mix(vis, 1.0, fade);
 }
 
 // the sun's visibility at a camera-space point of the air (1: lit): the cascade by view depth (fs_px_stage.sh
@@ -58,7 +78,11 @@ float raysVis(vec3 pos)
     float vis = shadow2D(s_rmShadow, q);
     vis = min(vis, shadow2D(s_rmShadow, vec3(q.x, q.y + u_rmShadow[10].x, q.z)));
     float fade = saturate((pos.z - u_rmShadow[11].x * 0.8) / (u_rmShadow[11].x * 0.2));
-    return mix(vis, 1.0, fade);
+    // (wrays2: towards the reach, the far map takes over, so the shafts go on past it)
+    float beyond = 1.0;
+    if (fade > 0.0 && u_rmRaysFar[4].x > 0.5)
+        beyond = raysFarVis(pos);
+    return mix(vis, beyond, fade);
 }
 
 // a 4x4 Bayer matrix (0..15)
@@ -95,7 +119,10 @@ vec3 raysCone(float i, vec3 v, float t)
     float wb = 0.25 + u * tanc * 0.55;
     float fall = 1.0 - u / len;
     float through = min(2.0 * wb * inversesqrt(den), 3.0 * wb + 2.0);
-    return lc.rgb * (exp(-dot(q, q) / (wb * wb)) * fall * through / (wb * wb + 1.0));
+    // wrays2: the mist within a few units of the camera is clear (as the sun part's first 6 units): with the camera in
+    // or beside a cone, every ray passes its axis there, and the whole frame took the lamp's colour (play3 f36975)
+    float clear = smoothstep(u_rmRays[7].y * 0.25, u_rmRays[7].y, sr);
+    return lc.rgb * (exp(-dot(q, q) / (wb * wb)) * fall * through * clear / (wb * wb + 1.0));
 }
 
 vec3 raysCones(vec3 v, float t, vec2 fc)
@@ -117,7 +144,10 @@ vec3 raysCones(vec3 v, float t, vec2 fc)
         if (idx.w < 0.0) break;
         sum += raysCone(idx.w, v, t);
     }
-    return sum * (u_rmRays[6].y * u_rmCity[2].w);
+    // wrays2: a soft limit on the cones' sum (a pixel looking down a row of lamps, or through one up close, keeps a
+    // glow, never a wash): x / (1 + x / 0.03) per channel
+    sum *= u_rmRays[6].y * u_rmCity[2].w;
+    return sum / (vec3(1.0, 1.0, 1.0) + sum * (1.0 / 0.03));
 }
 
 void main()
@@ -157,8 +187,28 @@ void main()
         float ph = min(0.4 + 0.6 * hg / hg0, u_rmRays[7].x);
         float rho0 = u_rmRays[4].w;
         float base = u_rmRays[7].w * (lit + shade);
+        // wrays2: past the shadows' reach, the far map's shadowed air (the world's casters only, coarse): it only dims
+        // (that air's light is the atmosphere's haze already; counting its lit share too would lift every far view),
+        // at the near part's share of a shadowed step
+        float farShade = 0.0;
+        float nf = u_rmRaysFar[4].x;
+        if (nf > 0.5) {
+            float t0 = tMax, t1 = min(tEnd, u_rmRaysFar[3].y / max(v.z, 0.05));
+            if (t1 > t0) {
+                float dtf = (t1 - t0) / nf;
+                for (int i = 0; i < 16; i++) {
+                    if (float(i) >= nf)
+                        break;
+                    float t = t0 + (float(i) + jit) * dtf;
+                    float h = clamp(t * climb, -40.0, 400.0);
+                    farShade += exp(-u_rmRays[3].w * h) * dtf * (1.0 - raysFarVis(v * t));
+                }
+            }
+        }
         col = u_rmRays[4].rgb * (ph * max(lit - base, 0.0) * rho0);
-        dark = min(u_rmRays[6].x * max(base - lit, 0.0) * rho0 * min(ph, 2.0), 0.3);
+        float farDark = min(u_rmRays[6].x * u_rmRays[7].w * u_rmRaysFar[3].w * farShade * rho0 * min(ph, 2.0),
+                            u_rmRaysFar[4].y);
+        dark = min(u_rmRays[6].x * max(base - lit, 0.0) * rho0 * min(ph, 2.0) + farDark, 0.3);
     }
     col += raysCones(v, tEnd, gl_FragCoord.xy * u_rmRays[6].z);
     gl_FragColor = vec4(col, dark);
