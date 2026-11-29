@@ -23,7 +23,7 @@ By kind of evidence:
 
 ### Clear finding: the Lua VM and its libraries (proposed, not applied)
 
-Two low-confidence objects are the embedded Lua VM ([native-build.md](native-build.md), "The Lua VM on records"):
+Two low-confidence objects are the embedded Lua VM (`259ef1d11:docs/native-build.md`, "The Lua VM on records"):
 `unknown/unk_212bb0.cpp` (368 functions) and `unknown/unk_338d90.cpp` (161 functions, after bink1/bink2 removed the
 Bink spans). lua1 identified every function from the game's own code: allocation sizes, error strings and
 accessors. The identification is the first comment line of each source (`// lua_typename: ...`,
@@ -50,7 +50,7 @@ No Lua source was used. Proposed objects, all in layer `engine`, directory `lua/
 | `lua/llex.cpp` | 0x0021aeb0..0x0021c190 | luaX_init .. llex | `luaX_*` |
 | `lua/lparser.cpp` | 0x0021c190..0x0021f800 | next .. luaY_parser | the parser's statements and expressions |
 | `lua/lundump.cpp` | 0x0021f800..0x002204e0 | the "lundump error" helper .. luaU_undump | the Load* readers |
-| `lua/lcode.cpp` | 0x002204e0..0x00221b30 | fixjump .. luaK_patchlist | `luaK_*`. The core ends at luaK_patchlist, as native-build.md records (0x00221ae0) |
+| `lua/lcode.cpp` | 0x002204e0..0x00221b30 | fixjump .. luaK_patchlist | `luaK_*`. The core ends at luaK_patchlist, as 259ef1d11:docs/native-build.md records (0x00221ae0) |
 | `choreo2/unk_221b30.cpp` (not Lua) | 0x00221b30..0x002222f0 | copy helpers; 0x002222d0 stores `choreo2::PartitionDriver`'s vftable 0x00427260 | the callers are choreo2 (0x00223fa0) and game code. The callees are the 0x0022b… math objects. Today this run is wrongly inside the Lua TU |
 | `lua/lauxlib.cpp` | 0x00338d90..0x0033a080 | 0x00338d90 (no name; called by luaL_error and luaB_error), luaL_error .. luaL_optint, including lua_dostring | `luaL_*`. 0x00339c30 (no name) is called by every `luaL_check*` |
 | `lua/ldblib.cpp` | 0x0033a080..0x0033acd0 | 0x0033a080 / 0x0033a340 / 0x0033a430 (no names and no direct callers: reached through the luaL_reg table), db_getupvalue .. luaopen_debug | lua_getstack / lua_getlocal / lua_setlocal callers |

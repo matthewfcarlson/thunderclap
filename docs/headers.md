@@ -221,7 +221,7 @@ every field the generator emits is in the committed headers at the same offset, 
 edit moved the words up) its base, with the generator's type or one a hand edit chose on evidence (e.g. x64t6 keeps
 `physics::CollisionVolume`'s +0x20 an `int` where a stub vote had said `void*`). Its 19 dropped evidence items (signatures whose arity contradicts `ret N`) were
 rightly never emitted. The function names of `evidence-fnames.json` are applied in `src/` except seven that were left
-out on purpose (consolidation-plan.md section 13); they are listed in native-build.md "gen1".
+out on purpose (consolidation-plan.md section 13); they are listed in 259ef1d11:docs/native-build.md "gen1".
 
 Retired with the generator: `--mine`, `--swap-test` and the regeneration; tools/legacy/migrate_gen.py, rn_members.py,
 rn_sigs.py, rn_ptrfields.py, rn_fields.py, ptr_slots.py, param_fields.py, rename_fields.py, fn_names.py and

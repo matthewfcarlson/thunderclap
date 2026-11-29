@@ -4,8 +4,9 @@ x86-64 and arm64.
 
   build/venv/bin/python tools/native_float.py IN.ll OUT.ll      # apply the pass to one IR file (tests)
 
-The native compiles (tools/native_mac.py, native_elf.py) apply it in native_mac.retarget() by default (HULK_NATIVE_FPFIX=0
-turns it off; the cache key carries it). Four rewrites of the front end's IR, all target-independent (tests:
+The wasm build applies it in wasm_port.fpfix() (HULK_WASM_FPFIX=0 turns it off). The shelved native compiles
+(tools/native_mac.py, native_elf.py; removed 2026-11-29, last in 259ef1d11) applied it in native_mac.retarget()
+(HULK_NATIVE_FPFIX=0 turned it off). Four rewrites of the front end's IR, all target-independent (tests:
 tests/native_host/native_float_test.py):
 
 1. castfix: `fpext (sitofp/uitofp i to float) to double` becomes a direct conversion to double, as the Wine build's
@@ -223,7 +224,7 @@ def host_float_names():
     global _HOST_FLOAT
     if _HOST_FLOAT is None:
         import os
-        # the same table native_mac / native_elf read: HULK_NATIVE_CRT_TABLE names another copy (a queue job's)
+        # the same table native_mac / native_elf read (removed 2026-11-29, last in 259ef1d11): HULK_NATIVE_CRT_TABLE names another copy (a queue job's)
         path = os.environ.get("HULK_NATIVE_CRT_TABLE") or os.path.join(
             os.path.dirname(os.path.abspath(__file__)), "..", "src/platform/sdl/crt/native_crt_table.h")
         t = open(path, errors="replace").read()

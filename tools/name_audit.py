@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Name audit of a Wine link: which references reach their definition by exact symbol name, and which only through
-an alias, a rebinding or a stub (x64-6, name unification; docs/native-mac.md "Link inventory").
+an alias, a rebinding or a stub (x64-6, name unification; 259ef1d11:docs/native-mac.md "Link inventory").
 
   build/venv/bin/python tools/name_audit.py --link DIR [--snap SNAP] [--out OUT.json] [--tsv OUT.tsv]
 

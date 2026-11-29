@@ -2,11 +2,11 @@
 """native_android_sdl.py [--config headless|app] [--jobs N]: SDL3 for the arm64 Android native image (libmain.so).
 
 A static libSDL3.a for aarch64-linux-android29, compiled by the NDK (HULK_NDK, default build/android/ndk) with its CMake
-toolchain file, from the SDL sources tools/wine_sdl.py fetched (build/third_party/src/SDL). tools/native_elf.py links
+toolchain file, from the SDL sources tools/wine_sdl.py fetched (build/third_party/src/SDL). tools/native_elf.py (removed 2026-11-29, last in 259ef1d11) linked
 it into libmain.so when present (elf_sdl): the shim then has the SDL3 backends and the replay layer, as on macOS and
 x86-64 Linux. Output: build/third_party/out/sdl-android-arm64[-app]/{lib,include}.
 
-  headless  (default) for the image run outside an app (tests/android/libmain_run.sh: adb shell, a plain process that
+  headless  (default) for the image run outside an app (tests/android/libmain_run.sh, removed 2026-11-29, last in 259ef1d11: adb shell, a plain process that
             dlopens libmain.so and calls SDL_main): nothing the game initialises needs the Java VM. Off: joystick,
             haptic, sensor, camera, power, HIDAPI, GPU and render (SDL's Android drivers for them call into
             SDLActivity through JNI, and a plain process has no VM); the Android video driver stays in (SDL's Android
@@ -55,7 +55,7 @@ def main():
     ndk = ndk_root()
     tcf = os.path.join(ndk, "build/cmake/android.toolchain.cmake")
     if not os.path.exists(tcf):
-        sys.exit("no NDK at %s (HULK_NDK): docs/native-android.md section 12 installs one" % ndk)
+        sys.exit("no NDK at %s (HULK_NDK): 259ef1d11:docs/native-android.md section 12 installs one" % ndk)
     if not os.path.isdir(SDL_SRC):
         sys.exit("no SDL sources at %s: run tools/wine_sdl.py fetch first" % SDL_SRC)
     out = OUT[a.config]

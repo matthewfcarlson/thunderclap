@@ -288,7 +288,7 @@ side holds (GPU objects, the window, the audio device) is derived from linear me
   compile`, `wasm_port.py link`, `aot --app`), `wasm_app.py bundle` (`--out build/<lane>/Hulk.app`; build/Hulk.app is the user's; not signed or notarised;
   nothing built from the game is published or committed). Saves go to ~/Library/Application Support/HulkUD/save;
   where the game is: "First launch" below. Input: SDL3 gamepads and the keyboard as pad 0, merged when a gamepad is
-  there (docs/native-play.md's map; `HULK_KEY_SCRIPT` holds keys for unattended runs). On macOS SDL's gamepad
+  there (docs/wine-play.md's map; `HULK_KEY_SCRIPT` holds keys for unattended runs). On macOS SDL's gamepad
   subsystem lives on its own thread (wpad1, run/app/input.cpp): HIDAPI's init creates every HID device and blocks
   forever in IOServiceOpen while gamecontrollerd is deadlocked (seen with Chrome's gamepad polling), and SDL holds its
   joystick lock meanwhile, which the main thread's event pump, SDL_Quit and GameController's connect notifications

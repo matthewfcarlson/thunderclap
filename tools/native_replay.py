@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Replay a recording on a native build headless and check it against the original's reference checkpoints
-(render1, D187; docs/checkpoints.md "Comparing a build", docs/native-mac.md "Replays").
+(render1, D187; docs/checkpoints.md "Comparing a build"; the wasm builds: docs/wasm-port.md).
 
 The native builds carry the replay driver (src/platform/sdl/host/replay_native.cpp: the recording's input, the
 fixed-step clock, the checkpoint and the semantic probe's records). This runs one locally, as wine_replay_job.py runs
 the Wine build, and gates its records against the reference with tools/ckpt_ref.py:
 
-    build/venv/bin/python tools/native_replay.py run --exe build/native-mac/link/hulk-mac --out build/ME/run1 \\
+    build/venv/bin/python tools/native_replay.py run --exe build/wasm/hulk-aot --out build/ME/run1 \\
         [--rec play3] [--frames 60000] [--hang 120] [--env K=V ...]
     build/venv/bin/python tools/native_replay.py check RUN.ckref [--ref build/ckpt/play3.ckref] [--frames N] \\
         [--control CONTROL.ckref] [--json OUT]
@@ -232,10 +232,10 @@ def layout_values():
 
 def layout_check():
     """None, or the failing static_asserts: the probe's native offsets (hulk_probe_layout64) against decls' HulkWorld
-    and gen's CScenarioManager under the tree's native front end (native_pddi.layout_check's way)."""
+    and gen's CScenarioManager under the tree's native front end (tools/front64.py)."""
     import clang_probe as cp
-    import native_mac as nmac
-    front = [x for x in nmac.FRONT if x not in ("-S", "-emit-llvm")] + cp.common_native()
+    import front64
+    front = [x for x in front64.FRONT if x not in ("-S", "-emit-llvm")] + cp.common_native()
     d = os.path.join(ROOT, "build/native-replay")
     os.makedirs(d, exist_ok=True)
     p = os.path.join(d, "layout_probe.cpp")
@@ -249,7 +249,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sp = ap.add_subparsers(dest="cmd", required=True)
     r = sp.add_parser("run")
-    r.add_argument("--exe", required=True, help="the native image (native_mac.py link: NATIVE_DIR/link/hulk-mac)")
+    r.add_argument("--exe", required=True, help="the image: build/wasm/hulk-aot, a wasm app, or a native one")
     r.add_argument("--out", required=True)
     r.add_argument("--rec", default="play3", help="play3, a playthrough's name (tools/playthrough.py) or a .hrp path")
     r.add_argument("--frames", type=int, help="stop once the checkpoint of this frame is in the trace")

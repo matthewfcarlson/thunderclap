@@ -1,4 +1,4 @@
-// Audio backend smoke test (docs/native-audio-input.md): tones and buffers through the DirectSound-shaped API, the
+// Audio backend smoke test (docs/wine-audio-input.md): tones and buffers through the DirectSound-shaped API, the
 // mixer's output checked numerically (frequency, levels, pan, timing), never by ear; Xbox ADPCM against hand-made
 // vectors. Host: the typed API (src/platform/sdl/audio/hulk_audio.h). HULK_TEST_XDK (i686 under Wine): the same
 // cases through the hulk_xdk_* stand-ins with game-shaped structures (src/platform/sdl/xdk/audio_dsound.cpp).

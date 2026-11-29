@@ -846,7 +846,7 @@ PDDI_WIN_DIR = os.path.join(OUT, "pddi-win32")
 PLATFORM_EVENTS = os.path.join(ROOT, "src/platform/sdl/platform_events.cpp")
 
 
-NATIVE_ONLY = ("bgfx_bridge.cpp",)   # (gfx1) the native builds' C bridge (tools/native_pddi.py): never in this build
+NATIVE_ONLY = ("bgfx_bridge.cpp",)   # (gfx1) the native builds' C bridge (tools/native_pddi.py, removed 2026-11-29, last in 259ef1d11): never in this build
 
 
 def pddi_sources():

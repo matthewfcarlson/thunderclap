@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pointers kept in 4-byte integer fields and read through a pointer pun: `*(T**)&p->f_20` (docs/native-mac.md).
+"""Pointers kept in 4-byte integer fields and read through a pointer pun: `*(T**)&p->f_20` (259ef1d11:docs/native-mac.md).
 
   build/venv/bin/python tools/ptr_fields.py scan [FILE...] --out OUT.jsonl   # default: every source with such a pun
   build/venv/bin/python tools/ptr_fields.py summary OUT.jsonl [...]          # fields by owner (include/gen/ or source)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""How the sources use the game's data items, for pointer-sized data (docs/native-mac.md section 10, docs/data.md).
+"""How the sources use the game's data items, for pointer-sized data (259ef1d11:docs/native-mac.md section 10, docs/data.md).
 
   build/venv/bin/python tools/data_ptrs.py scan [FILE...] --out ACC.jsonl     # every access to a DAT_<addr> item (default: the tree TUs)
   build/venv/bin/python tools/data_ptrs.py evidence ACC.jsonl                 # -> config/data-ptrs.json

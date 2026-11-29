@@ -433,7 +433,7 @@ differs from its standalone build; link check 6,477 references, **4,238 by name*
   the Wine link doesn't link the data TU objects as they are; it copies each item (bytes and relocations) into
   one block per XBE section at the XBE's distances, so items the inventory split out of one structure stay
   adjacent (open problem 2 no longer breaks the Wine image; the item boundaries still matter for typed data).
-- **Pointer-holding items have pointer types** (x64-5, 2026-10-25; [native-mac.md](native-mac.md) section 10): a
+- **Pointer-holding items have pointer types** (x64-5, 2026-10-25; `259ef1d11:docs/native-mac.md` section 10): a
   word that holds a pointer is a pointer, 4 bytes on the 32-bit builds and 8 on 64-bit. Which words: the XBE's
   initialized pointers, and the ones the sources use as pointers at run time (zero in the XBE, or BSS), from
   `config/data-ptrs.json` (`tools/data_ptrs.py evidence`). Types by what they point at: `const char*` (strings),

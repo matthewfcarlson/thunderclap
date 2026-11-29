@@ -11,7 +11,7 @@ that was not traced end to end, the text says **guess**.
 
 Inputs: [remaster.md](remaster.md) section 6.1 (C0-C2), [wine-replay.md](wine-replay.md), [wine-build.md](wine-build.md)
 ("Replay speed and optimised objects (opt1)"), [native-float64.md](native-float64.md), [soft-x87.md](soft-x87.md),
-[wine-float.md](wine-float.md), [native-android.md](native-android.md), [subsystems.md](subsystems.md),
+[wine-float.md](wine-float.md), `259ef1d11:docs/native-android.md`, [subsystems.md](subsystems.md),
 [shipping.md](shipping.md), [lua-scripts.md](lua-scripts.md), `docs/lua-bindings.csv` (removed 2026-11-29, last in 259ef1d11), `src/platform/sdl/`.
 
 ## Decisions (the user, 2026-10-26, 2026-11-09 and 2026-11-10)
@@ -618,7 +618,7 @@ Unchanged from mp1's study except that the browser build is tabled. **Prerequisi
   `com.apple.security.cs.disable-library-validation`). Talking to **LAN** peers triggers the Local Network privacy prompt
   ([TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy));
   Internet peers do not. Add `NSLocalNetworkUsageDescription`.
-- **Steam Deck (SteamOS, x86-64):** the native ELF against Steam Runtime 3 "sniper" (`tools/linux_sysroot.py`);
+- **Steam Deck (SteamOS, x86-64):** the native ELF against Steam Runtime 3 "sniper" (`tools/linux_sysroot.py`, removed 2026-11-29, last in 259ef1d11);
   AppImage or Flatpak (`--share=network`), "Add a non-Steam game". Steam networking and Steam Datagram Relay are not
   available to a non-Steam game, so the lobby is ours.
 - **Android handhelds (arm64):** sideloaded APK with `INTERNET`; LAN discovery needs a `MulticastLock`; Google's

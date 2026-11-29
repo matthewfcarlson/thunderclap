@@ -12,15 +12,11 @@ def _has(flags):
 
 
 class Flags(unittest.TestCase):
-    def test_native_mac(self):
-        import native_mac
-        self.assertFalse(_has(native_mac.FRONT))
-
-    def test_native_elf(self):
-        import native_elf
-        for t in native_elf.TARGETS:
-            fl = native_elf.flags(t)
-            self.assertFalse(_has(fl[0] if isinstance(fl, tuple) else fl), t)
+    def test_native_fronts(self):
+        import front64      # (the shelved native links' front ends, which the x64 gate compiles with)
+        self.assertFalse(_has(front64.FRONT))
+        for t in front64.TRIPLES:
+            self.assertFalse(_has(front64.front(t)), t)
 
     def test_wine_and_probe(self):
         import clang_probe as cp

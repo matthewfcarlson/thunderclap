@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""android_apk.py LIBMAIN [--out APK]: package the arm64 Android image as a debug APK (docs/native-android.md
+"""android_apk.py LIBMAIN [--out APK]: package the arm64 Android image as a debug APK (259ef1d11:docs/native-android.md
 "Running the image"). Local use only: the APK is a build output under build/, never committed or published.
 
   build/venv/bin/python tools/android_apk.py build/native-android-arm64/link/libmain.so --out build/and1/hulk.apk

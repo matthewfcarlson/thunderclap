@@ -22,7 +22,7 @@ source or tool was changed for this study.
 
 Inputs:
 - The docs: [graphics-backend.md](graphics-backend.md), [shaders.md](shaders.md), [texture-packs.md](texture-packs.md),
-  [wine-widescreen-60fps.md](wine-widescreen-60fps.md), [native-mac.md](native-mac.md), [platform-boundary.md](platform-boundary.md),
+  [wine-widescreen-60fps.md](wine-widescreen-60fps.md), `259ef1d11:docs/native-mac.md`, [platform-boundary.md](platform-boundary.md),
   [wine-replay.md](wine-replay.md), [subsystems.md](subsystems.md) and [formats/p3d.md](formats/p3d.md).
 - The verified sources cited below (`matches/`, `equivalent/`, the generated tree `build/tree/`) and the backend in
   `src/platform/sdl/pddi/`.
@@ -103,12 +103,12 @@ step.
 ### 1.3 The ABI boundary
 
 - The game and the pddi classes are compiled for the MS C++ ABI, also on macOS (decided;
-  [native-mac.md](native-mac.md) section 1: an `aarch64-pc-windows-msvc` front end retargeted to Mach-O).
+  `259ef1d11:docs/native-mac.md` section 1: an `aarch64-pc-windows-msvc` front end retargeted to Mach-O).
 - Metal, metal-cpp, Objective-C++ and the host C++ library are compiled natively (Itanium).
 - So the remaster renderer sits behind a **plain C interface** (`extern "C"`, POD structs, fixed-width integer types;
   no `long`, `wchar_t`, `bool` members, C++ classes or exceptions across it). The MS-ABI pddi front end calls it.
 - The same rule applies to bgfx on the native builds and to the SteamOS x86-64 build. There, the `char*` `va_list`
-  mismatch noted in native-mac.md section 5 is one more reason to keep varargs off the interface.
+  mismatch noted in 259ef1d11:docs/native-mac.md section 5 is one more reason to keep varargs off the interface.
 
 ## 2. Scene data: what the engine knows above pddi
 
@@ -423,7 +423,7 @@ tests/remaster/                        RHI smoke scenes (our own content), shade
 
 ### 5.2 The flag and the runtime toggles
 
-- **`HULK_REMASTER`** (0/1) is set only by the native build scripts (`tools/native_mac.py` and the SteamOS
+- **`HULK_REMASTER`** (0/1) is set only by the native build scripts (`tools/native_mac.py`, removed 2026-11-29, last in 259ef1d11, and the SteamOS
   counterpart) for the platform layer's remaster target.
   - The game tree (`build/tree/`) compiles **identically in both builds**: the same objects are reused, so the
     remaster costs no second game compile.
@@ -536,7 +536,7 @@ What batches well:
 - passes as self-contained modules with golden images.
 
 Prerequisites outside this plan:
-- the native 64-bit builds running the game on the SDL platform layer (native-mac.md milestones 2 and onwards);
+- the native 64-bit builds running the game on the SDL platform layer (259ef1d11:docs/native-mac.md milestones 2 and onwards);
 - a SteamOS build;
 - a Deck for measurements.
 

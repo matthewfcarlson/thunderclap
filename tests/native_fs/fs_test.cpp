@@ -1,4 +1,4 @@
-// File and save backend test (docs/native-files-saves.md). Host: the typed API (src/platform/sdl/fs). With
+// File and save backend test (docs/wine-files-saves.md). Host: the typed API (src/platform/sdl/fs). With
 // HULK_TEST_XDK (i686 under Wine): the same checks through the hulk_xdk_* stand-ins with 32-bit handles and
 // pointers, as the game image calls them.
 #include "fs/hulk_saves.h"

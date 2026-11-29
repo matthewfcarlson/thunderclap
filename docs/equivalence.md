@@ -1105,7 +1105,7 @@ Each input runs the original bytes and our linked object, each in a fresh 32-bit
   longer splits the two sides. The Wine build can't fall back on "both sides agree" either: it links our callers with our
   callees, so a convention our declaration gets wrong shows up there even when the two declarations agree with each other.
 - (round 29, wine1) **Wine-mode gaps in the Lua VM's sources** (the nine Lua sources failing `--wine` after the records
-  batch; docs/native-build.md "The nine `--wine` exceptions"). Each is switchable with `EQUIV_OFF=name` and has a passing
+  batch; 259ef1d11:docs/native-build.md "The nine `--wine` exceptions"). Each is switchable with `EQUIV_OFF=name` and has a passing
   case and an `_off` case (the old failure); all are `--wine` only, where clang's frame and literals are laid out
   differently (in MSVC mode the same out-of-bounds store lands on the same address on both sides and a wrong value there
   is still caught: `0x000dcae0_fill_index_wrong`). Three are inputs no real caller makes, made inconclusive only when the
@@ -1232,7 +1232,7 @@ Each input runs the original bytes and our linked object, each in a fresh 32-bit
     fuzzed signalling float NaN signalling in the emulated x87 (a real x87 load quiets it), and cvtss2sd quiets it (bit
     0x00080000). The input is inconclusive, as for nanquiet. 0x00221f90, 0x001d3f60, 0x00261e60; cases
     `0x00221f90_native_nanquiet64[_off]`.
-  - Source classes the 226 hold (not checker rules; build/tri2 and docs/native-build.md "tri2"): x87 values the original
+  - Source classes the 226 hold (not checker rules; build/tri2 and 259ef1d11:docs/native-build.md "tri2"): x87 values the original
     keeps in st0 (`fst [v]; fmul [v]` multiplies the unrounded difference by the stored one; a float return added before it
     is stored; a product kept for two statements and another spilled), `hulk_freg` locals the original stores as `float`
     (a denormal halved, a `fst`-stored fraction read back), `_ftol`'s 64-bit result (`(unsigned)(__int64)x`), and a vptr
@@ -2497,7 +2497,7 @@ each job, for checker hosts whose venv lacks it (`jobq_equiv.py ... -- --x64` wo
 clang`). libclang itself comes from the host's LLVM (`clang_probe.LLVM`'s `lib/`).
 
 **What it proves.** The supported targets are 64-bit (x86-64 SteamOS, arm64 macOS; MS C++ ABI on both,
-docs/native-mac.md). `--x64` checks the source's **x86-64 object against its own 32-bit clang object** (the object
+259ef1d11:docs/native-mac.md). `--x64` checks the source's **x86-64 object against its own 32-bit clang object** (the object
 `--wine` checks against the original). With the promotion gate's `--wine` run (original == Wine object), the chain
 gives original == x86-64 object, without ever comparing 4-byte-pointer memory with 8-byte-pointer memory directly.
 
@@ -2510,7 +2510,7 @@ gives original == x86-64 object, without ever comparing 4-byte-pointer memory wi
 - *What is compiled.* SRC in the tree's native spelling (`gen_tree.native_spelling` + `crt_guard_text`, behind
   `tree_prelude.h`: what the native builds compile). 32-bit: `equiv.compile_native` (i686-pc-windows-msvc, SSE with
   clang_probe's IR passes, the x87-keep list: exactly the `--wine` object). 64-bit: the native front end of
-  tools/native_mac.py (`-O0`, `compat/native.h`, `-fno-strict-aliasing -fwrapv`, `-fcheck-new`,
+  tools/native_mac.py (removed 2026-11-29, last in 259ef1d11; its front end is tools/front64.py) (`-O0`, `compat/native.h`, `-fno-strict-aliasing -fwrapv`, `-fcheck-new`,
   `-ffp-eval-method=double -ffp-contract=off`) for `x86_64-pc-windows-msvc`, plus `-fdump-vtable-layouts`. arm64
   shares this front end and layouts (only the retarget differs); running AArch64 code is not done yet (Unicorn
   supports it; the call/return conventions would be the new part).
@@ -2603,7 +2603,7 @@ Known false positives: a pointer computed past an object from a fuzzed index tha
 stands for a vfptr); `tool`/`stubsize` sources are ones whose 32-bit run never completes (calls through member pointers
 kept in int fields, stub classes smaller than what the function writes, null-object writes).
 
-**ptr1's checker changes (2026-11-04)**, made while fixing the pilot's work list (docs/native-build.md "64-bit pointer
+**ptr1's checker changes (2026-11-04)**, made while fixing the pilot's work list (259ef1d11:docs/native-build.md "64-bit pointer
 and layout fixes"); each has an `X64_CASES` regress case:
 
 - string literals keep their names when the x64 symbol is paired with the i386 one (`??_C@_07DIJKPEDD@compare`'s hash
@@ -2622,7 +2622,7 @@ and layout fixes"); each has an `X64_CASES` regress case:
 - a pointer-sized integer leaf (a `hulk_intptr` field) is generated as a small integer or an object's address, never as
   a large 32-bit number (which compares with heap addresses one way on i386 and the other above 4 GB).
 
-**x64eq's checker changes (2026-11-12)**, from the tree-wide sweep (docs/native-build.md "The tree-wide 64-bit
+**x64eq's checker changes (2026-11-12)**, from the tree-wide sweep (259ef1d11:docs/native-build.md "The tree-wide 64-bit
 equivalence sweep"); each has an `X64_CASES` / `CASES` regress case:
 
 - a scalar deleting destructor the 64-bit object defines itself (a native-only explicit instantiation emits the vftable
@@ -2876,9 +2876,9 @@ read from 32-bit data). Every other class (int, intwidth, untyped, float, call, 
 unsupported) is reported and never fails: x64eq's sweep found those to be mostly the fuzzer's or the checker's limits.
 
 **Baseline.** config/x64-baseline.json lists the blocks known to differ in a gating class: address -> class, nothing
-else (no game bytes). It started from x64eq's sweep (docs/native-build.md "The tree-wide 64-bit equivalence sweep",
+else (no game bytes). It started from x64eq's sweep (259ef1d11:docs/native-build.md "The tree-wide 64-bit equivalence sweep",
 96cba7a7c, 1,166 blocks: 788 layout, 162 ptrtrunc, 204 crash64/ptr32, 12 crash64) and was brought to ea6ce3693 (1,128
-blocks) by replaying the gate over every commit since (docs/native-build.md "The 64-bit equivalence gate"). It only
+blocks) by replaying the gate over every commit since (259ef1d11:docs/native-build.md "The 64-bit equivalence gate"). It only
 shrinks by itself: `--update-baseline` removes a block whose fresh result is `equivalent`, and a block that no longer
 exists; a failure of another class keeps the entry (often the same bug seen first elsewhere: a crash through a garbage
 pointer that now returns garbage, `float` or `wild64`), as does an `unsupported` / `inconclusive` / unfinished result

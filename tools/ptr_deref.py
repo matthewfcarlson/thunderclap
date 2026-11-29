@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pointers stored or loaded through `int*` / `unsigned*` variables (x64-5; docs/native-mac.md section 11).
+"""Pointers stored or loaded through `int*` / `unsigned*` variables (x64-5; 259ef1d11:docs/native-mac.md section 11).
 
   build/venv/bin/python tools/ptr_deref.py fix FILE... [--write] [--out REPORT.json]
 

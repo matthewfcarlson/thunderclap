@@ -1,4 +1,4 @@
-// Input backend smoke test (docs/native-audio-input.md): SDL3 virtual gamepads -> the Xbox controller state the
+// Input backend smoke test (docs/wine-audio-input.md): SDL3 virtual gamepads -> the Xbox controller state the
 // game reads (buttons, analog buttons, thumbs, triggers), hot-plug through XGetDeviceChanges' semantics, rumble.
 // Host: the typed API (src/platform/sdl/input/hulk_input.h). HULK_TEST_XDK (i686 under Wine): the same through the
 // hulk_xdk_* stand-ins with the game's 22-byte XINPUT_STATE and feedback block (src/platform/sdl/xdk/input_xpp.cpp).
@@ -129,7 +129,7 @@ static void settle()
 
 
 // ---------------------------------------------------------------------------------------------
-// recorded input (rp1): the replay source, with the hybrid build's poll semantics (docs/native-replay.md)
+// recorded input (rp1): the replay source, with the hybrid build's poll semantics (docs/wine-replay.md)
 #include "synth_replay.inc"      // kSynthJson, kSynthHrp: tools/replay_pack.py synth
 
 static void pad_bytes(const HulkPadState& s, unsigned char* b)      // the 18 bytes of XINPUT_GAMEPAD

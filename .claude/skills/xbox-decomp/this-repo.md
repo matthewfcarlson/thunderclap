@@ -116,12 +116,10 @@ CLAUDE.md "Builds and proofs" is the rule; the details are in `docs/compute.md` 
   and stamped with their sources' hash. `$J tools/input_guard.py status [--workspace DIR] [--live ...]` shows what submit
   would decide (rebuild if clean, refuse if dirty); the host ends a stale job with exit 3. Private copies via
   `--data-src` / `--sdl-src`; a control and its proof take the same ones. `--allow-stale` is not a fix.
-- **Native 64-bit** (shelved, D221; no native lanes unless the user restarts them): `$J tools/native_mac.py compile|link` (arm64 macOS), `$J tools/native_elf.py compile|link --target
-  linux-x64|android-arm64`; snapshot via `HULK_CLANG_PROBE_DIR`. The link refuses a compile report with a failed tree or
-  data TU (`--allow-compile-failures` is for diagnosis only). Unbound names (~22k per target): `$J tools/native_unbound.py
-  classify --dir build/native-mac`; fix them in source by root cause (renames at the definition or in shared headers,
-  real types at callers), never by a link-time redirect of local vftables to the game's (`docs/native-unbound-plan.md`).
-  Batches log under their own heading in `docs/native-build.md`; `tools/equiv64.py batch LIST OUT` checks a batch at 64 bits.
+- **Native 64-bit** (shelved, D221): the native link tools (native_mac, native_elf, native_unbound, native_bind,
+  native_pddi, native64) and their docs were removed 2026-11-29 (last in 259ef1d11; `git checkout 259ef1d11 --
+  tools/native_mac.py ...`). The 64-bit gate stays: `tools/x64_gate.py` with the native front ends in
+  `tools/front64.py`; `tools/equiv64.py batch LIST OUT` checks a batch at 64 bits.
 - Per-function rewrite tools (`ptr1`, `ptr_fields`, `tech_debt`; `fix_relocs`, `format_matches` and
   `clone_matches`/`clone_equivalent` were removed 2026-11-29) were written for `matches/`/`equivalent/` and are not all
   retargeted to TU blocks: read a tool before running it.

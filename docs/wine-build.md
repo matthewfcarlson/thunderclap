@@ -32,7 +32,6 @@ HULK_TREE_REPORT=... HULK_TREE_MANIFEST=... HULK_BINDINGS=... build/venv/bin/pyt
 build/venv/bin/python tools/wine_run.py --hello       # Wine runs a trivial i686 PE? (our own prefix: build/native/wineprefix)
 build/venv/bin/python tools/wine_run.py               # run the image under Wine: build/native/run/ (trace, summary)
 build/venv/bin/python tools/wine_link.py --reuse-map --gfx   # with the pddi/bgfx graphics backend (docs/graphics-backend.md 8)
-build/venv/bin/python tools/native64.py --bindings build/native/bindings.json   # 64-bit probe: msvc64/arm64 compile, x64 link (64-bit section)
 build/venv/bin/python tools/layout64.py [--check]   # 32- vs 64-bit record layouts; file-format static_asserts (config/layout64.json)
 build/venv/bin/python tools/x87chk.py submit --host H; tools/x87chk.py check ID   # HULK_X87CHK=1: x87 stack check at every function entry (docs/native-float64.md "Checking for x87 leaks")
 HULK_WINE_SANITIZE=float-cast build/venv/bin/python tools/clang_probe.py --configs msvc   # then wine_link.py: float -> int overflow log (docs/wine-float.md section 10)
@@ -216,7 +215,7 @@ keyed on them (native-cache/equiv). Numbers: mac1's control 70677 compiled 3,185
 rounds, 1,093 s for the first 2,236 at 8 workers; 3,082 of the 3,185 (97%) already existed on studio, which had built the
 same sources (bink2's jobs). Shipping 35 MB over the LAN is 1-5 s including the per-file overhead: 200-1,000 times cheaper
 than compiling, on every host type. The clang objects (the probe: 10-15 min cold, 21-49 s warm; cache names embed the
-compiler's path, so they are not synced) and the native objects (tools/native_mac.py, similar keys) are the next candidates.
+compiler's path, so they are not synced) and the native objects (tools/native_mac.py, removed 2026-11-29, last in 259ef1d11, similar keys) are the next candidates.
 
 *Where the store lives.* Per-host caches plus a pull of the missing entries (`wine_build_job.py cache-sync SRC DST`,
 relayed through the laptop over the existing ssh routes; `submit --cache-from HOST` runs it in the job's `prep` step before
@@ -370,14 +369,14 @@ the 32-bit link's bridges: they take code or layout from the XBE (x86 bytes, 32-
 them needs our own source instead. This section measures the distance on the tree of HEAD 441f5270b (the
 consolidation batches b1-b3, b5 and the first part of b7 of [consolidation-plan.md](consolidation-plan.md) applied on top of it since: merged 74.85% -> 77.46%, header fields +815).
 
+The probe was `tools/native64.py` (removed 2026-11-29, last in 259ef1d11); layout64.py stays:
+
 ```sh
-build/venv/bin/python tools/native64.py --bindings build/native/bindings.json   # compile msvc64/arm64/gnu64/gnu32w,
-                                                  # classify, link the msvc64 objects with lld-link /machine:x64
 build/venv/bin/python tools/layout64.py           # include/gen/ record layouts on i686 vs x86-64 vs arm64
 build/venv/bin/python tools/layout64.py --check   # static_asserts for the file-format records (config/layout64.json)
 ```
 
-`native64.py` runs on clang_probe's snapshot (`clang_probe.py --snapshot` after a complete tree build) with four
+`native64.py` ran on clang_probe's snapshot (`clang_probe.py --snapshot` after a complete tree build) with four
 configurations added to `tools/clang_probe.py`: `msvc64` (`x86_64-pc-windows-msvc`, MS ABI, LLP64: objects for the
 link; Wine runs x64 PEs), `arm64` (`arm64-apple-darwin`, Itanium, LP64, syntax only), `gnu64` (as 2026-10-17) and
 `gnu32w` (i686 with the same truncation warnings, to subtract `__int64` narrowing every target has). The 64-bit

@@ -154,9 +154,9 @@ def build_host():
     log("host: FFmpeg %s in %d s (%s)" % (FF_TAG, time.time() - t0, lic[0].strip() if lic else "?"))
 
 
-# android-arm64: the same configuration cross-compiled by the NDK's clang (docs/native-android.md "Running the image"):
+# android-arm64: the same configuration cross-compiled by the NDK's clang (259ef1d11:docs/native-android.md "Running the image"):
 # shared libraries whose sonames are the plain lib*.so names (configure's android target), as the APK's lib/arm64-v8a/
-# needs them; tools/native_elf.py links them with HULK_ANDROID_FFMPEG=<this prefix>, tools/android_apk.py packs them.
+# needs them; tools/native_elf.py (removed 2026-11-29, last in 259ef1d11) linked them with HULK_ANDROID_FFMPEG=<this prefix>, tools/android_apk.py packs them.
 # It also plays a disc pack's AV1 movies (wapk1; tools/disc_av1.py: Matroska, AV1 + Opus): dav1d (VideoLAN's AV1
 # decoder, BSD 2-clause, a pinned release tarball) built static by meson with the NDK and linked into libavcodec.so
 # (--enable-libdav1d), FFmpeg's own Opus decoder (with libswresample) and its Matroska demuxer. Needs meson and pkg-config

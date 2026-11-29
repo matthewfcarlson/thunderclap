@@ -79,7 +79,7 @@ Kept by `tools/tech_debt.py` as written (everything from this heading on).
     the game's .text, built with exceptions).
   - 1 until its clang proof passes: src/game/hulkfight/motion/GrappleThrowAction.iso_00148f40.cpp (0x00148f40
     re-proves on MSVC with /GX-; its `--wine` run fails the same way with or without the change).
-  What removes the rest: D18, TU by TU (docs/native-build.md "gx1".."gx5", "script2"): the 8 registration groups'
+  What removes the rest: D18, TU by TU (259ef1d11:docs/native-build.md "gx1".."gx5", "script2"): the 8 registration groups'
   non-template classes (CTrack + CGrappleLocoStrafe4Track, CMotionTrailTrack, GrappleAnimationTrack, FireBeamAction,
   the locomotion tracks, NISAnimationTrack/Action, RoutAction / PathFormationAction / PathAction; build/gx4/scripts/
   feas2.py lists them) and the 19 single non-template `??_G` blocks, the latter by D114's generator once their blocks

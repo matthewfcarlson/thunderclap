@@ -1,4 +1,4 @@
-// Movie decoder test (docs/native-movies.md): the first frames of a real game movie decoded through our wrapper and
+// Movie decoder test (docs/wine-movies.md): the first frames of a real game movie decoded through our wrapper and
 // through the Bink-shaped player, checked against an independent decode (the ffmpeg command line, a different build
 // of FFmpeg: tools/native_ffmpeg.py writes its output), and the movie's audio played into the mixer's capture.
 // Host: the typed API (src/platform/sdl/movies/*.h). HULK_TEST_XDK (i686 under Wine): the player through the

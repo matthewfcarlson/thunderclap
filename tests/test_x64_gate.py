@@ -691,15 +691,14 @@ class NativeSyntax(unittest.TestCase):
         self.assertFalse(g.known_errors([["a.h", 3, "m"], ["a.h", 3, "m"]], [["a.h", 3, "m"]], set()))
 
     def test_android_front_is_the_macos_one(self):
-        """(rev5 R2) android-arm64's front end is native_mac's (aarch64-pc-windows-msvc, the same flags), so the
+        """(rev5 R2) android-arm64's front end is macOS's (aarch64-pc-windows-msvc, the same flags), so the
         macos-arm64 row covers it; only the compiler differs (the NDK's clang, not on every host)."""
-        import native_elf
-        import native_mac
+        import front64
         out = ("-S", "-emit-llvm", "-c")
-        self.assertEqual([f for f in native_elf.flags("android-arm64")[0] if f not in out],
-                         [f for f in native_mac.FRONT if f not in out])
-        self.assertEqual(native_elf.TARGETS["android-arm64"]["front"], "aarch64-pc-windows-msvc")
-        self.assertEqual(native_elf.TARGETS["linux-x64"]["front"], "x86_64-pc-windows-msvc")
+        self.assertEqual([f for f in front64.front("android-arm64") if f not in out],
+                         [f for f in front64.FRONT if f not in out])
+        self.assertEqual(front64.TRIPLES["android-arm64"], "aarch64-pc-windows-msvc")
+        self.assertEqual(front64.TRIPLES["linux-x64"], "x86_64-pc-windows-msvc")
         _, front = g.native_front("macos-arm64")
         self.assertIn("--target=aarch64-pc-windows-msvc", front)
 

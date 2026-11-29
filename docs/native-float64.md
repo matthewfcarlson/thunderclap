@@ -1,5 +1,10 @@
 # 64-bit float fidelity (flt1, 2026-11-05)
 
+**Since 2026-11-29 (wclean2):** the native compiles, links and tests this page cites (tools/native_mac.py,
+native_elf.py, native_linux_sdl.py, native_linux_replay.sh, tests/native_host/ but native_float_test.py) were removed
+(last in 259ef1d11). The passes stay in `tools/native_float.py`: the wasm build applies them (`wasm_port.fpfix`), and
+`tests/native_host/native_float_test.py` still checks them.
+
 The 32-bit Wine build replays play3 with no persistent divergence to the end of the recording (56,550;
 [wine-float.md](wine-float.md) sections 15-16). The 64-bit builds (x86-64 SteamOS, arm64 macOS, arm64 Android) have no
 x87, so every place where the Wine build's float results depend on the x87 has to be reproduced in another way. This
@@ -26,7 +31,7 @@ Scripts and raw outputs: `build/flt1/` (local; `RESUME.md`, `fp/`, `scripts/`).
 | float -> integer conversion | **fpcvt**: the Wine build's results for every input | the same | 37 edge values and 3,000 random ones, 12 conversions each: 0 differences from the i686 SSE object on both targets |
 | comparisons | nothing to do | nothing to do | identical predicates on i686 SSE, i686 x87, x86-64 and arm64 for NaN, infinities and ties |
 | transcendentals | `softx87` (integer only; native CRT table rows) | the same | same results on both targets (hash); `log10` against xemu's `fyl2x` at play3's 626,687 arguments (section "log10") |
-| control word, denormals | nothing (SSE: MXCSR default, no FTZ/DAZ) | FPCR cleared by `entry_posix` (FZ/DN/AH off) | wine-float.md, native-android.md section 6 |
+| control word, denormals | nothing (SSE: MXCSR default, no FTZ/DAZ) | FPCR cleared by `entry_posix` (FZ/DN/AH off) | wine-float.md, 259ef1d11:docs/native-android.md section 6 |
 
 The four passes are in `tools/native_float.py`. The native compiles apply them in `native_mac.retarget()`, **by default
 since flt2 (2026-11-06)**; `HULK_NATIVE_FPFIX=0` turns them off (the setting is part of the cache key: `VERSION` 2+fpfix1
@@ -367,51 +372,9 @@ images differ (the -O0 temporaries).
 
 ## The x86-64 Linux replay
 
-**Built.** `tools/native_linux_sdl.py` cross-builds a static headless SDL3 for x86-64 Linux against the glibc sysroot
-(no video, dummy audio, evdev joystick; 27 s). With it, `tools/native_elf.py link --target linux-x64 --ld` links the
-same shim configuration as the macOS image: the SDL3 backends, the replay layer (`replay_native.cpp`, the recording
-reader) and the hook plan applied (10 of the 14 ready rows, the same as macOS: GameClock::Update's entry hook and its
-clock site, sound-rng x3, sound `rand`, seq-rng x2, RandInt x2). Movies: FFmpeg from `HULK_LINUX_FFMPEG` (a prefix with
-include/ and lib/, e.g. the box's `/usr` after installing the libavformat development package), else
-`src/platform/sdl/host/movie_none.c` (every movie fails to open, as an unreadable file does; a headless replay that
-skips the intro needs none). On unb4's batch-c objects (the HEAD tree) with that map: lld rc 0, 31,770 code and 4,410
-data stubs, a 41 MB PIE needing glibc 2.29 or later (libm, librt, libpthread, libdl, libstdc++, libgcc_s).
-
-**Not runnable to a checkpoint yet, on any 64-bit target.** The replay layer hooks GameClock::Update, which only runs
-once the game has started; the start-up still stops in the static initializers (macOS: initializer 216, reg1's
-frontier). The same image on Linux will stop at the same place, so the first Linux run checks the platform layer
-(low-4 GB reservation, glibc, the varargs glue, the SDL3 build), not float. A native float comparison starts when the
-start-up reaches the game loop.
-
-**Steps on the box** (once it has the repo, `isos/extracted` and the recording; see the host setup below):
-
-```sh
-# on the build Mac: the image (HEAD's tree: a Wine build's clang-probe snapshot and binding map of the same tree)
-PY=build/venv/bin/python
-$PY tools/native_linux_sdl.py                                   # once: build/third_party/out/sdl-linux-x64
-HULK_NATIVE_FPFIX=1 HULK_CLANG_PROBE_DIR=<dir with snap/> HULK_NATIVE_ELF_DIR=build/nl $PY tools/native_elf.py compile --target linux-x64 --jobs 4
-HULK_NATIVE_CRT_TABLE=src/platform/sdl/crt/native_crt_table.h HULK_CLANG_PROBE_DIR=<dir with snap/> HULK_NATIVE_ELF_DIR=build/nl \
-    $PY tools/native_elf.py link --target linux-x64 --ld --bindings <bindings.json of the same tree>
-scp build/nl/link/hulk-linux build/rp1/play3.hrp tools/native_linux_replay.sh BOX:hulk-native/
-# a Wine reference: the checkpoints of a Wine build replay of the same HEAD (wine_build_job.py ... --replay play3)
-scp build/jobs/out/<wine job>/nb-out/<checkpoint file> BOX:hulk-native/wine-ckpt.txt
-
-# on the box
-cd ~/hulk-native && sh native_linux_replay.sh ./hulk-linux ./play3.hrp ~/hulk-permute/isos/extracted out-1 wine-ckpt.txt
-cat out-1/result.txt         # rc, checkpoints written, the stop (missing name / crash / init N), and the comparison
-HULK_NATIVE_MISSING=continue sh native_linux_replay.sh ./hulk-linux ./play3.hrp ~/hulk-permute/isos/extracted out-2   # survey of stops
-```
-
-As a queue job once the box is registered with the `linux-x64` capability (`tools/jobq_host_setup_linux.sh`):
-
-```sh
-$PY tools/jobq.py submit --name ME --needs linux-x64 --slots 2 --limit 3600 \
-    --files build/nl/link/hulk-linux=job/hulk-linux build/rp1/play3.hrp=job/play3.hrp tools/native_linux_replay.sh=job/run.sh \
-            <wine ckpt>=job/wine-ckpt.txt --out job/out/result.txt job/out/ckpt.txt job/out/trace.txt \
-    -- sh job/run.sh job/hulk-linux job/play3.hrp "$HOME/hulk-permute/isos/extracted" job/out job/wine-ckpt.txt
-```
-
-(`linux-x64` is a new capability: `tools/jobq.py` accepts it as `--needs`; the daemon matches it against host caps by name, so no restart is needed for jobs to wait for such a host.)
+The native x86-64 Linux image and its replay (tools/native_elf.py, native_linux_sdl.py, native_linux_replay.sh) were
+removed 2026-11-29; the section's text is `git show 259ef1d11:docs/native-float64.md`. The Linux app is the wasm
+build's (docs/wasm-port.md "The Linux app").
 
 ## Host setup for a Linux queue host
 

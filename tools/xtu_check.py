@@ -802,6 +802,23 @@ def library_address(a):
 
 
 _PLAT = []
+# (wclean2) the XDK shim's row names as tools/native_bind.py XdkTable().by_name gave them (native_bind removed
+# 2026-11-29, last in 259ef1d11): imports.h / library.h X(address, name) rows, less the game's names for other rows
+# (NAME_RULE_EXCEPT), plus GAME_NAME_ROWS' names
+XDK_NAME_RULE_EXCEPT = ("D3D_KickOffAndWaitForIdle", "Get2DSurfaceDesc", "XInitDevices")
+XDK_GAME_NAME_ROWS = {"Get2DSurfaceDesc": 0x003821c0}
+
+
+def xdk_row_names():
+    rows = {}
+    for rel in ("src/platform/sdl/xdk/imports.h", "src/platform/sdl/xdk/library.h"):
+        try:
+            for a, n in re.findall(r"^\s*X\((0x[0-9a-f]+), (\w+),", open(os.path.join(ROOT, rel)).read(), re.M):
+                rows[int(a, 16)] = n
+        except OSError:
+            pass
+    out = {n for n in rows.values() if n not in XDK_NAME_RULE_EXCEPT}
+    return out | {n for n, a in XDK_GAME_NAME_ROWS.items() if a in rows}
 _DEF_RE = re.compile(r"\b([A-Za-z_]\w*)\s*\([^;{}()]*(?:\([^;{}()]*\)[^;{}()]*)*\)\s*(?:const\s*)?(?:noexcept\s*)?\{")
 
 
@@ -811,11 +828,7 @@ def platform_names():
     defines (a text scan of its sources: a name followed by a parameter list and a body)."""
     if not _PLAT:
         out = set()
-        try:
-            import native_bind
-            out |= set(native_bind.XdkTable().by_name)
-        except Exception:   # noqa: BLE001
-            pass
+        out |= xdk_row_names()
         import verify_relocs
         out |= set(verify_relocs.crt_name_addresses())
         for rel in ("src/platform/sdl/crt/host_crt_table.h", "src/platform/sdl/crt/native_crt_table.h"):

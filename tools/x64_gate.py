@@ -2,7 +2,7 @@
 """The 64-bit equivalence regression gate (docs/equivalence.md "64-bit gate").
 
 The 64-bit builds compile every tree TU; `equiv.py TU ADDR --x64` checks a block's x86-64 object against its 32-bit
-clang object (tools/equiv64.py). x64eq's tree-wide sweep (docs/native-build.md) left ~1,200 blocks that differ in one of
+clang object (tools/equiv64.py). x64eq's tree-wide sweep (259ef1d11:docs/native-build.md) left ~1,200 blocks that differ in one of
 the three classes that are real 64-bit bugs:
 
   layout    an access the 64-bit layout puts elsewhere (past an object's 64-bit end, a pointer kept in 4 bytes)
@@ -39,7 +39,7 @@ Runs use x64eq's sweep settings (200 inputs, 60 s budget): through the queue (to
 binding shipped with each job) when more than --local-max blocks need a run, here otherwise (at most 2 processes).
 
 (integ3, x64syn) Every candidate TU is also run through the native builds' own front ends, -fsyntax-only, for macOS
-arm64 (native_mac.FRONT) and linux-x64 (native_elf.flags): an error is a failing `native_syntax` row (TU, target,
+arm64 and linux-x64 (tools/front64.py, the shelved native links' flags): an error is a failing `native_syntax` row (TU, target,
 first errors), a missing toolchain a failing `native_syntax_unavailable` row; an error a header-only change didn't
 bring (the TU's text and errors are REF's) is `known`. Cached in build/tree-cache/x64gate/syntax/; X64_GATE_OFF=native
 leaves the pass out (diagnosis only).
@@ -895,8 +895,8 @@ def run_blocks(items, mode="auto", jobs=2, name="x64gate", commit=None, workdir=
 # ------------------------------------------------------------------------------------------------------ native front ends
 # (integ3, x64syn) `equiv.py --x64` compiles x86_64-pc-windows-msvc objects with equiv64's flags (`-w`, no W64, no
 # COMMON), so a TU the real native builds refuse could pass the block gate. Every changed TU is also run through the
-# native builds' own front ends, -fsyntax-only: macOS arm64 (tools/native_mac.py FRONT, which android-arm64 shares)
-# and linux-x64 (tools/native_elf.py flags(), the x86-64 front end). The flags are those modules' own; only the IR
+# native builds' own front ends, -fsyntax-only: macOS arm64 (tools/front64.py FRONT, which android-arm64 shares)
+# and linux-x64 (front64.front(), the x86-64 front end). The flags are the shelved native links' own; only the IR
 # output (-S -emit-llvm) is swapped for -fsyntax-only. A TU is compiled as the native compile reads it from the
 # snapshot (materialize copies it verbatim): -I the tree's include/ (the snapshot's include/ and repo-include/).
 SYNTAX_TARGETS = ("macos-arm64", "linux-x64")
@@ -913,14 +913,10 @@ def native_front(target):
     """(clang++ argv prefix, front-end flags) of TARGET's native compile, in SYNTAX_MODE[TARGET] (-fsyntax-only, or IR
     for the RTTI scan)."""
     import clang_probe as cp
-    if target == "macos-arm64":
-        import native_mac
-        cxx, front = [cp.tool("clang++")], list(native_mac.FRONT)
-    elif target == "linux-x64":
-        import native_elf
-        cxx, front = list(native_elf.Toolchain(target).cxx), list(native_elf.flags(target)[0])
-    else:
+    import front64
+    if target not in SYNTAX_TARGETS:
         raise ValueError(target)
+    cxx, front = front64.cxx(target), front64.front(target)
     front = [f for f in front if f not in ("-S", "-emit-llvm", "-c")] + cp.common_native() + SYNTAX_MODE[target]
     return cxx, front
 
