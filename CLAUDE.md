@@ -602,6 +602,13 @@ fields against these before writing `sizeof(::Gen)`.
   Out-of-bounds access in linear memory": `HULK_SEGV_BT=1` prints the native stack first. `HULK_SETTINGS_AT=F:key=v[+key=v];...`
   chooses rows at frame ends as the menu does; `{RUN}` in a wasm_build_job `--test-env` value is the job's run directory.
   Regression: tests/wasm/texpack_switch.py (Metal only; synthetic packs built from the player's disc into build/).
+  A pass keeping sink buffer ids across frames (rain cover, far field, grass, Night Lights...) forgets them on
+  `rm::buffersDropped` / `indicesDropped`; at 60/120 fps the recorded stream is replayed after the module's drop, so
+  interp.cpp `runDeferred` repeats the notices when the deferred destroy runs: never keep a sink id past them (wcrash2:
+  rain cover drew a destroyed room and bgfx Metal's submit faulted at 0x218 after play3's 13,082 load). bgfx frees handles
+  in blocks of 64, so a stale handle faults only sometimes (numbering moves with worker threads). The sink (HULK_SINK_OVERLAY)
+  drops a draw naming a dead buffer id and logs "names a destroyed buffer" (`HULK_SINK_DEAD_LOG` for all): treat that line
+  as a bug. Regression: tests/wasm/rain_cover_load.sh (Metal).
   **The player's folder is off limits to tests:** ~/Library/Application Support/HulkUD (saves, settings, game.txt, mods)
   belongs to the user. Lanes never read-modify, delete or write there; every test run sets its own `HULK_APP_DIR` and
   `HULK_SAVE_DIR` under build/<lane>/ (scripted runs never default to the player's folder) (user, 11-22).
