@@ -96,8 +96,9 @@ class ParticlesPass final : public rm::Pass {
     {
         abCost();
         if (getenv("HULK_SOFT_LOG") && ++m_frames % 300 == 0)
-            fprintf(stderr, "hulk-app: particles: %.1f soft draws a frame, %u copies, %u not facing\n", m_draws / 300.0,
-                    m_copies, m_notFacing), m_draws = 0, m_copies = 0, m_notFacing = 0;
+            fprintf(stderr, "hulk-app: particles: %.1f soft draws a frame, %u copies, %u not facing, %u markers\n",
+                    m_draws / 300.0, m_copies, m_notFacing, m_markers),
+                m_draws = 0, m_copies = 0, m_notFacing = 0, m_markers = 0;
         m_worldKnown = m_copied = false;
     }
 
@@ -172,6 +173,23 @@ class ParticlesPass final : public rm::Pass {
         float screen = fabsf(nrm[2]) / nl;              // (screen-aligned: the normal along the view axis)
         if (facing < 0.8f && screen < 0.8f) {
             m_notFacing++;
+            return false;
+        }
+        // whp1: the lock-on reticle's health bar (CExtraRenderingCallback 0x001bcef0) is a screen marker the game draws
+        // as a tiny quad 0.01 units past the near plane (scale 0.004; its fill streamed for the vertex animation, so a
+        // transient, blended, camera-facing draw like a sprite): the near fade took all of it. A smoke sprite inside the
+        // near fade is centimetres across at least; a marker is millimetres: keep the faithful program for those
+        float e2 = 0;
+        for (int k = 0; k < 3; k++) {
+            const float* s = q[k];
+            const float* t = q[(k + 1) % 3];
+            float d[3] = {t[0] - s[0], t[1] - s[1], t[2] - s[2]};
+            float l = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+            if (l > e2)
+                e2 = l;
+        }
+        if (fabsf(m[2]) < m_near0 + m_nearLen && e2 < kMarkerEdge * kMarkerEdge) {
+            m_markers++;
             return false;
         }
         return true;
@@ -305,7 +323,8 @@ class ParticlesPass final : public rm::Pass {
     // wrays2: the city / fire lights' forward scattering in smoke (Light Shafts on), the depth through a sprite
     float m_fireFwd = 0.5f, m_rayDepth = 1.5f;
     float m_fade = 1.0f, m_near0 = 0.4f, m_nearLen = 1.6f, m_cityK = 0.35f, m_shadowK = 0.3f, m_addGain = 0.6f;
-    unsigned m_frames = 0, m_copies = 0, m_notFacing = 0;
+    unsigned m_frames = 0, m_copies = 0, m_notFacing = 0, m_markers = 0;
+    static constexpr float kMarkerEdge = 0.05f;   // (camera units: a screen marker's longest edge, whp1)
     double m_draws = 0;
 };
 HULK_RM_REGISTER_PASS(ParticlesPass);
