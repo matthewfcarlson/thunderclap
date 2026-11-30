@@ -4784,3 +4784,10 @@ queue shots, the player's settings, TAA, 1280x960):
   agree and the bone lists are gone from the diff. Left, written only by the drawing: the Hulk's shadow skin
   (ShadowSkinImpl::vfunc_6 0x002b6f30 -> ShadowMeshImpl::Update 0x002b57d0: its matrix cache and the ShadowMesh
   vertices / normals in the Persistent heap) and the Rendering heap's display lists.
+
+## 2026-11-30 wdesync4 (3): props and poses in the session digest
+
+- netplay.c's session digest now mixes in coop.c's props part (CSPManager +0x1e620 / +0x1e820: each instanced prop's
+  address, vftable, state, hit points and place) and poses part (every Hulk's CCharacter +0x120 local and world bone
+  matrices); HULK_COOP_TAGS lines carry them as tags 10 and 11. Taken only in a session (ff_coop_update returns in
+  replays), so play3 and faithful records are unchanged.

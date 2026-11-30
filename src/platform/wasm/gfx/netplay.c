@@ -82,6 +82,7 @@ static struct {
     uint8_t pads[3][20];        /* the last set's pads (slots not in the session: zeros) */
     uint64_t digest;            /* the probe's digest at the last update (ff_coop_update) */
     uint32_t digest_frame;
+    uint32_t digest_extra[2];   /* (wdesync4) its props and poses parts (coop.c) */
 } G GAME_STATE;
 
 static int snapstat_at(uint32_t f);
@@ -331,13 +332,15 @@ static int gameplay(void) {
     return st && *(uint32_t*)PTR(st) == 4;
 }
 /* (wdesync2) HULK_COOP_TAGS=1: with each settled digest its probe tags (replay.cpp; ckpt_probe.h's order: legacy,
- * flow, clock, rng, hulk, camera, actors, mission, sound, particle; ffffffff not taken), so two peers' logs show which
+ * flow, clock, rng, hulk, camera, actors, mission, sound, particle; then wdesync4's props and poses, coop.c; ffffffff
+ * not taken), so two peers' logs show which
  * part of the simulation parted first. Host state. */
 void ff_probe_digest_tags(unsigned* out);       /* replay.cpp */
-static unsigned g_tags[128][10];
+static unsigned g_tags[128][12];
 static void digest_note(uint32_t f) {
     if (!G.active) return;
     ff_probe_digest_tags(g_tags[f % 128]);
+    g_tags[f % 128][10] = G.digest_extra[0], g_tags[f % 128][11] = G.digest_extra[1];
     uint64_t d = G.digest ^ G.digest_frame;
     if (whole_state()) d = g_every && f % g_every == 0 ? coop_hash() : 0;
     g_dig[f % 128].f = f, g_dig[f % 128].d = d;
@@ -352,7 +355,7 @@ static void settled_to(uint32_t s, uint32_t f) {
             if (getenv("HULK_COOP_TAGS")) {
                 unsigned* t = g_tags[x % 128];
                 fprintf(stderr, "hulk: co-op: frame %u tags", x);
-                for (int k = 0; k < 10; k++) fprintf(stderr, " %08x", t[k]);
+                for (int k = 0; k < 12; k++) fprintf(stderr, " %08x", t[k]);
                 fprintf(stderr, "\n");
             }
         }
@@ -623,6 +626,7 @@ void ff_coop_switch(void) {
 /* GameClock::Update's entry (replay.cpp), on the game's stack: the session's digest of the simulation (the replay
  * probe's tags: the frame ends report the latest), and the Online Co-op row's label (game code: the menu's) */
 uint64_t ff_probe_digest(uint32_t clock);       /* replay.cpp */
+void hulk_wasm_coop_digest_extra(uint32_t out[2]);   /* coop.c (wdesync4) */
 static void coop_label(void) {
     static char t[96], shown[96];
     hulk_wasm_net_status(t, sizeof t);
@@ -637,6 +641,8 @@ void ff_coop_update(uint32_t clock) {
     if (ff_replay_active()) return;
     if (G.active) {
         G.digest = ff_probe_digest(clock) ^ (uint64_t)ff_replay_frame() << 40;
+        hulk_wasm_coop_digest_extra(G.digest_extra);   /* (wdesync4) the props and the Hulks' poses */
+        G.digest = (G.digest ^ G.digest_extra[0]) * 0x100000001b3ull ^ (uint64_t)G.digest_extra[1] << 16;
         G.digest_frame = SIM->frame;
     }
     coop_label();

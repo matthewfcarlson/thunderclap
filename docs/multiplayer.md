@@ -776,6 +776,11 @@ the host's story with no saves of their own. wcoop1 builds the game side in one 
   at World::Render's end (before the deferred culling) and at the render function's end: far-apart peers' frame-end
   snapshots then agree on every pose. The shadow skins' caches and volumes (0x002b6f30 -> 0x002b57d0) and the
   Rendering heap's display lists stay each peer's own (written only by the drawing).
+- **Props and poses in the digest (wdesync4).** A session's digest (netplay.c `ff_coop_update`, at GameClock::Update's
+  entry) also takes coop.c's `hulk_wasm_coop_digest_extra`: the props (CSPManager's instanced smart props: address,
+  vftable, state +0x40, hit points +0x108, place) and the poses (every Hulk's local and world bone matrices). Sessions
+  only: replays and faithful runs never compute it. `HULK_COOP_TAGS=1` prints them as tags 10 (props) and 11 (poses)
+  after the probe's ten.
 - **Every Hulk counts (wdesync3, coop.c "the multi-Hulk rules").** With co-op Hulks the simulation's culling, spawning
   and despawning ask about every Hulk, by each one's place and camera at the end of the last update (game state):
   an object is seen when any Hulk's camera sees it (an entry hook after the view's own test 0x001c4010: the props'

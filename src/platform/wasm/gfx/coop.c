@@ -828,6 +828,39 @@ void hulk_wasm_coop_pose_skin(uint32_t ps) {
     if (bl && a && b > a && b - a <= 512 * 64) psave(a, b - a);
     pose_save(rd(ps + 0x60));
 }
+/* (wdesync4) two more parts of a session's digest (netplay.c, at GameClock::Update's entry with the replay probe's
+ * tags; sessions only, so replays and faithful runs are unchanged): the props, CSPManager's instanced smart props (the
+ * World's +0x0c: +0x1e620 a list of 128, +0x1e820 its count; each prop's address, vftable, state +0x40, hit points
+ * +0x108 and place, its scene node +0xa0 -> +0x10 matrix +0x40), and the poses, every Hulk's bone matrices (CCharacter
+ * +0x120's local +0x14 and world +0x1c, 64 bytes a bone). A prop instanced on one peer only or a pose drawn into one
+ * peer's state shows here at once, before it reaches the actors. */
+static uint32_t dig_words(uint32_t h, const void* p, uint32_t n) {
+    const uint32_t* w = (const uint32_t*)p;
+    for (uint32_t i = 0; i < n / 4; i++) h = (h ^ w[i]) * 0x01000193u;
+    return h;
+}
+void hulk_wasm_coop_digest_extra(uint32_t out[2]) {
+    uint32_t w = rd(WORLD_PTR), spm = w ? rd(w + 0x0c) : 0, h = 0x811c9dc5u;
+    uint32_t n = spm ? rd(spm + 0x1e820) : 0;
+    if (n > 128) n = 128;
+    h = dig_words(h, &n, 4);
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t pr = rd(spm + 0x1e620 + 4 * i), v[4] = {pr, rd(pr), pr ? rd(pr + 0x40) : 0, pr ? rd(pr + 0x108) : 0};
+        h = dig_words(h, v, sizeof v);
+        uint32_t pi = pr ? rd(pr + 0xa0) : 0, m0 = pi ? rd(pi + 0x10) : 0;
+        if (m0 >= XBE_BASE) h = dig_words(h, PTR(m0 + 0x40), 12);
+    }
+    out[0] = h;
+    h = 0x811c9dc5u;
+    for (int k = 0; k < MAXP; k++) {
+        uint32_t ch = hulk_wasm_coop_player(k), pose = ch ? rd(ch + 0x120) : 0, b = pose ? rd(pose + 0xc) : 0;
+        h = dig_words(h, &b, 4);
+        if (!b || b > 512) continue;
+        if (rd(pose + 0x14)) h = dig_words(h, PTR(rd(pose + 0x14)), b * 64);
+        if (rd(pose + 0x1c)) h = dig_words(h, PTR(rd(pose + 0x1c)), b * 64);
+    }
+    out[1] = h;
+}
 void hulk_wasm_coop_pre_update(void) { hulk_wasm_coop_view_restore(); }
 /* ------------------------------------------------------------------------------- the multi-Hulk rules (wdesync3)
  * The simulation's culling and its spawning and despawning asked about one Hulk (the main actor) and one camera (the
