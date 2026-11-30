@@ -4766,3 +4766,21 @@ queue shots, the player's settings, TAA, 1280x960):
 - 0x001e6390 (src/game/om/Stream.cpp) sorts props for streaming by their horizontal distance to the game camera; its
   wasm build now asks hulk_coop_nearest_hulk per prop (include/compat/hulk_coop.h; MSVC/Wine code unchanged, verify
   shows the same code hashes), so with co-op Hulks the props around a far guest stream in around him.
+
+## 2026-11-30 wdesync4 (2): what the drawing does to poses in a session
+
+- Diagnostic hooks on the pose evaluation 0x00284820 (and its inlined twins 0x00284860 / 0x002848b0) in a far-apart
+  3-peer sprint: the drawing makes 18-81 evaluations a frame, 0-17 of them on dirty poses, and none on an actor's pose
+  (CCharacter +0x120): the simulation has evaluated those already. So for characters the drawing only bumps the pose's
+  evaluation count (+0x24) and refills each PolySkin's bone list (+0x58); the dirty ones are props' and other drawables'.
+  PolySkin +0x6c / +0x70 (slot 6 called with (0, 1)) were null on every PolySkin drawn: those calls never run in play.
+  Evaluating the characters' poses after UpdateSimulation would change nothing.
+- Fix (gfx/coop.c, sessions only): while the render function runs, every pose an evaluation touches and every PolySkin
+  bone list a display fills is saved first and put back at World::Render's end (before the deferred culling, which keeps
+  its own evaluations) and at the render function's end.
+- Frame-end snapshots of the far-apart sprint under lockstep (HULK_COOP_ROLLBACK=0), host vs guest 1 at 4,500 and
+  5,500 (build/wdesync4/scripts/posecmp.py, every Pose by vftable 0x42c588): without the fix 8-10 poses differ (the
+  count only, the Hulks' among them) and the Rendering heap holds differing 0x9c0 bone lists; with it all 243-246 poses
+  agree and the bone lists are gone from the diff. Left, written only by the drawing: the Hulk's shadow skin
+  (ShadowSkinImpl::vfunc_6 0x002b6f30 -> ShadowMeshImpl::Update 0x002b57d0: its matrix cache and the ShadowMesh
+  vertices / normals in the Persistent heap) and the Rendering heap's display lists.

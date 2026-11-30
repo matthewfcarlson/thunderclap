@@ -442,19 +442,27 @@ void hulk_wasm_coop_render_end(void);
 void hulk_wasm_coop_ctx_rebuild(void);
 void hulk_wasm_coop_prng_begin(void);
 void hulk_wasm_coop_prng_end(void);
+void hulk_wasm_coop_pose_begin(void);              /* coop.c (wdesync4): the drawing's pose state put back after it */
+void hulk_wasm_coop_pose_restore(int end);
+static int g_render_depth;
+/* (wdesync4) 1 while the frame's render function runs */
+int hulk_wasm_rendering(void) { return g_render_depth > 0; }
 void ffh_hulk_app_render_frame(uint32_t ecx, uint32_t edx, void* st, void* rb) {
-    static int depth;
-    if (depth++ == 0) {
+    int depth = g_render_depth;
+    g_render_depth++;
+    if (depth == 0) {
+        hulk_wasm_coop_pose_begin();
         hulk_wasm_coop_prng_begin();
         hulk_wasm_traversal_render_begin();
         hulk_wasm_coop_render_begin();
     }
     render_frame(ecx, edx, st, rb);
-    if (--depth == 0) {
+    if (--g_render_depth == 0) {
         hulk_wasm_coop_render_end();
         hulk_wasm_traversal_render_end();
         hulk_wasm_coop_ctx_rebuild();
         hulk_wasm_coop_prng_end();
+        hulk_wasm_coop_pose_restore(1);
     }
 }
 static void render_frame(uint32_t ecx, uint32_t edx, void* st, void* rb) {

@@ -861,6 +861,10 @@ GFX_APP_HOOKS = {0x000df9e0: "ffh_hulk_app_fe_callback", 0x000f8e70: "ffh_hulk_a
                  0x001c4010: "ffh_hulk_app_coop_vis", 0x0007e680: "ffh_hulk_app_coop_spawn_cars",
                  0x0007e740: "ffh_hulk_app_coop_spawn_cows", 0x00080820: "ffh_hulk_app_coop_spawn_peds",
                  0x001841a0: "ffh_hulk_app_coop_throw",
+                 # (wdesync4) a pose's evaluation 0x00284820 and its bone reads 0x00284860 / 0x002848b0 (callers in
+                 # other TUs): in a session what the drawing evaluates is saved first and put back after it
+                 0x00284820: "ffh_hulk_app_coop_pose", 0x00284860: "ffh_hulk_app_coop_pose_bone",
+                 0x002848b0: "ffh_hulk_app_coop_pose_bone2",
                  # co-op streaming (src/platform/wasm/gfx/stream.c, wstream1): CWorldStreamManager's pump and the main
                  # actor's room transitions (called from another TU than the pump's own)
                  0x002089f0: "ffh_hulk_app_stream_pump", 0x00207a00: "ffh_hulk_app_stream_delta",

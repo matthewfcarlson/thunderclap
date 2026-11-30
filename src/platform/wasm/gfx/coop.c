@@ -729,11 +729,19 @@ void ffh_hulk_app_coop_cull(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     ffgo_001c4b20(ecx, edx, st, rb);
 }
 void hulk_wasm_coop_cull_begin(void) { g_cull_defer = hulk_net_mask() != 0; }
+void hulk_wasm_coop_pose_restore(int end);
+static uint32_t g_pose_hold;
 void hulk_wasm_coop_cull_end(uint32_t mgr) {
+    hulk_wasm_coop_pose_restore(0);             /* (wdesync4: the drawing's poses back first; the culling's own stay) */
     if (!g_cull_defer) return;
+    uint32_t hold = g_pose_hold;
+    g_pose_hold = 0;
     g_cull_defer = 0;
     uint32_t v = rd(VIEW_PTR), n = rd(mgr + 0x538);
-    if (!v || n > 0x100) return;
+    if (!v || n > 0x100) {
+        g_pose_hold = hold;
+        return;
+    }
     static float sph[4];
     for (uint32_t i = 0; i < n; i++) {
         uint32_t m = rd(mgr + 0x138 + 4 * i);
@@ -742,6 +750,83 @@ void hulk_wasm_coop_cull_end(uint32_t mgr) {
         ff_call_this(0x001c4b50u, m, 1, A(sph));
         if (!(ff_call_this(0x001c4010u, v, 1, A(sph)) & 0xff)) ff_call_this(0x001c4b20u, m, 0);
     }
+    g_pose_hold = hold;
+}
+/* (wdesync4) Poses. A pure3d::Pose (+0x0c bones; +0x10 n*16 and +0x14 n*64 the local pose in two forms, +0x18 n*16
+ * (optional) and +0x1c n*64 the world pose; +0x20/+0x22/+0x23 dirty flags, +0x24 a count of evaluations) is evaluated
+ * by 0x00284820 (its inlined twins 0x00284860 / 0x002848b0 read a bone after it): each of its four steps runs only when
+ * its flag is set, so an evaluation is a pure function of the local pose, but drawing evaluates what each peer's own
+ * picture draws (PolySkin::vfunc_8 0x002b7900, the composite drawables, the shadow skins) and the simulation reads the
+ * world pose later (the culling sphere 0x001c4b50 of the deferred culled branch, attachments, physics). With each
+ * guest's picture on his own Hulk the peers' poses (Persistent heap) parted. The actors' poses (CCharacter +0x120) are
+ * already clean when drawn (the simulation evaluates them: a far-apart sprint's drawing found none of them dirty), so
+ * the drawing changes their count and each PolySkin's bone list (+0x58: 64-byte matrices from +8 to +0xc, filled from
+ * the pose by its display); the poses it does evaluate (0..17 a frame) are props' and other drawables'. PolySkin's
+ * +0x6c / +0x70 (slot 6 called with (0, 1) before the pose) were null on every PolySkin drawn there. So in a session,
+ * while the render function runs, every pose an evaluation touches and every bone list a PolySkin's display fills is
+ * saved first and put back after the drawing (World::Render's end, before the deferred culling, whose own evaluations
+ * stay; the render function's end): the drawing leaves no pose state behind, on every peer alike (frame-end snapshots
+ * of a far-apart 3-peer sprint: every pose's words and arrays agree; before, the counts and the bone lists differed).
+ * Still each peer's own: the shadow skins' caches and volumes (ShadowSkinImpl::vfunc_6 0x002b6f30 -> 0x002b57d0, the
+ * Persistent heap's ShadowMesh vertices) and the Rendering heap's display lists, written only by the drawing.
+ * Host state: the saves live only during one render function. */
+#define POSE_SAVES 512
+#define POSE_POOL (4u << 20)
+static struct { uint32_t addr, n, at; } g_psave[POSE_SAVES];
+static uint8_t* g_ppool;
+static uint32_t g_pn, g_pused, g_pose_full;
+static void psave(uint32_t addr, uint32_t n) {
+    if (!addr || !n || n > (1u << 20)) return;
+    for (uint32_t i = 0; i < g_pn; i++)
+        if (g_psave[i].addr == addr) return;
+    if (!g_ppool) g_ppool = malloc(POSE_POOL);
+    if (!g_ppool || g_pn == POSE_SAVES || g_pused + n > POSE_POOL) {
+        g_pose_full++;
+        return;
+    }
+    g_psave[g_pn].addr = addr, g_psave[g_pn].n = n, g_psave[g_pn].at = g_pused;
+    memcpy(g_ppool + g_pused, PTR(addr), n);
+    g_pused += (n + 3) & ~3u, g_pn++;
+}
+static void pose_save(uint32_t pose) {
+    uint32_t n = pose ? rd(pose + 0xc) : 0;
+    if (!n || n > 512) return;
+    psave(pose + 0x20, 8);
+    psave(rd(pose + 0x10), n * 16);
+    psave(rd(pose + 0x14), n * 64);
+    psave(rd(pose + 0x18), n * 16);
+    psave(rd(pose + 0x1c), n * 64);
+}
+void hulk_wasm_coop_pose_begin(void) { g_pose_hold = hulk_net_mask() != 0, g_pn = g_pused = 0; }
+/* the drawing's pose state back (World::Render's end; the render function's end, which also stops the saving) */
+void hulk_wasm_coop_pose_restore(int end) {
+    for (uint32_t i = g_pn; i-- > 0;) memcpy(PTR(g_psave[i].addr), g_ppool + g_psave[i].at, g_psave[i].n);
+    if (g_pose_full && log_level() >= 1) fprintf(stderr, "hulk: coop: frame %u: %u pose saves did not fit\n",
+                                                 SIM->frame, g_pose_full);
+    g_pn = g_pused = g_pose_full = 0;
+    if (end) g_pose_hold = 0;
+}
+void ffgo_00284820(uint32_t, uint32_t, void*, void*);
+void ffgo_00284860(uint32_t, uint32_t, void*, void*);
+void ffgo_002848b0(uint32_t, uint32_t, void*, void*);
+void ffh_hulk_app_coop_pose(uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    if (g_pose_hold) pose_save(ecx);
+    ffgo_00284820(ecx, edx, st, rb);
+}
+void ffh_hulk_app_coop_pose_bone(uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    if (g_pose_hold) pose_save(ecx);
+    ffgo_00284860(ecx, edx, st, rb);
+}
+void ffh_hulk_app_coop_pose_bone2(uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    if (g_pose_hold) pose_save(ecx);
+    ffgo_002848b0(ecx, edx, st, rb);
+}
+/* PolySkin::vfunc_8 (skins.c's hook calls this first): its bone list and its pose */
+void hulk_wasm_coop_pose_skin(uint32_t ps) {
+    if (!g_pose_hold || !ps) return;
+    uint32_t bl = rd(ps + 0x58), a = rd(bl + 8), b = rd(bl + 0xc);
+    if (bl && a && b > a && b - a <= 512 * 64) psave(a, b - a);
+    pose_save(rd(ps + 0x60));
 }
 void hulk_wasm_coop_pre_update(void) { hulk_wasm_coop_view_restore(); }
 /* ------------------------------------------------------------------------------- the multi-Hulk rules (wdesync3)

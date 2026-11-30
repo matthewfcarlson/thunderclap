@@ -769,6 +769,13 @@ the host's story with no saves of their own. wcoop1 builds the game side in one 
   differ on guests that do not draw him, and the culling above reads them (0x001c4b50). The probe digest sees neither
   (props and poses are not in it), so a session can run on with them parted until they reach the actors (RNG / ACTORS
   desyncs at 5,160-6,960 before the culled branch was put off: 114964, 115211, 115215).
+- **Poses while drawing (wdesync4, coop.c).** The simulation evaluates the actors' poses itself, so the drawing finds
+  them clean; it bumps their evaluation count (+0x24), refills each PolySkin's bone list (+0x58) and evaluates the
+  dirty poses of props and other drawables. In a session every pose an evaluation (0x00284820, 0x00284860, 0x002848b0)
+  touches while the render function runs, and every bone list a PolySkin's display fills, is saved first and put back
+  at World::Render's end (before the deferred culling) and at the render function's end: far-apart peers' frame-end
+  snapshots then agree on every pose. The shadow skins' caches and volumes (0x002b6f30 -> 0x002b57d0) and the
+  Rendering heap's display lists stay each peer's own (written only by the drawing).
 - **Every Hulk counts (wdesync3, coop.c "the multi-Hulk rules").** With co-op Hulks the simulation's culling, spawning
   and despawning ask about every Hulk, by each one's place and camera at the end of the last update (game state):
   an object is seen when any Hulk's camera sees it (an entry hook after the view's own test 0x001c4010: the props'
@@ -780,7 +787,7 @@ the host's story with no saves of their own. wcoop1 builds the game side in one 
   actor that Hulk and the logic view and its frustum his camera; a prop throw aims along the thrower's own camera
   (PropThrowAction::vfunc_4 0x001841a0 adds the view's forward row); the props' streaming 0x001e6390
   (src/game/om/Stream.cpp, which sorts props by distance to the game camera) measures each prop from the nearest Hulk
-  (wdesync4), so props near a far guest stream in around him. Not yet: poses (above).
+  (wdesync4), so props near a far guest stream in around him. Poses: above.
 - **Enemies.** An AI actor choosing a target (AcquireTargetCondition::vfunc_6 0x001245b0) takes the nearest living Hulk:
   the actor manager's main-actor word holds that Hulk while the original runs. Built, not yet seen working (the tutorial
   has no enemies).

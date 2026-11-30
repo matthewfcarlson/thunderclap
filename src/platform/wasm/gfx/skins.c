@@ -429,7 +429,9 @@ static int tinted_pose(uint32_t pose) {
 #define PS_POSE 0x60
 static struct { uint32_t a, b, frame; int k; } g_lists[8];
 void ffgo_002b7900(uint32_t, uint32_t, void*, void*);
+void hulk_wasm_coop_pose_skin(uint32_t ps);   /* coop.c (wdesync4): in a session, its bone list and pose saved */
 void ffh_hulk_app_polyskin_display(uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    hulk_wasm_coop_pose_skin(ecx);
     int k = ecx ? tinted_pose(rd(ecx + PS_POSE)) : 0;
     uint32_t bl = k ? rd(ecx + PS_BONES) : 0;
     if (bl && rd(bl + 8) < rd(bl + 0xc)) {
