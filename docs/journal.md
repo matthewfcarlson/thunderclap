@@ -4675,3 +4675,31 @@ queue shots, the player's settings, TAA, 1280x960):
   makes a new save folder and empties the old one.
 - Free-run queue tests from a save: ship it with `--files SAVE/U/X/f=wbrun/free.seed/U/X/f` (tools/wasm_build_run.py
   copies wbrun/free.seed into each run's save folder).
+
+## 2026-11-29 wcrash2: the remastered crash after the 13,082 load
+
+- wbar1's intermittent remastered Metal crash ("trap: Out-of-bounds access", right after the tutorial -> c00m02 string
+  and subtitle table loads at play3 13,082) is host code, not the module: 4 of 6 runs of wbar1's settings died with the
+  native stack bgfx RendererContextMtl::submit's vertex stream bind, fault at 0x218 = a null block + 16 x 32 + 0x18. bgfx
+  keeps each renderer's buffers in a HandleArenaT of 64-handle blocks and frees a block once all 64 are destroyed (a load
+  destroys many), so a draw naming a destroyed vertex buffer reads stale data or, once its block is gone, faults.
+  Whether it faults depends on handle numbering, which the runner's worker threads (grass thumbnails) shift: 1 in 3 runs
+  passed with identical settings.
+- The drawer was rain cover (raincover.cpp, wpol2; Weather is on in the remastered defaults): it keeps every room packet it
+  sees and draws the kept rooms back into its map after a recentre, forgetting a room on `rm::buffersDropped`. app.cpp's
+  drop() sends that notice when the module drops the buffer, but interp.cpp defers the destroy while a recorded stream
+  can still draw it, and at 60/120 fps the update's recorded stream is replayed after the notice: the replayed room draw
+  re-added the room with the dying ids. The buffers were destroyed at runDeferred, and the kept room drew them later.
+  Fix: runDeferred sends `rm::buffersDropped` / `indicesDropped` again as the deferred destroy runs (every pass keeping
+  sink buffer ids hears of it at the real destroy).
+- Also: the sink's switch of a rewritten static prim buffer to a dynamic one destroyed the old static id at once, outside
+  interp's deferral; it now goes through interp_destroy (`hulk_gfx_sink_set_retire`). And the sink (HULK_SINK_OVERLAY
+  only) keeps which of its buffer ids are alive: a draw naming a dead one is dropped with a log line ("names a destroyed
+  buffer", the first 8; `HULK_SINK_DEAD_LOG` all) instead of faulting. That check found the rain-cover path: with it and
+  only the retire fix, half the runs still logged 8 dead draws at 13,082 (stack via a temporary backtrace:
+  CoverPass::draw -> stamp from interp_pace's submitNow).
+- Players: anyone on 60 or 120 fps with Weather on (the Desktop preset, the remastered defaults) can hit it at a level
+  load, on Metal and on Vulkan (the same arena; on the Ally X a destroyed VkBuffer can also be device-lost). At 30 fps
+  nothing is replayed, so the room was not re-added. The null renderer runs no rm draw hooks: Metal only to reproduce.
+- Regression: tests/wasm/rain_cover_load.sh JOB [N] (Metal, queue): N replays past 13,082 with wbar1's settings; fails
+  on a failed run, a trap or a dead-buffer line.

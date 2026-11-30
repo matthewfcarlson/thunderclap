@@ -474,8 +474,17 @@ void destroyNow(const Deferred& d)
 }
 void runDeferred()
 {
-    for (const Deferred& d : s_deferred)
+    for (const Deferred& d : s_deferred) {
+        // (wcrash2) the passes heard of the drop when the module made it (app.cpp drop), but a recorded stream drawn
+        // since (60/120 fps) or the kept tail showed them the buffer again: rain cover (raincover.cpp) kept such a
+        // room and drew its destroyed buffers after the next recentre, and Metal's submit faulted once bgfx had freed
+        // the handles' block (remastered play3 at 13,082). They hear of it again as it goes.
+        if (d.kind == 2 && d.a != kSinkNone)
+            rm::buffersDropped(d.a);
+        if (d.kind == 2 && d.b != kSinkNone)
+            rm::indicesDropped(d.b);
         destroyNow(d);
+    }
     s_deferred.clear();
 }
 

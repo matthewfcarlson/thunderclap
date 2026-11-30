@@ -316,8 +316,14 @@ u32 w2c_hulk_gfx_abi(struct w2c_hulk*, u32 table, u32 n)
     return ok;
 }
 u32 w2c_hulk_gfx_renderer(struct w2c_hulk*, u32 name) { return (u32)hulk_gfx_renderer((const char*)M(name)); }
+// (wcrash2) the sink's switch of a rewritten static prim buffer to a dynamic one leaves the old id behind: destroyed
+// at once, the update's recorded stream (60/120 fps) or the kept HUD tail could still draw it (bgfx_sink.cpp). The old
+// id goes through interp_destroy like any other destroy.
+extern "C" void hulk_gfx_sink_set_retire(void (*fn)(uint32_t vb, uint32_t ib));    // bgfx_sink.cpp (overlay)
+static void retireBuffers(uint32_t vb, uint32_t ib) { interp_destroy(2, vb, ib); }
 u32 w2c_hulk_gfx_init(struct w2c_hulk*, u32 init)
 {
+    hulk_gfx_sink_set_retire(retireBuffers);
     const WSinkInit* w = MT<WSinkInit>(init);
     SinkInit in = {};
     in.width = w->width;

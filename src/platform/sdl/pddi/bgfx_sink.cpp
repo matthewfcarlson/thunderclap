@@ -896,22 +896,76 @@ void BgfxSink::destroyTexture(uint32_t texture)
 
 // ---- prim buffers: a static bgfx buffer the first time, a dynamic one once the buffer is written again (animated
 // geometry). Ids: the bgfx handle, | kDynamic for a dynamic buffer.
+#if HULK_SINK_OVERLAY
+// (wcrash2) A draw naming a destroyed prim buffer: bgfx keeps its renderers' buffers in blocks of 64 handles and frees
+// a block once all 64 are destroyed (a level load destroys many), and Metal's submit then read through the null block
+// and the app died ("Out-of-bounds access", remastered play3 at 13,082: rain cover drew a room it kept after the room
+// was unloaded; interp.cpp runDeferred). The sink keeps which of its buffer ids are alive, and a draw naming a dead one
+// is dropped and reported (the first 8; all with HULK_SINK_DEAD_LOG). The switch of a rewritten static buffer to a
+// dynamic one also left the old static id behind while the previous update's recorded stream (60/120 fps) or the kept
+// HUD tail could still draw it: the runner gives the sink its deferred destroy (app.cpp, interp_destroy). Only the
+// app's runner builds this; the Wine and native images are unchanged.
+static void (*s_retire)(uint32_t vb, uint32_t ib);
+static uint8_t s_live[4][4096];     // static vb, dynamic vb, static ib, dynamic ib (bgfx's handle pools are 4,096)
+static uint32_t s_deadDraws;
+static void liveSet(int kind, uint32_t id, bool on)
+{
+    uint32_t i = id & 0xffff;
+    if (i < 4096)
+        s_live[kind + ((id & kDynamic) ? 1 : 0)][i] = on ? 1 : 0;
+}
+static bool liveIs(int kind, uint32_t id)
+{
+    uint32_t i = id & 0xffff;
+    return i >= 4096 || s_live[kind + ((id & kDynamic) ? 1 : 0)][i];
+}
+static void retireOld(uint32_t vb, uint32_t ib)
+{
+    if (s_retire) {
+        s_retire(vb, ib);               // (back through hulk_gfx_sink_destroy_buffers when no stream names it)
+        return;
+    }
+    if (vb != kNone)
+        bgfx::destroy(bgfx::VertexBufferHandle{(uint16_t)vb}), liveSet(0, vb, false);
+    if (ib != kNone)
+        bgfx::destroy(bgfx::IndexBufferHandle{(uint16_t)ib}), liveSet(2, ib, false);
+}
+} // namespace pddi
+} // namespace hulk
+extern "C" void hulk_gfx_sink_set_retire(void (*fn)(uint32_t vb, uint32_t ib)) { hulk::pddi::s_retire = fn; }
+namespace hulk {
+namespace pddi {
+#endif
 uint32_t BgfxSink::updateVertexBuffer(uint32_t vb, const SinkVertexData& d)
 {
     const bgfx::Memory* mem = bgfx::copy(d.vertices, (uint32_t)(sizeof(SinkVertex) * d.count));
     bool dynamic = vb != kNone && (vb & kDynamic);
     if (vb != kNone && !dynamic) {
+#if HULK_SINK_OVERLAY
+        retireOld(vb, kNone);
+#else
         bgfx::destroy(bgfx::VertexBufferHandle{(uint16_t)vb});
+#endif
         vb = kNone;
         dynamic = true;
     }
     if (dynamic) {
-        if (vb == kNone)
+        if (vb == kNone) {
             vb = bgfx::createDynamicVertexBuffer(d.count, vertexLayout()).idx | kDynamic;
+#if HULK_SINK_OVERLAY
+            liveSet(0, vb, true);
+#endif
+        }
         bgfx::update(bgfx::DynamicVertexBufferHandle{(uint16_t)vb}, 0, mem);
         return vb;
     }
+#if HULK_SINK_OVERLAY
+    uint32_t made = bgfx::createVertexBuffer(mem, vertexLayout()).idx;
+    liveSet(0, made, true);
+    return made;
+#else
     return bgfx::createVertexBuffer(mem, vertexLayout()).idx;
+#endif
 }
 
 uint32_t BgfxSink::updateIndexBuffer(uint32_t ib, const uint16_t* indices, uint32_t count, uint32_t)
@@ -919,21 +973,41 @@ uint32_t BgfxSink::updateIndexBuffer(uint32_t ib, const uint16_t* indices, uint3
     const bgfx::Memory* mem = bgfx::copy(indices, 2 * count);
     bool dynamic = ib != kNone && (ib & kDynamic);
     if (ib != kNone && !dynamic) {
+#if HULK_SINK_OVERLAY
+        retireOld(kNone, ib);
+#else
         bgfx::destroy(bgfx::IndexBufferHandle{(uint16_t)ib});
+#endif
         ib = kNone;
         dynamic = true;
     }
     if (dynamic) {
-        if (ib == kNone)
+        if (ib == kNone) {
             ib = bgfx::createDynamicIndexBuffer(count).idx | kDynamic;
+#if HULK_SINK_OVERLAY
+            liveSet(2, ib, true);
+#endif
+        }
         bgfx::update(bgfx::DynamicIndexBufferHandle{(uint16_t)ib}, 0, mem);
         return ib;
     }
+#if HULK_SINK_OVERLAY
+    uint32_t made = bgfx::createIndexBuffer(mem).idx;
+    liveSet(2, made, true);
+    return made;
+#else
     return bgfx::createIndexBuffer(mem).idx;
+#endif
 }
 
 void BgfxSink::destroyBuffers(uint32_t vb, uint32_t ib)
 {
+#if HULK_SINK_OVERLAY
+    if (vb != kNone)
+        liveSet(0, vb, false);
+    if (ib != kNone)
+        liveSet(2, ib, false);
+#endif
     if (vb != kNone) {
         if (vb & kDynamic)
             bgfx::destroy(bgfx::DynamicVertexBufferHandle{(uint16_t)vb});
@@ -1112,6 +1186,15 @@ void BgfxSink::submitDraw(const DrawPacket& p)
     if (p.transient != kNone) {
         bgfx::setVertexBuffer(0, &m_tvb);
     } else {
+#if HULK_SINK_OVERLAY
+        if (!liveIs(0, p.vertexBuffer) || (p.indexBuffer != kNone && !liveIs(2, p.indexBuffer))) {
+            if (s_deadDraws++ < 8 || getenv("HULK_SINK_DEAD_LOG"))
+                logf("sink: a draw in pass %u names a destroyed buffer (vb %x ib %x): dropped\n", (unsigned)p.pass,
+                     (unsigned)p.vertexBuffer, (unsigned)p.indexBuffer);
+            bgfx::discard();
+            return;
+        }
+#endif
         if (p.vertexBuffer & kDynamic)
             bgfx::setVertexBuffer(0, bgfx::DynamicVertexBufferHandle{(uint16_t)p.vertexBuffer}, 0, p.vertexCount);
         else
