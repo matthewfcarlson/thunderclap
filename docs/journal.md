@@ -4791,3 +4791,16 @@ queue shots, the player's settings, TAA, 1280x960):
   address, vftable, state, hit points and place) and poses part (every Hulk's CCharacter +0x120 local and world bone
   matrices); HULK_COOP_TAGS lines carry them as tags 10 and 11. Taken only in a session (ff_coop_update returns in
   replays), so play3 and faithful records are unchanged.
+
+## 2026-11-30 wdesync4 (4): effects freed a frame apart (particle systems advance only when drawn)
+
+- Lockstep frame-end snapshots of a 24,000-frame far-apart 3-peer sprint: poses and the other heaps agreed, but the
+  Effect heap (5) had parted by frame 10,000 (the same effect objects at other places and chunk sizes).
+- Per-peer logs of every Effect-heap allocation and free (debug entry hooks on 0x00266e00 / 0x00266eb0 and on the frees
+  0x0008d330 / 0x0008d340, with a 64-entry dispatch ring): the allocations matched; an effect's free came a frame or
+  two apart (6 of 8 guests in four runs, from 3,200 to 5,500), after the effect manager's CompositeDrawable slot 7 ->
+  ParticleSystem slot 7 -> ParticleController slot 22 0x002a71d0 (frame time at the end, no live particles).
+- ParticleController slot 6 0x002a6fd0 (the simulation's call) only adds dt x rate to +0x4c; slot 7 0x002a7150 (the
+  drawing's) advances the frame time +0x34 and the emitters by it. So an effect's end was set by what each peer drew.
+  In a session coop.c now calls slot 7 right after slot 6 outside the render function: the same logs then match on
+  every guest of three runs.

@@ -861,6 +861,23 @@ void hulk_wasm_coop_digest_extra(uint32_t out[2]) {
     }
     out[1] = h;
 }
+/* (wdesync4) Particle systems. An effect's particle controller (pure3d::ParticleController) only gathers time in the
+ * simulation (slot 6 0x002a6fd0: +0x4c += dt x rate, from the effect manager's update through CompositeDrawable /
+ * ParticleSystem slot 6); its emitters and its frame time advance by that time only when it is drawn (slot 7
+ * 0x002a7150: frame time +0x34, every emitter's update, +0x4c back to 0). Yet the simulation decides by them when an
+ * effect is over (CompositeDrawable slot 7 -> ParticleSystem slot 7 -> the controller's slot 22 0x002a71d0: frame time at
+ * its end and no live particles) and frees it: with each peer drawing what its own picture sees, the peers freed effects
+ * a frame or more apart and the Effect heap (5) parted (a far-apart 3-peer sprint, lockstep: 3,200-5,500). So in a
+ * session the controller advances (its own slot 7) right after gathering its time in the simulation, on every peer
+ * alike, from the shared particle generators; the drawing then finds nothing gathered. */
+void ffgo_002a6fd0(uint32_t, uint32_t, void*, void*);
+int hulk_wasm_rendering(void);                 /* camera.c */
+void ffh_hulk_app_coop_particles(uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    ffgo_002a6fd0(ecx, edx, st, rb);
+    if (!ecx || !hulk_net_mask() || hulk_wasm_rendering()) return;
+    uint32_t vt = rd(ecx), adv = vt ? rd(vt + 7 * 4) : 0;
+    if (adv) ff_call_this(adv, ecx, 0);
+}
 void hulk_wasm_coop_pre_update(void) { hulk_wasm_coop_view_restore(); }
 /* ------------------------------------------------------------------------------- the multi-Hulk rules (wdesync3)
  * The simulation's culling and its spawning and despawning asked about one Hulk (the main actor) and one camera (the

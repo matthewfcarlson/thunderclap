@@ -776,6 +776,13 @@ the host's story with no saves of their own. wcoop1 builds the game side in one 
   at World::Render's end (before the deferred culling) and at the render function's end: far-apart peers' frame-end
   snapshots then agree on every pose. The shadow skins' caches and volumes (0x002b6f30 -> 0x002b57d0) and the
   Rendering heap's display lists stay each peer's own (written only by the drawing).
+- **Particle systems advance in the simulation (wdesync4, coop.c).** A particle controller only gathers time in the
+  simulation (slot 6 0x002a6fd0) and advances its frame time and emitters when drawn (slot 7 0x002a7150), but the
+  simulation frees an effect when its controller is at its end with no live particles (slot 22 0x002a71d0): peers freed
+  effects a frame or more apart and the Effect heap (5) parted (a 24,000-frame far-apart sprint: 3,200-5,500). In a
+  session the controller advances right after gathering its time in the simulation; the drawing finds nothing left to
+  advance. Found with per-peer logs of the Effect heap's allocations and frees (debug entry hooks on 0x00266e00 /
+  0x00266eb0 / 0x0008d330 / 0x0008d340 with a dispatch ring).
 - **Props and poses in the digest (wdesync4).** A session's digest (netplay.c `ff_coop_update`, at GameClock::Update's
   entry) also takes coop.c's `hulk_wasm_coop_digest_extra`: the props (CSPManager's instanced smart props: address,
   vftable, state +0x40, hit points +0x108, place) and the poses (every Hulk's local and world bone matrices). Sessions
