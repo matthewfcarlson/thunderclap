@@ -641,9 +641,9 @@ int hulk_wasm_coop_listen_xform(float game[16], float local[16]) {
  * managers' update (0x001eb2a0 -> 0x001f22f0) after UpdateSimulation, which reads the logic view and draws from the
  * gameplay RNG (0x4e5ad0) and pure3d's particle generators (0x554be4) by what it sees: with each peer's picture on its
  * own Hulk, a host sprinting off parted the peers' particle generators (coop:9000:2, "desync" at 4440) and then their
- * gameplay RNG (3 peers, ~4,500-7,000). Still open: with the window from the render function's entry (its context
- * camera, 0x001c1f30) far-apart peers still part, later (particles, once the actors), and only views kept to
- * World::Render agree; docs/multiplayer.md "Local view". HULK_COOP_RNG_LOG=1 logs a frame whose drawing moved the gameplay RNG while
+ * gameplay RNG (3 peers, ~4,500-7,000). What the render function itself leaves in game state is put right below
+ * (wdesync3: the particle generators, the view's frustum, World::Render's culled branch); still view-dependent: the
+ * poses evaluated while drawing (docs/multiplayer.md "Local view"). HULK_COOP_RNG_LOG=1 logs a frame whose drawing moved the gameplay RNG while
  * a local view was in (=2: the particle generators too, which the world's drawing moves by itself). */
 static uint8_t g_rng_seen[8 + 40];
 static int rng_log(void) {
@@ -665,6 +665,75 @@ void hulk_wasm_coop_render_end(void) {
         fprintf(stderr, "hulk: coop-view: frame %u: the world's drawing moved the particle generators (local view %d)\n",
                 SIM->frame, g_view);
     hulk_wasm_coop_view_restore();
+}
+/* (wdesync3) In a session nothing a peer's own picture does may stay in the simulation's state. Two things the
+ * render function leaves behind are put right here (camera.c calls these around it, draw_distance.c at World::Render's
+ * end); docs/multiplayer.md "Local view".
+ *
+ * The logic view's frustum: the CameraState at the view's +0 (built by 0x001c1f30 from the view's matrix, field of
+ * view and planes +0x5c..+0x68 whenever the view's built byte +0x6c is 0) is the one the simulation culls by too (the
+ * visibility test 0x001c4010 of the props' streaming 0x001e6390, the vehicles' update 0x00084c40 and the AI; the
+ * vehicle spawner's road check 0x0007c5b0 reads its planes directly, never asking whether they are built). The render
+ * function builds it from the picture's camera (a guest's local view, traversal.c's pull-back, camera.c's own), and
+ * the view's bytes coming back leave it so. Once the view is back, the frustum is built again from the view's own
+ * bytes, on every peer (the same bytes give the same frustum), as the original's render leaves it built from the game
+ * camera. */
+void hulk_wasm_coop_ctx_rebuild(void) {
+    if (!hulk_net_mask()) return;
+    uint32_t v = rd(VIEW_PTR);
+    if (!v || !rd(v)) return;
+    ff_call_this(0x001c1f30u, rd(v), 5, v + LV_MATRIX, rd(v + 0x5c), rd(v + 0x60), rd(v + 0x64), rd(v + 0x68));
+}
+/* pure3d's particle generators (0x554be4, 40 bytes: the six in a row): each peer draws the particle systems its own
+ * picture sees, and drawing one steps the generators, so with each guest's picture on his own Hulk the peers'
+ * generators parted (coop-sprint:12000:3: "PARTICLE" at 3,840 on every run). While the render function runs the
+ * generators hold this peer's own state (host state, carried on from frame to frame: what is drawn may differ), and
+ * the shared one, which only the simulation steps, comes back after it. */
+#define PRNG_ADDR 0x00554be4u
+#define PRNG_BYTES 40
+static uint8_t g_prng_mine[PRNG_BYTES], g_prng_shared[PRNG_BYTES];
+static int g_prng_in, g_prng_have;
+void hulk_wasm_coop_prng_begin(void) {
+    if (!hulk_net_mask()) return;
+    memcpy(g_prng_shared, PTR(PRNG_ADDR), PRNG_BYTES);
+    if (!g_prng_have) memcpy(g_prng_mine, g_prng_shared, PRNG_BYTES), g_prng_have = 1;
+    memcpy(PTR(PRNG_ADDR), g_prng_mine, PRNG_BYTES);
+    g_prng_in = 1;
+}
+void hulk_wasm_coop_prng_end(void) {
+    if (!g_prng_in) return;
+    g_prng_in = 0;
+    memcpy(g_prng_mine, PTR(PRNG_ADDR), PRNG_BYTES);
+    memcpy(PTR(PRNG_ADDR), g_prng_shared, PRNG_BYTES);
+}
+/* World::Render's culled branch 0x001c4b20 (an active Render::Object out of the picture: its fade blend at +0x80 jumps
+ * to its target +0x84, the rate +0x88 goes to 0, +0xac counts) is game state the props' streaming 0x001e6390 reads: a
+ * prop whose fade has run out is deinstanced. Taken by each peer's own picture, peers instanced and freed other props
+ * (the Prop heap's chunks parted ~50 frames into a far-apart sprint; coop-sprint:12000:3, MISPREDICT=5, desynced at
+ * 5,460 on mac2). So in a session the branch is put off while World::Render runs (the entry hook below, tools/
+ * wasm_port.py GFX_APP_HOOKS) and, once the view and its frustum are back, every active object on World::Render's list
+ * (its +0x138, count +0x538, active byte +0xa8) whose sphere (0x001c4b50) the game camera's frustum (the view's own
+ * test 0x001c4010) does not see takes it, on every peer alike. The picture is drawn by its own camera as before. */
+static int g_cull_defer;
+void ffgo_001c4b20(uint32_t, uint32_t, void*, void*);
+void ffh_hulk_app_coop_cull(uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    if (g_cull_defer) return;
+    ffgo_001c4b20(ecx, edx, st, rb);
+}
+void hulk_wasm_coop_cull_begin(void) { g_cull_defer = hulk_net_mask() != 0; }
+void hulk_wasm_coop_cull_end(uint32_t mgr) {
+    if (!g_cull_defer) return;
+    g_cull_defer = 0;
+    uint32_t v = rd(VIEW_PTR), n = rd(mgr + 0x538);
+    if (!v || n > 0x100) return;
+    static float sph[4];
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t m = rd(mgr + 0x138 + 4 * i);
+        if (!m || !*(uint8_t*)PTR(m + 0xa8)) continue;
+        memset(sph, 0, sizeof sph);
+        ff_call_this(0x001c4b50u, m, 1, A(sph));
+        if (!(ff_call_this(0x001c4010u, v, 1, A(sph)) & 0xff)) ff_call_this(0x001c4b20u, m, 0);
+    }
 }
 void hulk_wasm_coop_pre_update(void) { hulk_wasm_coop_view_restore(); }
 void hulk_wasm_coop_update(int kind, float dt) {

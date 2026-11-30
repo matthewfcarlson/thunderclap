@@ -4726,3 +4726,23 @@ queue shots, the player's settings, TAA, 1280x960):
   none of them (they name 614-696 and 759 only); before using one, check the C++ readers of move indices and widen
   traversal.c's FIRST_OURS test (Force Original Moves treats every set-up index below it as shipped). init.lua lists
   the store's moves in chapter tiers ("Updating the move list", gfm_GetAcquireMission's chapter 1-6).
+
+## 2026-11-29 wdesync3: what the render function leaves in a co-op session's game state
+
+- Method: frame-end snapshots of every peer (`HULK_SNAPSTAT=DIR HULK_SNAPSTAT_AT=...`, written on the host where
+  they ran, never fetched) diffed by dl heap chunk and vftable (build/wdesync3/snapobjs.py, snapdiff2.py): with the
+  guests' pictures on the host's Hulk (`HULK_COOP_TEST_VIEW=0`) every heap's chunks agree; with each picture on its
+  own Hulk the Prop (10), Sound (6), Effect (5) and Rendering (15) heaps part, plus the Persistent heap's bone matrices.
+- The particle generators (0x554be4) are stepped by what is drawn: HEAD fails coop-sprint:12000:3 at 3,840 ("PARTICLE")
+  on every run (studio and mac2). With the generators this peer's own during the render function the run passes.
+- The logic view's frustum (CameraState, view +0) is built by the render function from the picture's camera and was
+  left so: rebuilt from the view's own bytes after it.
+- wdesync2's private sound generator for whole sessions broke sync (the sound code draws in the simulation; host-state
+  generators differ between a late guest and the host and are never rolled back): CLOCK/HULK/ACTORS desyncs at
+  2,580-3,060. Not landed.
+- World::Render's culled branch 0x001c4b20 snaps a Render::Object's fade (+0x80..+0x88) and the props' streaming
+  0x001e6390 deinstances a prop whose fade ran out, so peers instanced other props (a prop freed and made again at
+  2,152-2,158 on the host only, found with diagnostic hooks on 0x266e00 / 0x1d5630 logging each Prop-heap allocation
+  and the last indirect calls). Put off during World::Render in a session and applied by the game camera after it.
+- Still view-dependent: poses are evaluated while drawing (PolySkin::vfunc_8 -> 0x284820, which also counts), so the
+  host's Hulk's bone matrices differ on guests that do not draw him. The probe digest sees neither props nor poses.

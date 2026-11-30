@@ -63,17 +63,23 @@ void hulk_wasm_traversal_draw(uint32_t ctx);             /* traversal.c: the cha
  * reads the logic view and advances the particle generators by it, and CGame's tick after it the gameplay RNG */
 void hulk_wasm_traversal_render_end(void);
 void hulk_wasm_coop_render_end(void);
-static void views_end(void) {
+void hulk_wasm_coop_ctx_rebuild(void);
+void hulk_wasm_coop_cull_begin(void);
+void hulk_wasm_coop_cull_end(uint32_t mgr);
+static void views_end(uint32_t mgr) {
     hulk_wasm_coop_render_end();
     hulk_wasm_traversal_render_end();
+    hulk_wasm_coop_ctx_rebuild();
+    hulk_wasm_coop_cull_end(mgr);
 }
 void ffh_hulk_app_world_render(uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    hulk_wasm_coop_cull_begin();
     if (g_start == 270) {
         ffgo_001c88f0(ecx, edx, st, rb);
         log_rooms(ecx, ARG(0));
         hulk_wasm_tutorial_skip_draw(ARG(0));
         hulk_wasm_traversal_draw(ARG(0));
-        views_end();
+        views_end(ecx);
         return;
     }
     float* start = (float*)PTR(FADE_START);
@@ -87,5 +93,5 @@ void ffh_hulk_app_world_render(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     log_rooms(ecx, ARG(0));
     hulk_wasm_tutorial_skip_draw(ARG(0));
     hulk_wasm_traversal_draw(ARG(0));
-    views_end();
+    views_end(ecx);
 }

@@ -567,13 +567,26 @@ def is_input_path(rel):
     return rel not in INPUT_EXCEPT and any(rel == x or rel.startswith(x + "/") for x in INPUT_PATHS)
 
 
-TEST_KINDS = {"play3": 1, "rolltest": 2, "input": (1, 2), "coop": (1, 2, 3)}
+TEST_KINDS = {"play3": 1, "rolltest": 2, "input": (1, 2), "coop": (1, 2, 3), "coop-sprint": (1, 2, 3)}
+# (wdesync2) coop-sprint: a coop test whose host sprints off from the guests with every Traversal Move bought,
+# remastered, the guests' predictions of his pad spoilt every 5th frame (--test-env overrides any of these). His Hulk
+# ends far from the guests' own, whose pictures follow them: a picture-only camera left in the logic view outside
+# World::Render (the game's sound and effects update draws random numbers by it) parts the peers (coop:9000:2's
+# particle generators at 4440, 3 peers' gameplay RNG later), as does a traversal hook that resimulates differently.
+COOP_SPRINT_ENV = {
+    "HULK_SETTINGS": "remastered=1,remaster_moves=1",
+    "HULK_TRAV_FORCE": "3,3,3,3",
+    "HULK_COOP_MISPREDICT": "5",
+    # (the host's pad after his START/A items: right trigger and the stick forward, turning right, then left, then on)
+    "HULK_COOP_HOST_INPUT": "2100-2700:0/80/0/32767,2800-3400:0/80/12000/32767,3500-4200:0/80/-6000/32767,"
+                            "4300-7900:0/80/0/32767",
+}
 # (wqgpu1) the app on the host's GPU: FRAMES[:SHOTS], SHOTS game frames for HULK_GFX_SHOT_GAME ("1000,2000"; at most 64)
 METAL_KINDS = ("metal", "metal-input", "metal-ab")
 SHOT_MAX = 64
 AB_KNOB = re.compile(r"^HULK_[A-Z0-9]+_AB$")
 TEST_USAGE = ("play3:FRAMES, PLAYTHROUGH:FRAMES (tools/playthrough.py's NAME), rolltest:A:B, input:FRAMES[:EVERY], "
-              "coop:FRAMES[:PEERS[:SECOND_JOIN_S]], metal:[PLAYTHROUGH:]FRAMES[:SHOTS], metal-input:FRAMES[:SHOTS] or "
+              "coop:FRAMES[:PEERS[:SECOND_JOIN_S]], coop-sprint:FRAMES[:PEERS[:SECOND_JOIN_S]], metal:[PLAYTHROUGH:]FRAMES[:SHOTS], metal-input:FRAMES[:SHOTS] or "
               "metal-ab:[PLAYTHROUGH:]FRAMES (SHOTS: game frames, comma-separated)")
 TEST_ENV_OK = re.compile(r"^(HULK_[A-Z0-9_]+|SDL_[A-Z0-9_]+)$")
 FETCHED = os.path.join(jobq.JOBS, "wb-fetched.json")
@@ -611,7 +624,9 @@ def parse_tests(specs, test_env, timeout):
             if nums[1] <= nums[0]:
                 sys.exit("--test %s: B must be after A" % sp)
             t.update(a=nums[0], b=nums[1])
-        elif kind == "coop":
+        elif kind in ("coop", "coop-sprint"):
+            if kind == "coop-sprint":
+                t["kind"], t["env"] = "coop", dict(COOP_SPRINT_ENV, **env)
             # (wnet1) the app as a co-op host and 1-2 guests joining it mid-game through a local lobby (null
             # renderer, HULK_INPUT): their game hashes must agree from the join on
             t.update(frames=nums[0], peers=nums[1] if len(nums) > 1 else 2, second=nums[2] if len(nums) > 2 else None)

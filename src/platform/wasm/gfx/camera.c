@@ -437,9 +437,15 @@ void hulk_wasm_traversal_render_begin(void);
 void hulk_wasm_traversal_render_end(void);
 void hulk_wasm_coop_render_begin(void);
 void hulk_wasm_coop_render_end(void);
+/* (wdesync3, coop.c) in a session the particle generators the drawing steps are this peer's own, and the logic
+ * view's frustum is built again from the game camera once the view is back */
+void hulk_wasm_coop_ctx_rebuild(void);
+void hulk_wasm_coop_prng_begin(void);
+void hulk_wasm_coop_prng_end(void);
 void ffh_hulk_app_render_frame(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     static int depth;
     if (depth++ == 0) {
+        hulk_wasm_coop_prng_begin();
         hulk_wasm_traversal_render_begin();
         hulk_wasm_coop_render_begin();
     }
@@ -447,6 +453,8 @@ void ffh_hulk_app_render_frame(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     if (--depth == 0) {
         hulk_wasm_coop_render_end();
         hulk_wasm_traversal_render_end();
+        hulk_wasm_coop_ctx_rebuild();
+        hulk_wasm_coop_prng_end();
     }
 }
 static void render_frame(uint32_t ecx, uint32_t edx, void* st, void* rb) {

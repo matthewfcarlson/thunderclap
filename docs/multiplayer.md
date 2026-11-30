@@ -747,6 +747,28 @@ the host's story with no saves of their own. wcoop1 builds the game side in one 
   frames, 9,712 checkpoints, the second Hulk running and leashed back three times); the game hash differs from the
   first frame of view 1 on (render bookkeeping, as with Draw Distance). A first version put the view back only before
   the next update: the records' camera tag then differed (GameClock::Update runs between the render and the update).
+  **wdesync3 (the render function's leftovers):** two things the render function leaves in game state are now put
+  right in sessions (coop.c): pure3d's particle generators (0x554be4) are this peer's own while the render function
+  runs (host state; the shared ones only the simulation steps), which ends coop-sprint:12000:3's "PARTICLE" desync at
+  3,840 (HEAD fails there on every run); and the logic view's frustum (the CameraState at the view's +0, 0x001c1f30)
+  is built again from the view's own bytes once the view is back (World::Render's end, the render function's end), as
+  the original's render leaves it: the props' streaming 0x001e6390, the vehicles' update 0x00084c40 and the AI test
+  spheres against it (0x001c4010), the vehicle spawner's road check 0x0007c5b0 reads its planes directly. wdesync2's
+  private sound generator for a whole session was wrong: the sound code draws in the simulation (CSoundRealTimeManager's
+  update, by the frustum above), so peers whose private states differ (a later guest, a rollback, which never restores
+  host state) parted at once (CLOCK/HULK/ACTORS at 2,580-3,060, jobs 114959/114960); kept to the render function it
+  drew nothing in a far-apart sprint (114962). Third, World::Render's culled branch 0x001c4b20 (an active
+  Render::Object out of the picture: its fade blend +0x80..+0x88 jumps to its target, +0xac counts) feeds the props'
+  streaming 0x001e6390, which deinstances a prop once its fade has run out (`f11c->f80`): peers instanced and freed
+  other props (a prop freed and made again at 2,152-2,158 on the host only; the Prop heap's chunks parted). In a session
+  the branch is put off while World::Render runs (entry hook, coop.c) and applied after it to every active object the
+  game camera's frustum does not see. **Still view-dependent (found with frame-end snapshot diffs,
+  build/wdesync3/snapobjs.py):** (1) the culling above is by the host's game camera only, so props near a far guest
+  are streamed by what the host's camera sees (multi-Hulk rules: next); (2) poses are
+  evaluated while drawing (PolySkin::vfunc_8 -> 0x00284820): the host's own Hulk's bone matrices (Persistent heap)
+  differ on guests that do not draw him, and the culling above reads them (0x001c4b50). The probe digest sees neither
+  (props and poses are not in it), so a session can run on with them parted until they reach the actors (RNG / ACTORS
+  desyncs at 5,160-6,960 before the culled branch was put off: 114964, 115211, 115215).
 - **Enemies.** An AI actor choosing a target (AcquireTargetCondition::vfunc_6 0x001245b0) takes the nearest living Hulk:
   the actor manager's main-actor word holds that Hulk while the original runs. Built, not yet seen working (the tutorial
   has no enemies).
