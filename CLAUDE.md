@@ -1243,7 +1243,7 @@ fields against these before writing `sizeof(::Gen)`.
   `saturate(c)`) and carries values from the `v_color0` macro in `static` globals (plain globals under GLSL). Night Lights
   skip beam-like glows (longest model-space side > 2 units and > 3x the next): the mission beacon's crossed quads
   otherwise flood a rooftop. Per-pixel shadows on flat sprites need a wide, weak lookup, or the shadow's edge cuts the
-  cloud into hard wedges.
+  cloud into hard wedges. The lock-on reticle (CExtraRenderingCallback 0x001bcef0; global_nonchar.p3d `health_bar`, `target_frame`, `locked_border`) is millimetre-sized quads 0.01 units past the near plane; the bar's fill `healthbarShape` is UV-animated (VertexAnimController, length (frames-2)*(1-health)), so it reaches the sink as a transient, blended, camera-facing draw: a pass swapping sprites skips such markers (particles.cpp: triangles under 5 cm inside the near fade; whp1, 8ebad4366). Scripted lock-on: `HULK_COMBAT_WARP=c04m05:3000` (needs the row on or `HULK_COMBAT_LOG`) plus HULK_INPUT holding the left trigger (analog mask 0x40, e.g. `4000-6000:0/40`). `HULK_SETTINGS=remastered=1` alone leaves every row faithful: pin each row's remastered default (or `quality_preset=4` plus the rows outside the preset) to test 'the defaults'.
   Host file paths (xapi.c `ff_host_path`) go in HOST_PATH (1024) buffers and fail rather than being cut: a cut save path
   failed play3's save at 8,730, and the game took the memory unit's dashboard path (XLaunchNewImageA, now a reported
   exit 4) or silently diverged from 8,741. Long run folders (Metal tests are named after every shot) made it look
