@@ -782,6 +782,14 @@ CASES = {
     # round 20 (cl9)
     # xlocal: n = 13 writes dist[12] into the slot MSVC spills a pointer difference to, then reads it back through the array
     # (seeds 4693, 5061 failed 0x00359a80 at 20000 inputs): undefined behaviour, the input is inconclusive. A wrong lerp still fails
+    # (wprove1, gsfail) the original's strcat into a 70-byte frame buffer overruns its /GS cookie on a fuzzed long name; the
+    # real __security_check_cookie then ends the process, so the input is no input of the game (gs_failure, both modes).
+    # _off: without the rule clang's smashed saved ebp fails the run; _wrong: a real source bug still fails
+    "0x001ecd00_native_gsfail": ("equivalent", None, 0.75, {"native": True, "n_inputs": 3000}),
+    "0x001ecd00_native_gsfail_off": ("fail", "not preserved the same way", 0, {"src": "0x001ecd00_native_gsfail", "native": True,
+                                                                               "n_inputs": 3000, "equiv_off": "gsfail"}),
+    "0x001ecd00_native_gsfail_wrong": ("fail", "argument 1 is", 0, {"native": True, "n_inputs": 3000}),
+    "0x001ecd00_gsfail_msvc": ("equivalent", None, 0.75, {"src": "0x001ecd00_native_gsfail", "n_inputs": 3000}),
     "0x00359a80_xlocal": ("equivalent", None, 0, {"seeds": list(range(32)) + [4693, 5061], "n_inputs": 5100}),
     "0x00359a80_xlocal_off": ("fail", "missing write to arg3+0x6c", 0, {"src": "0x00359a80_xlocal", "seeds": list(range(32)) + [4693, 5061], "n_inputs": 5100, "equiv_off": "xlocal"}),
     "0x00359a80_xlocal_wrong": ("fail", None, 0, {"seeds": list(range(32)) + [4693, 5061], "n_inputs": 5100}),

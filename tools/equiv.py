@@ -87,6 +87,7 @@ GDT = 0x7FFD0000
 RESERVED = [(OURS, OURS + OURS_SIZE), (POISON, POISON + 0x10000), (STACK_LO, STACK_HI),
             (GDT, GDT + PAGE), (TIB, TIB + PAGE), (TRAMP, TRAMP + PAGE)]
 STACK_FILL = 0x5A5A5A5A
+FRAMEUB_STATUSES = ("gs_failure",)   # (wprove1) the frame-UB rules' set-asides
 RARE_HITS = 4               # directed inputs also re-drive branch sides taken by fewer inputs than this
 ARRAY_WINDOW = 16          # most bytes compared behind a scalar or unknown pointer (e.g. float v[4])
 POINTEE_WINDOW = 4096        # most bytes of a stack local passed by pointer that are compared at a call
@@ -4406,6 +4407,16 @@ class Run:
         if STACK_LO <= addr < STACK_HI:
             ci = self.cur_insn
             sw_ = False         # (chk1) this store is an overrun: its words are the overrun's (smash_words)
+            if self.cookies and ci is not None and "gs_overrun" not in self.ub_at and addr < ENTRY_ESP and \
+                    ci.mnemonic not in ("push", "call") and (ci.mnemonic.startswith(("rep", "stos", "movs")) or
+                                                             (ci.mem is not None and (ci.mem[2] or ci.mem[1] not in ("esp", "ebp")))):
+                # (wprove1, gsfail) an array-style store over the frame word holding the /GS cookie: the overrun the
+                # cookie check will see, from this call on
+                try:
+                    if any(self._read_u32(w_) in self.cookies for w_ in range(addr & ~3, addr + size, 4)):
+                        self.ub_at["gs_overrun"] = len(self.calls)
+                except Exception:   # noqa: BLE001
+                    pass
             if ci is not None and ci.mnemonic not in ("push", "call", "pushal", "pushfd") \
                     and "smash" not in EQUIV_OFF and addr < ENTRY_ESP + 4 and \
                     (ci.mnemonic.startswith(("rep", "stos", "movs")) or
@@ -12333,6 +12344,17 @@ def level3_verdict(rep, l3, issues, post_specs, time_budget, t0):
         rep["status"] = "unsupported"
         rep["class"] = "pre_dominated"
         rep["error"] = "[pre_dominated] %d inputs dropped outside the block's own contract" % pod_
+    st_ = l3.get("statuses") or {}
+    fub_ = sum(st_.get(k_, 0) for k_ in FRAMEUB_STATUSES)
+    if fub_ and rep["status"] in ("equivalent", "inconclusive") and \
+            4 * fub_ > max(sum(st_.values()), 1) and "fubcap" not in EQUIV_OFF:
+        # (wprove1; rev5's cap for the D126 frame-UB rules) more than a quarter of the drawn inputs set aside because the
+        # original's own frame use is undefined (gs_failure): what was compared doesn't
+        # stand for the block
+        rep["status"] = "unsupported"
+        rep["class"] = "frameub_dominated"
+        rep["error"] = "[frameub_dominated] %d of %d drawn inputs set aside by the frame-UB rules (%s)" % (
+            fub_, sum(st_.values()), ", ".join("%s %d" % (k_, st_[k_]) for k_ in FRAMEUB_STATUSES if st_.get(k_)))
     roo_ = l3.get("inputs_rooverlay") or 0
     if roo_ and rep["status"] in ("equivalent", "inconclusive") and 2 * roo_ >= max(sum((l3.get("statuses") or {}).values()), 1):
         # (integ9, rooverlay; rev5) most runs read the original's .rdata through a fuzzed pointer, where the directed
@@ -13918,6 +13940,17 @@ def level3(prog, oview, rview, ours, orefs, sig, ret_kind, n_inputs, max_inputs,
             # (chk1) overlapping strings change what a copy routine writes, not its calls or what it returns
             _unexplained(ub)
             ub = None
+        if diffs and ub is None and o.get("cookie_bad") and "gsfail" not in EQUIV_OFF:
+            # (wprove1, gsfail; D126 frame-UB F3) the original's own /GS check got a cookie other than the one its prologue
+            # stored: an overrun of its frame replaced it, and the real __security_check_cookie (0x0034502E) then calls
+            # __report_gsfailure, which ends the process. A difference after the store that overran the cookie's word
+            # (its first array-style store there; the check itself when none was seen) is the overrun's, on an input the
+            # game never returns from; one in a call before it still fails. Decided by the original's run alone
+            if _after(diffs, orun.ub_at.get("gs_overrun", len(o["calls"]))):
+                res["inputs_inconclusive"] += 1
+                res["statuses"]["gs_failure"] += 1
+                return None
+            _unexplained("gs_failure")
         if ub and diffs:
             # (round 8) an input that is undefined behaviour in the original (above) and shows a difference
             # is inconclusive: no real input does that. One that agrees counts as before.
