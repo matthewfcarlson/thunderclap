@@ -1,5 +1,12 @@
-/* Missile Defense (wmiss1; port_settings.c `missile_defense`, Gameplay Options; docs/combat.md; HULK_WASM_GFX=1 builds
- * only). Remastered only: with the row off every hook passes straight through and nothing here touches game memory.
+/* Combat Assists (wmiss1, wcombat2; port_settings.c `missile_defense`, Gameplay Options, labelled Missile Defense until
+ * wcombat2; docs/combat.md; HULK_WASM_GFX=1 builds only). Remastered only: with the row off every hook passes straight
+ * through and nothing here touches game memory.
+ *
+ * wcombat2 (the user, 11-29: General Ross's fight, c04m05 "Turning Point", is "really hard because you just get juggled
+ * by missiles and laser beams"; "the tank swing locks you into a move and you just take damage the whole time") adds,
+ * below: the juggle breaker (knock-back armour on the game's invulnerable timer after a second knock-back in a row,
+ * every hit source: missiles, the Hulkbuster Titan's beam, blows) and the tank swing's armour (half damage while the
+ * tank grab or the hammer toss's spin runs) and Jump cancel (after the grab's first hit window / 0.4 s into the spin).
  *
  * The user (11-29): "It seems really easy to get juggled by missiles ... punch back and catch doesn't work well when
  * there are sixty headed your way." Three assists, each through the game's own mechanism:
@@ -42,8 +49,10 @@
  * The hit accounting runs (read only: no game call, no game write) with the row off too while the log is on, so a
  * faithful run can be compared. Test knobs: HULK_COMBAT_FROM=F (the row counts as off before frame F: a replay keeps
  * the recording's path to a busy place), HULK_COMBAT_TEST_CLAP=P[:F0] (a clap wave at the main Hulk every P frames from
- * frame F0: the detonation path without the clap move), HULK_COMBAT=near,range,speed,cosHalf,time,recover,extra,arc
- * (tuning). */
+ * frame F0: the detonation path without the clap move), HULK_COMBAT=near,range,speed,cosHalf,time,recover,extra,arc,
+ * jbHits,jbSpan,jbTime,jbAir,swingDamage,swingCancel (tuning); HULK_COMBAT_LOG=3 also every animation a Hulk begins.
+ * wcombat2's test knobs: HULK_COMBAT_WARP=MISSION[:FRAME], HULK_COMBAT_TEST_SEEK=F0-F1, HULK_COMBAT_TEST_SWING_CANCEL=1
+ * (below). */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -57,7 +66,7 @@ int ff_ring_resim(void);                       /* ring.c: a frame played again a
 uint32_t hulk_wasm_coop_player(int k);         /* coop.c: Hulk k's character (0: the main actor), 0 none */
 
 /* ---------------------------------------------------------------------------------------------- tuning */
-static float k_tune[8] = {
+static float k_tune[14] = {
     7.0f,    /* CLAP_NEAR: units all round the Hulk */
     30.0f,   /* CLAP_RANGE: the wave's reach in front */
     75.0f,   /* CLAP_SPEED: units/s the wave's front moves out (from CLAP_NEAR) */
@@ -66,6 +75,12 @@ static float k_tune[8] = {
     1.25f,   /* RECOVER_TIME: seconds of invulnerability after an air recovery */
     1.0f,    /* PUNCH_EXTRA: the punch-back window is held open this share of its own length longer */
     1.5f,    /* PUNCH_ARC: the punch-back's arc times this (at most a full turn) */
+    2.0f,    /* JB_HITS: the knock-back that arms the juggle breaker (counted within JB_SPAN of the last) */
+    2.0f,    /* JB_SPAN: seconds between knock-backs that still chain */
+    1.25f,   /* JB_TIME: seconds of knock-back armour (the invulnerable timer: damage still lands) */
+    0.3f,    /* JB_AIR: the armour lasts while he is in the air, until this long after the landing ... */
+    0.5f,    /* SWING_DAMAGE: the share of damage the hammer toss's spin (the tank swing) lets through */
+    0.4f,    /* SWING_CANCEL: seconds into the spin from which Jump drops the prop and ends it */
 };
 #define CLAP_NEAR k_tune[0]
 #define CLAP_RANGE k_tune[1]
@@ -75,6 +90,13 @@ static float k_tune[8] = {
 #define RECOVER_TIME k_tune[5]
 #define PUNCH_EXTRA k_tune[6]
 #define PUNCH_ARC k_tune[7]
+#define JB_HITS k_tune[8]
+#define JB_SPAN k_tune[9]
+#define JB_TIME k_tune[10]
+#define JB_AIR k_tune[11]
+#define SWING_DAMAGE k_tune[12]
+#define SWING_CANCEL k_tune[13]
+#define JB_MAX 3.0f                     /* ... but never longer than this from the arming */
 #define PUNCH_MIN 0.15f                 /* seconds a held window stays open at least ... */
 #define PUNCH_MAX 0.60f                 /* ... and at most */
 #define JUGGLE_GAP 2.5f                 /* an air hit this soon after the last hit continues a juggle */
@@ -150,6 +172,26 @@ static struct {
     /* counters (HULK_COMBAT_LOG) */
     int32_t n_claps, n_detonated, n_recover, n_held, n_deflect, n_deflect_held, n_hits, n_air_hits, n_juggles,
         n_blocked, max_chain, log_epoch, n_updates, n_exploded, n_near, n_reach;
+    struct {                    /* a Hulk's juggle breaker (wcombat2) */
+        uint32_t ch;
+        float last;             /* his last knock-back */
+        float until;            /* knock-back armour (the invulnerable timer) held to this clock ... */
+        float began;            /* ... since this clock */
+        int32_t chain;          /* knock-backs counted toward the breaker */
+        int32_t run;            /* knock-backs in a row without control (the measure: HULK_COMBAT_LOG) */
+        float free;             /* seconds in control since his last knock-back */
+        float hp;               /* his health when the armour began */
+    } jb[MAXH];
+    struct {                    /* a Hulk's hammer toss (the tank swing, wcombat2) */
+        uint32_t ch;
+        int32_t spin;           /* his last animation begun is the hammer toss's spin */
+        int32_t on;             /* swinging (the spin, uninterruptible) since t0 */
+        float t0;
+        float saved;            /* health the swing's armour kept */
+    } sw[MAXH];
+    int32_t n_knocks, n_jb_armed, n_jb_blocked, n_runs3, max_run, n_swings, n_swing_cancel, n_swing_hits;
+    float swing_kept, swing_taken;
+    int32_t warped;             /* HULK_COMBAT_WARP: done */
     uint32_t test_last;         /* HULK_COMBAT_TEST_CLAP: the last frame a test clap started */
     uint32_t punch_last;        /* HULK_COMBAT_TEST_PUNCH: the last test punch's frame, 1 while its arc is up */
     int32_t punch_up;
@@ -159,7 +201,8 @@ void hulk_wasm_combat_apply(int value) {
     g_on = value != 0;
     static int once;
     const char* t = once++ ? 0 : getenv("HULK_COMBAT");
-    for (int i = 0; t && *t && i < 8; i++) {   /* HULK_COMBAT=near,range,speed,cosHalf,time,recover,extra,arc */
+    for (int i = 0; t && *t && i < 14; i++) {  /* HULK_COMBAT=near,range,speed,cosHalf,time,recover,extra,arc,
+                                                 * jbHits,jbSpan,jbTime,jbAir,swingDamage,swingCancel */
         k_tune[i] = (float)atof(t);
         t = strchr(t, ',');
         if (t) t++;
@@ -199,9 +242,13 @@ static void summary(const char* why) {
     if (!log_level()) return;
     fprintf(stderr, "hulk: combat: frame %u: %s: claps %d, detonated %d, air recoveries %d, windows held %d, deflected "
                     "%d (%d in a held window, %d by reach), missile hits %d (in the air %d, juggles %d, longest chain %d), blocked "
-                    "%d; missile updates %d, explosions %d (%d within 15 units of a Hulk)\n", SIM->frame, why, g_cb.n_claps, g_cb.n_detonated, g_cb.n_recover, g_cb.n_held, g_cb.n_deflect,
+                    "%d; missile updates %d, explosions %d (%d within 15 units of a Hulk); knock-backs %d (longest run %d, "
+                    "runs of 3+ %d), juggle breaker armed %d, blocked %d; tank swings %d (cancelled %d, armoured hits %d, "
+                    "damage kept %.0f, taken %.0f)\n", SIM->frame, why, g_cb.n_claps, g_cb.n_detonated, g_cb.n_recover, g_cb.n_held, g_cb.n_deflect,
             g_cb.n_deflect_held, g_cb.n_reach, g_cb.n_hits, g_cb.n_air_hits, g_cb.n_juggles, g_cb.max_chain, g_cb.n_blocked,
-            g_cb.n_updates, g_cb.n_exploded, g_cb.n_near);
+            g_cb.n_updates, g_cb.n_exploded, g_cb.n_near, g_cb.n_knocks, g_cb.max_run, g_cb.n_runs3, g_cb.n_jb_armed,
+            g_cb.n_jb_blocked, g_cb.n_swings, g_cb.n_swing_cancel, g_cb.n_swing_hits, (double)g_cb.swing_kept,
+            (double)g_cb.swing_taken);
 }
 
 /* ---------------------------------------------------------------------------------------------- the clap */
@@ -230,16 +277,46 @@ static void clap_start(uint32_t ch, uint32_t act, const char* why) {
  * +0x20 the owner), after the original */
 #define CLAP_ANIM_LO 0x5216087eu
 #define CLAP_ANIM_HI 0xcbca4861u
-#define CLAP_ANIM_WINDOW 3.0f           /* a cone within this long of the clap's animation is the clap's */
+#define CLAP_ANIM_WINDOW 3.0f
+/* the hammer toss's spin (hulk.fig's hammer_toss spin nodes, by stick speed, and its throws' wind-up; the prop swung
+ * round by one end: a tank by its gun, a car, a bus): uninterruptible (the invulnerable count +0x114) and locked */
+#define SPIN_ANIM_LO 0xa10f2db5u
+#define SPIN_ANIM_HI 0xb42108a2u
+/* the tank grab (hulk.fig's hammer_toss bank of a grabbable TANK~ / bradley: the Hulk tears the tank up and swings it
+ * over in one uninterruptible 2.67 s animation with four weaponCollision windows, 0.67 to 2.8 s) */
+#define GRAB_ANIM_LO 0x18987ccdu
+#define GRAB_ANIM_HI 0x8101997au
+#define GRAB_CANCEL 1.2f                /* (after its first hit window, 0.67-1.17 s) */           /* a cone within this long of the clap's animation is the clap's */
+static void note_anim(int k, uint32_t ch, uint32_t lo, uint32_t hi, const char* what) {
+    g_cb.sw[k].ch = ch;                         /* (the tank swing: which animation he began last) */
+    g_cb.sw[k].spin = lo == SPIN_ANIM_LO && hi == SPIN_ANIM_HI ? 1 : lo == GRAB_ANIM_LO && hi == GRAB_ANIM_HI ? 2 : 0;
+    if (log_level() >= 3)
+        fprintf(stderr, "hulk: combat: frame %u: Hulk %d %s animation %08x%08x\n", SIM->frame, k, what, hi, lo);
+}
+/* AnimationAction::vfunc_3 0x0013d410 (the plain animation track's begin: +0x1c the track, its name hash +0x18, +0x20
+ * the owner): the tank grab's and the hammer toss's animations, after the original */
+void ffgo_0013d410(uint32_t, uint32_t, void*, void*);
+void ffh_hulk_app_anim(uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    ffgo_0013d410(ecx, edx, st, rb);
+    if (!on() && !log_env()) return;
+    uint32_t tr = rd(ecx + 0x1c);
+    if (!tr) return;
+    uint32_t ch = char_of_owner(rd(ecx + 0x20));
+    int k = hulk_index(ch);
+    if (k >= 0) note_anim(k, ch, rd(tr + 0x18), rd(tr + 0x1c), "plain");
+}
 void ffgo_0013e070(uint32_t, uint32_t, void*, void*);
 void ffh_hulk_app_anim_linked(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     ffgo_0013e070(ecx, edx, st, rb);
-    if (!on()) return;
+    if (!on() && !log_env()) return;
     uint32_t tr = rd(ecx + 0x1c);
-    if (!tr || rd(tr + 0x18) != CLAP_ANIM_LO || rd(tr + 0x1c) != CLAP_ANIM_HI) return;
+    if (!tr) return;
+    uint32_t lo = rd(tr + 0x18), hi = rd(tr + 0x1c);
     uint32_t ch = char_of_owner(rd(ecx + 0x20));
     int k = hulk_index(ch);
     if (k < 0) return;
+    note_anim(k, ch, lo, hi, "linked");
+    if (!on() || lo != CLAP_ANIM_LO || hi != CLAP_ANIM_HI) return;
     g_cb.clap_anim[k] = g_cb.clock > 0 ? g_cb.clock : 1e-6f;
     if (log_level() >= 2) fprintf(stderr, "hulk: combat: frame %u: Hulk %d clap animation\n", SIM->frame, k);
 }
@@ -527,6 +604,293 @@ void ffh_hulk_app_stat(uint32_t ecx, uint32_t edx, void* st, void* rb) {
                         "recoveries %d)\n", SIM->frame, k, (double)RECOVER_TIME, (double)a, (double)b, g_cb.n_recover);
 }
 
+/* ---------------------------------------------------------------------------------------------- the juggle breaker */
+/* (wcombat2) Every hit with a reaction reaches the target's 0x000437a0 (damage through 0x00043350, then the reaction
+ * queued on its hit runner +0xdc and the move it was making stopped): directly (collision tracks, a hit reaction
+ * track running the attacker's reaction node on him: queued missile hits, the Titan's) or through 0x00043ae0 (a push
+ * by force: missile hits, projectile effects, beams). Nothing in the original stops a Hulk already knocked back from
+ * being knocked again, so a volley or a beam keeps him off his feet. With the row on, the JB_HITS-th knock-back within
+ * JB_SPAN of the one before arms the juggle breaker: JB_TIME seconds on the game's own invulnerable timer (+0x110),
+ * held while he is in the air and JB_AIR after he lands (JB_MAX at most). Invulnerable, every hit source does what it
+ * does to an invulnerable target: the damage only (0x00043350), no reaction, no push; his health still falls, so it
+ * is not invincibility. Once the armour runs out the chain stays one short of arming, so a knock-back soon after arms
+ * it again at once: at most one knock-back per armour while the barrage lasts. A knock-back is a hit whose request
+ * pushes (its +0x24 flag, which 0x00043ae0 sets at a quarter of the character's push table; a bullet's flinch does
+ * not) or any hit while he is in the air. */
+#define FN_DAMAGE_ONLY 0x00043350u      /* (dt, attacker ref, a, one, c, d): what a source does to an invulnerable */
+#define CH_INVULN_N 0x114               /* the invulnerable count (uninterruptible / invulnerable tracks) */
+static int armored(int k, uint32_t ch) {
+    return g_cb.jb[k].ch == ch && g_cb.jb[k].until > g_cb.clock;
+}
+static void armour_write(int k, uint32_t ch) {  /* the timer at least the armour's rest */
+    float want = g_cb.jb[k].until - g_cb.clock;
+    if (want > 0 && rf(ch + CH_INVULN) < want) wf(ch + CH_INVULN, want);
+}
+static void knock(int k, uint32_t ch, float dmg, const char* how) {
+    if (g_cb.jb[k].ch != ch) {
+        memset(&g_cb.jb[k], 0, sizeof g_cb.jb[k]);
+        g_cb.jb[k].ch = ch;
+        g_cb.jb[k].last = -100;
+    }
+    int act = on();
+    g_cb.n_knocks++;
+    if (g_cb.clock - g_cb.jb[k].last > JB_SPAN) g_cb.jb[k].chain = 0;
+    g_cb.jb[k].chain++;
+    g_cb.jb[k].last = g_cb.clock;
+    g_cb.jb[k].run++;                           /* (the measure: knock-backs before he is in control again) */
+    g_cb.jb[k].free = 0;
+    if (g_cb.jb[k].run > g_cb.max_run) g_cb.max_run = g_cb.jb[k].run;
+    if (g_cb.jb[k].run == 3) g_cb.n_runs3++;
+    int arm = act && g_cb.jb[k].chain >= (int)JB_HITS;
+    if (arm) {
+        g_cb.jb[k].until = g_cb.clock + JB_TIME;
+        g_cb.jb[k].began = g_cb.clock;
+        g_cb.jb[k].chain = 0;
+        g_cb.jb[k].hp = rf(ch + CH_HEALTH);
+        g_cb.n_jb_armed++;
+        armour_write(k, ch);
+    }
+    if (log_level())
+        fprintf(stderr, "hulk: combat: frame %u: Hulk %d knocked back (%s, damage %.1f%s; in a row %d; knock-backs %d, "
+                        "longest run %d, runs of 3+ %d; health %.0f)%s\n", SIM->frame, k, how, (double)dmg,
+                rd(ch + CH_MOTION) == MOTION_AIR ? ", in the air" : "", g_cb.jb[k].run, g_cb.n_knocks, g_cb.max_run,
+                g_cb.n_runs3, (double)rf(ch + CH_HEALTH), arm ? ": juggle breaker armed" : "");
+}
+static void blocked(int k, float dmg, const char* how) {
+    g_cb.n_jb_blocked++;
+    if (log_level())
+        fprintf(stderr, "hulk: combat: frame %u: Hulk %d juggle breaker: %s takes damage %.1f only (blocked %d)\n",
+                SIM->frame, k, how, (double)dmg, g_cb.n_jb_blocked);
+}
+
+/* 0x000437a0 (thiscall (float damage, request, where, actor, char queued)): a hit with a reaction */
+void ffgo_000437a0(uint32_t, uint32_t, void*, void*);
+static int g_in_push;                       /* inside 0x00043ae0: its own call of 0x000437a0 is its hit (one knock-back) */
+void ffh_hulk_app_hit_take(uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    int k = (on() || log_env()) && !g_in_push ? hulk_index(ecx) : -1;
+    if (k < 0) {
+        ffgo_000437a0(ecx, edx, st, rb);
+        return;
+    }
+    uint32_t p = ARG(1);
+    float dmg = ARGF(0);
+    int pushes = p && *(uint8_t*)PTR(p + 0x24), air = rd(ecx + CH_MOTION) == MOTION_AIR;
+    int was = rf(ecx + CH_INVULN) > 0 || (int32_t)rd(ecx + CH_INVULN_N) > 0;
+    if (on() && p && armored(k, ecx)) {         /* (a source that did not ask: what 0x00043ae0 and the others do) */
+        uint32_t ok = ff_call_this(FN_DAMAGE_ONLY, ecx, 6, ARG(0), rd(p + 0x4c), rd(p + 0x48), rd(p + 0x80), 0u,
+                                   (uint32_t)*(uint8_t*)PTR(p + 0x91)) & 0xff;
+        *(uint8_t*)PTR(p + 0x44) = !ok;
+        *(uint32_t*)rb = ok;
+        blocked(k, dmg, "a hit");
+        return;
+    }
+    ffgo_000437a0(ecx, edx, st, rb);
+    if (log_level() >= 2)
+        fprintf(stderr, "hulk: combat: frame %u: Hulk %d hit: damage %.1f, pushes %d, air %d, invulnerable %d, "
+                        "landed %d, by %08x kind %d (vftable %08x)\n", SIM->frame, k, (double)dmg, pushes, air, was,
+                (int)(*(uint32_t*)rb & 0xff), p ? rd(p + 0x4c) : 0, p && rd(p + 0x4c) ? (int)rd(rd(p + 0x4c) + 0xc) : -1,
+                p && rd(p + 0x4c) && rd(rd(p + 0x4c) + 8) ? rd(rd(rd(p + 0x4c) + 8)) : 0);
+    if (!was && (pushes || air)) knock(k, ecx, dmg, "hit");
+}
+
+/* 0x00043ae0 (thiscall (attacker ref, from, float force, a4, float damage, a6, a7, char a8, a9)): a push by force; it
+ * gives an invulnerable target the damage only, and calls 0x000437a0 inside its own TU (no hook sees that call) */
+void ffgo_00043ae0(uint32_t, uint32_t, void*, void*);
+void ffh_hulk_app_hit_push(uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    int k = on() || log_env() ? hulk_index(ecx) : -1;
+    if (k < 0) {
+        ffgo_00043ae0(ecx, edx, st, rb);
+        return;
+    }
+    float force = ARGF(2), dmg = ARGF(4);
+    int was = rf(ecx + CH_INVULN) > 0 || (int32_t)rd(ecx + CH_INVULN_N) > 0;
+    int ours = on() && armored(k, ecx);
+    if (ours) armour_write(k, ecx);             /* (the timer: the original's own damage-only path) */
+    int now = rf(ecx + CH_INVULN) > 0 || (int32_t)rd(ecx + CH_INVULN_N) > 0;
+    /* its push share: force over the character's push table's full force (0x004dc360, 0x18 a size class) */
+    uint32_t cc = rd(ecx + 0x11c);
+    int idx = cc ? (int32_t)rd(cc + 0x14) : -1;
+    float full = idx >= 0 && idx < 8 ? rf(0x004dc360u + 0x18u * (uint32_t)idx) : 0, s = full > 0 ? force / full : 0;
+    g_in_push++;
+    ffgo_00043ae0(ecx, edx, st, rb);
+    g_in_push--;
+    if (!(force > 0)) return;
+    int air = rd(ecx + CH_MOTION) == MOTION_AIR;
+    if (log_level() >= 2)
+        fprintf(stderr, "hulk: combat: frame %u: Hulk %d push: damage %.1f, force %.1f (share %.2f), air %d, "
+                        "invulnerable %d, by %08x (vftable %08x)\n", SIM->frame, k, (double)dmg, (double)force,
+                (double)s, air, was, ARG(0), ARG(0) ? rd(ARG(0)) : 0);
+    if (ours && (int32_t)rd(ecx + CH_INVULN_N) <= 0) blocked(k, dmg, "a push");
+    else if (!now && !was && (s >= 0.25f || air)) knock(k, ecx, dmg, "push");
+}
+
+/* the health's set 0x0003b1c0 (thiscall (float health, char c)), from 0x00043350 (another TU): the tank swing's
+ * armour lets SWING_DAMAGE of a loss through */
+void ffgo_0003b1c0(uint32_t, uint32_t, void*, void*);
+void ffh_hulk_app_health(uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    int k = on() ? hulk_index(ecx) : -1;
+    float h = k >= 0 ? rf(ecx + CH_HEALTH) : 0, want = ARGF(0);
+    if (k < 0 || !g_cb.sw[k].on || g_cb.sw[k].ch != ecx || !(want < h)) {
+        ffgo_0003b1c0(ecx, edx, st, rb);
+        return;
+    }
+    float lost = h - want, now = h - lost * SWING_DAMAGE;
+    ARGF(0) = now;
+    ffgo_0003b1c0(ecx, edx, st, rb);
+    ARGF(0) = want;
+    g_cb.n_swing_hits++;
+    g_cb.swing_kept += lost - lost * SWING_DAMAGE;
+    g_cb.swing_taken += lost * SWING_DAMAGE;
+    if (log_level())
+        fprintf(stderr, "hulk: combat: frame %u: Hulk %d tank swing armour: damage %.1f -> %.1f (hits %d, kept %.0f, "
+                        "taken %.0f)\n", SIM->frame, k, (double)lost, (double)(lost * SWING_DAMAGE), g_cb.n_swing_hits,
+                (double)g_cb.swing_kept, (double)g_cb.swing_taken);
+}
+
+/* the hammer toss each update: swinging while his last animation begun is the spin and the uninterruptible count is
+ * up; from SWING_CANCEL seconds in, a press of Jump ends it as a hit reaction would (the motion runner +0xb4 reset:
+ * its actions end, the uninterruptible one too) and drops what he holds (0x00040170, the smartPropDrop track's
+ * detach), so the next update's move is his own (the Jump bank jumps on the button's release) */
+static int test_swing_cancel(uint32_t ch) {    /* HULK_COMBAT_TEST_SWING_CANCEL=1 (tests): as Jump pressed */
+    static int t = -1;
+    (void)ch;
+    if (t < 0) t = getenv("HULK_COMBAT_TEST_SWING_CANCEL") ? atoi(getenv("HULK_COMBAT_TEST_SWING_CANCEL")) : 0;
+    return t;
+}
+#define CH_INPUT 0x1f58                 /* the input block: 12 bytes a button (state: 1 pressed, 2 held) */
+#define BTN_JUMP 3
+#define FN_DETACH_ALL 0x00040170u
+#define FN_RUNNER_STOP 0x00037000u
+#define FN_RUNNER_RESET 0x00232240u
+static void swing_update(int k, uint32_t ch) {
+    if (g_cb.sw[k].ch != ch) {
+        memset(&g_cb.sw[k], 0, sizeof g_cb.sw[k]);
+        g_cb.sw[k].ch = ch;
+    }
+    int now = g_cb.sw[k].spin && (int32_t)rd(ch + CH_INVULN_N) > 0;
+    if (now && g_cb.sw[k].t0 <= 0) {
+        g_cb.sw[k].t0 = g_cb.clock > 0 ? g_cb.clock : 1e-6f;
+        g_cb.sw[k].saved = rf(ch + CH_HEALTH);
+        g_cb.n_swings++;
+        if (log_level()) fprintf(stderr, "hulk: combat: frame %u: Hulk %d tank swing begins (%s; swings %d)\n", SIM->frame,
+                                 k, g_cb.sw[k].spin == 2 ? "the tank grab" : "the hammer toss's spin", g_cb.n_swings);
+    } else if (!now && g_cb.sw[k].t0 > 0) {
+        if (log_level())
+            fprintf(stderr, "hulk: combat: frame %u: Hulk %d tank swing ends after %.2f s, health lost in it %.0f\n",
+                    SIM->frame, k, (double)(g_cb.clock - g_cb.sw[k].t0), (double)(g_cb.sw[k].saved - rf(ch + CH_HEALTH)));
+        g_cb.sw[k].t0 = 0;
+    }
+    g_cb.sw[k].on = now && on();
+    if (!g_cb.sw[k].on || g_cb.clock - g_cb.sw[k].t0 < (g_cb.sw[k].spin == 2 ? GRAB_CANCEL : SWING_CANCEL)) return;
+    if (rd(ch + CH_INPUT + BTN_JUMP * 12) != 1 && !(test_swing_cancel(ch))) return;
+    g_cb.n_swing_cancel++;
+    if (log_level())
+        fprintf(stderr, "hulk: combat: frame %u: Hulk %d cancels the tank swing with Jump after %.2f s (cancels %d)\n",
+                SIM->frame, k, (double)(g_cb.clock - g_cb.sw[k].t0), g_cb.n_swing_cancel);
+    g_cb.sw[k].t0 = 0;
+    ff_call_this(FN_RUNNER_STOP, ch, 0);
+    ff_call_this(FN_RUNNER_RESET, ch + 0xb4, 0);
+    ff_call_this(FN_DETACH_ALL, ch, 0);
+    g_cb.sw[k].on = 0;
+    g_cb.sw[k].spin = 0;
+}
+
+/* the breaker each update: the armour held in the air, its end (the chain left one short), the measure's control */
+static void jb_update(int k, uint32_t ch, float dt) {
+    if (g_cb.jb[k].ch != ch) return;
+    int air = rd(ch + CH_MOTION) == MOTION_AIR;
+    if (on() && g_cb.jb[k].began > 0) {
+        if (air && g_cb.jb[k].until - g_cb.clock < JB_AIR && g_cb.clock - g_cb.jb[k].began < JB_MAX)
+            g_cb.jb[k].until = g_cb.clock + JB_AIR;
+        if (g_cb.jb[k].until > g_cb.clock) {
+            armour_write(k, ch);
+        } else {
+            if (log_level())
+                fprintf(stderr, "hulk: combat: frame %u: Hulk %d juggle breaker ends after %.2f s (health lost under it "
+                                "%.0f, no knock-back)\n", SIM->frame, k, (double)(g_cb.clock - g_cb.jb[k].began),
+                        (double)(g_cb.jb[k].hp - rf(ch + CH_HEALTH)));
+            g_cb.jb[k].began = -1;
+            g_cb.jb[k].chain = (int32_t)JB_HITS - 1;   /* (still hot: the next knock-back soon arms it again) */
+            g_cb.jb[k].last = g_cb.clock;
+        }
+    }
+    if (!air && dt > 0 && dt < 1 && (g_cb.jb[k].free += dt) >= 1.0f) g_cb.jb[k].run = 0;
+}
+
+/* HULK_COMBAT_WARP=MISSION[:FRAME] (tests): at FRAME (default 2000) in play, the game's own next-mission load
+ * (gfm_SetNextMission, MISSION_IMMEDIATELOAD, as c00m02's ending does) to MISSION, e.g. c04m05 (Turning Point: General
+ * Ross's Hulkbuster Titan). HULK_COMBAT_TEST_SWING_CANCEL=1 cancels each tank swing at SWING_CANCEL as a press of Jump */
+#define SCRIPT_PTR 0x004e23ccu
+#define FN_DOSTRING 0x001d3f00u
+static void warp_test(void) {
+    static int read;
+    static char mission[16];
+    static int at = 2000;
+    if (!read) {
+        read = 1;
+        const char* e = getenv("HULK_COMBAT_WARP");
+        if (e) {
+            sscanf(e, "%15[^:]:%d", mission, &at);
+        }
+    }
+    if (!mission[0] || g_cb.warped || (int)SIM->frame < at || !hulk(0)) return;
+    g_cb.warped = 1;
+    static char text[160];
+    snprintf(text, sizeof text, "gfm_SetNextMission(\"%s\") sm_SetMissionState(MISSION_IMMEDIATELOAD)", mission);
+    static const char name[] = "=port_combat_warp";
+    uint32_t sh = rd(SCRIPT_PTR);
+    if (sh) ff_call_this(FN_DOSTRING, sh, 2, (uint32_t)(uintptr_t)text, (uint32_t)(uintptr_t)name);
+    fprintf(stderr, "hulk: combat: frame %u: warp to %s\n", SIM->frame, mission);
+}
+
+
+/* HULK_COMBAT_TEST_SEEK=F0-F1 (tests; traversal.c's controller-input hook calls this after the pad's copy): with the
+ * stick held, the main Hulk's intention points at the nearest enemy character (the collision manager's kind 1, alive,
+ * another team) and Action (B) is pressed for a frame every 20 while one is within 6 units: a scripted run's way to a
+ * tank and its grab */
+#define COLL_MGR 0x004e2158u
+void hulk_wasm_combat_ctrl(uint32_t ch) {
+    static int f0 = -1, f1 = -1;
+    if (f0 == -1) {
+        const char* e = getenv("HULK_COMBAT_TEST_SEEK");
+        if (!e || sscanf(e, "%d-%d", &f0, &f1) < 2) f0 = -2;
+    }
+    if (f0 < 0 || (int)SIM->frame < f0 || (int)SIM->frame > f1 || !ch || ch != hulk(0)) return;
+    uint32_t in = ch + CH_INPUT;
+    if (rf(in + 0x9c + 0x10) < 0.5f) return;
+    float c0[3];
+    uint32_t mgr = rd(COLL_MGR), vec = mgr ? rd(mgr + 8) : 0, team = rd(rd(ch + 0x11c) + 0x1b0);
+    if (!vec || !actor_pos(ch, c0)) return;
+    float best = 200, bx = 0, bz = 0;
+    uint32_t who = 0;
+    for (uint32_t it = rd(vec); it && it < rd(vec + 4); it += 4) {
+        uint32_t el = rd(it), obj = el ? rd(el + 0x18) : 0;
+        if (!obj || rd(obj + 0xc) != 1) continue;
+        uint32_t ent = rd(obj + 8);
+        if (!ent || ent == ch || !(rf(ent + CH_HEALTH) > 0) || !rd(ent + 0x11c) || rd(rd(ent + 0x11c) + 0x1b0) == team)
+            continue;
+        uint32_t f70 = rd(obj + 0x70), pa = f70 ? f70 + 0x98 : obj + 0x40;
+        float dx = rf(pa) - c0[0], dz = rf(pa + 8) - c0[2], d = sqrtf(dx * dx + dz * dz);
+        if (log_level() >= 2 && SIM->frame % 300 == 0)
+            fprintf(stderr, "hulk: combat: frame %u: seek: enemy %08x at %.1f units, health %.0f\n", SIM->frame, ent,
+                    (double)d, (double)rf(ent + CH_HEALTH));
+        if (rf(ent + CH_HEALTH) >= 5000) continue;      /* (not the Titan: the tanks) */
+        if (d > 0.5f && d < best) best = d, bx = dx / d, bz = dz / d, who = ent;
+    }
+    if (best >= 200) return;
+    wf(in + 0x10c, bx);
+    wf(in + 0x110, 0);
+    wf(in + 0x114, bz);
+    wf(in + 0x118, 1.0f);
+    if (best < 6 && SIM->frame % 20 == 0) {
+        *(uint32_t*)PTR(in + 2 * 12) = 1;
+        wf(in + 2 * 12 + 8, 1.0f);
+    }
+    if (log_level() >= 2 && SIM->frame % 60 == 0)
+        fprintf(stderr, "hulk: combat: frame %u: seek: nearest enemy %08x %.1f units (health %.0f, id %08x)\n",
+                SIM->frame, who, (double)best, (double)rf(who + CH_HEALTH), actor_id(who));
+}
+
 /* ---------------------------------------------------------------------------------------------- every update */
 void hulk_wasm_combat_update(int kind, float dt) {
     int act = on(), lg = log_level();
@@ -552,6 +916,8 @@ void hulk_wasm_combat_update(int kind, float dt) {
             g_cb.hx[k].health = rf(ch + CH_HEALTH);
             continue;
         }
+        jb_update(k, ch, dt);
+        swing_update(k, ch);
         int air = rd(ch + CH_MOTION) == MOTION_AIR;
         if (!air && dt > 0 && dt < 1 && (g_cb.hx[k].stood += dt) >= 0.5f) g_cb.hx[k].chain = 0;
         if (air) g_cb.hx[k].stood = 0;
@@ -583,6 +949,7 @@ void hulk_wasm_combat_update(int kind, float dt) {
         e = getenv("HULK_COMBAT_TEST_PUNCH");
         if (e) sscanf(e, "%d:%d:%d", &pp, &pf, &pt);
     }
+    warp_test();
     int fr = (int)SIM->frame;
     uint32_t main_ch = hulk(0);
     if (act && tp > 0 && fr >= tf && fr <= tt && SIM->frame - g_cb.test_last >= (uint32_t)tp && main_ch) {

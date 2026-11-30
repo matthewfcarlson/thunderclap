@@ -382,10 +382,12 @@ static port_setting k_settings[] = {
      * (cleared at the front end, never saved: the user, 11-29). Choices are the game's On / Off (fe_options.c) */
     {"breakable", "Breakable Buildings (Experimental)", PS_SCREEN_GAMEPLAY, PS_ONOFF, 2, {0, 1}, {"Off", "On"}, 0, 0, 1,
      apply_break},
-    /* (wmiss1; combat.c, docs/combat.md) the Sonic Clap detonates the missiles in its wave, an air recovery gives
-     * 1.25 s of the game's own invulnerability, the punch-back (Missile Punchback) window stays open about twice as
-     * long with a wider arc. Changes the game: per session. Choices are the game's On / Off (fe_options.c) */
-    {"missile_defense", "Missile Defense", PS_SCREEN_GAMEPLAY, PS_ONOFF, 2, {0, 1}, {"Off", "On"}, 0, 1, 1,
+    /* (wmiss1, wcombat2; combat.c, docs/combat.md) Combat Assists (the key keeps its wmiss1 name): the Sonic Clap
+     * detonates the missiles in its wave, an air recovery gives 1.25 s of the game's own invulnerability, the
+     * punch-back (Missile Punchback) window stays open about twice as long with a wider arc; the juggle breaker (a second
+     * knock-back in a row gives 1.25 s of knock-back armour: damage still lands); the tank swing takes half damage and
+     * Jump cancels it. Changes the game: per session. Choices are the game's On / Off (fe_options.c) */
+    {"missile_defense", "Combat Assists", PS_SCREEN_GAMEPLAY, PS_ONOFF, 2, {0, 1}, {"Off", "On"}, 0, 1, 1,
      hulk_wasm_combat_apply},
     /* (wrumble1, D257c; rumble.c, run/app/rumble.cpp, docs/rumble.md) Original: the game's own two motors; Enhanced
      * layers shaped effects for hits, smashes, landings, throws, blasts and damage (and trigger rumble / DualSense

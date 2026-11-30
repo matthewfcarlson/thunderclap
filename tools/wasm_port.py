@@ -907,7 +907,12 @@ GFX_APP_HOOKS = {0x000df9e0: "ffh_hulk_app_fe_callback", 0x000f8e70: "ffh_hulk_a
                  0x0013e070: "ffh_hulk_app_anim_linked",
                  # the remastered credit (src/platform/wasm/gfx/credits.c, wcredit1): the Extras credits' draw (called
                  # from 0x000b9620's TU), whose table gets the "Remastered by" lines while it runs
-                 0x001baab0: "ffh_hulk_app_credits"}
+                 0x001baab0: "ffh_hulk_app_credits",
+                 # (wcombat2) the juggle breaker and the tank swing: a hit with a reaction 0x000437a0 and a push by
+                 # force 0x00043ae0 (CCharacter's; callers in other TUs), the health's set 0x0003b1c0 (from 0x00043350's
+                 # TU), AnimationAction::vfunc_3 (the tank grab's and hammer toss's animations; vftable calls)
+                 0x000437a0: "ffh_hulk_app_hit_take", 0x00043ae0: "ffh_hulk_app_hit_push",
+                 0x0003b1c0: "ffh_hulk_app_health", 0x0013d410: "ffh_hulk_app_anim"}
 # site hooks of the app (a call inside its own TU, which an entry hook misses): Brief Move Prompts
 # (src/platform/wasm/gfx/hud_prompt.c, wprompt1): HUDOverlay::vfunc_4's call of the button hint's draw FUN_000cf740
 GFX_APP_SITE_HOOKS = {(0x000d05f0, 0x000cf740): "ffh_hulk_app_hud_prompt"}

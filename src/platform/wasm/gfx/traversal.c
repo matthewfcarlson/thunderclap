@@ -487,8 +487,15 @@ static void seek_test(uint32_t ch, uint32_t in) {
 void ffgo_000fd0f0(uint32_t, uint32_t, void*, void*);
 void hulk_wasm_coop_ctrl_agent(uint32_t ecx, uint32_t edx, void* st, void* rb);   /* coop.c: the original, with an extra
                                                                                   * player's camera (wcoop1) */
+void hulk_wasm_combat_ctrl(uint32_t ch);                                           /* combat.c: a test knob */
 void ffh_hulk_app_ctrl_agent(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     hulk_wasm_coop_ctrl_agent(ecx, edx, st, rb);
+    static int seek = -1;
+    if (seek < 0) seek = getenv("HULK_COMBAT_TEST_SEEK") != 0;
+    if (seek) {                                 /* (wcombat2's scripted way to a tank: tests only) */
+        uint32_t o = rd(ecx + 0x58);
+        hulk_wasm_combat_ctrl(o ? ff_call_this(rd(rd(o) + 6 * 4), o, 0) : 0);
+    }
     if (!g_on || !g_tv.ch) return;
     uint32_t obj = rd(ecx + 0x58);
     uint32_t ch = obj ? ff_call_this(rd(rd(obj) + 6 * 4), obj, 0) : 0;

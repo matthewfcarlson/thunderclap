@@ -1,9 +1,11 @@
-# Combat: missiles, juggles and Missile Defense (wmiss1)
+# Combat: missiles, juggles and Combat Assists (wmiss1, wcombat2)
 
 The user's feedback of 2026-11-29, remastered only: "It seems really easy to get juggled by missiles, what can we do to
 resolve that? Punch back and catch doesn't work well when there are sixty headed your way." This doc says how the
-original handles missiles, the punch-back, the air recovery and the Sonic Clap, and what the remastered **Missile
-Defense** row (Gameplay Options, `missile_defense`, `src/platform/wasm/gfx/combat.c`) changes. Nothing here changes the
+original handles missiles, the punch-back, the air recovery and the Sonic Clap, and what the remastered **Combat
+Assists** row (Gameplay Options, `missile_defense`; labelled Missile Defense until wcombat2,
+`src/platform/wasm/gfx/combat.c`) changes. §7 adds the second round of feedback (the same day): General Ross's fight,
+juggles by missiles and beams in general, and the tank swing. Nothing here changes the
 faithful port: with the row off every hook passes straight through.
 
 Sources: the tree (`src/game/hulkfight/motion/ProjectileMissile.cpp`, `src/game/global/CCharacter*.cpp`,
@@ -158,9 +160,105 @@ All on the queue (wasm app builds of the workspace; play3 is the null renderer's
 - Clap (the two-button clap) as a volley comes in: the missiles in front go off in the air.
 - Punch at an incoming missile a little early: it goes back at the shooter.
 - Knocked into the air, press Jump to recover: for about a second missiles and blasts don't push him.
+- (wcombat2) In General Ross's fight (chapter 4, Turning Point), stand in a missile volley or the Titan's beam: after
+  the second knock-back he is no longer thrown about (he still takes damage) and can walk or jump out.
+- Grab a tank and press Jump once the swing has hit: he drops it and is free; while swinging he takes half damage.
 - Knobs: `HULK_COMBAT_LOG=1|2` (claps, detonations, recoveries, deflections, missile hits and juggles; 2 also shield
   raises/drops, held windows and each missile that goes off beside a Hulk with his arc and facing),
   `HULK_COMBAT_FROM=F` (off before frame F), `HULK_COMBAT_TEST_CLAP=P[:F0[:F1]]`, `HULK_COMBAT_TEST_PUNCH=P[:F0[:F1]]`
   (a clap wave / a 3-frame 120-degree arc for the main Hulk every P frames), `HULK_COMBAT=near,range,speed,cosHalf,time,
   recover,extra,arc`. In a replay, developer rows need `developer=1` pinned in HULK_SETTINGS (HULK_DEV is ignored in
   replays): `HULK_SETTINGS=remastered=1,developer=1,dev_moves=1,missile_defense=1` with `HULK_DEV_TEST_FROM=F`.
+
+## 7. General Ross, beams and the tank swing (wcombat2)
+
+The user's second round (2026-11-29, remastered only): "The General Ross level [is] really hard because you just get
+juggled by missiles and laser beams", and "the tank swing locks you into a move and you just take damage the whole
+time". Both are now part of the same row, relabelled **Combat Assists** (its key stays `missile_defense`, so saved
+settings and pinned tests keep working; the label is the row's one string, renamed, no new string).
+
+### 7.1 The fight
+
+- **The mission** is c04m05, *Turning Point* (`turning_point_night`; objectives "Defeat General Ross", "Defeat the
+  Hulkbuster Titan"): Ross pilots the **Hulkbuster Titan** (`scripts/fight/titan.fig` / `titan_ai.fig`, loaded by the
+  mission's `_init.lua` with `tank.fig`), with tanks from six spawn points. The Titan has 10,000 health; the Hulk
+  starts the fight with 1,350.
+- **Its missiles** are `fireMissile` tracks (the MLRS's large missile): ordinary `ProjectileMissile`s, so the Sonic
+  Clap's detonation and the punch-back (§3) work on them unchanged: test claps every 40 frames in the fight detonated
+  10 of them (114231), and test punches with Missile Punchback forced sent 7 back, 4 by reach (114232).
+- **Its laser** is a `fireBeam` track (FireBeamAction 0x001966f0, the beam joint `titanEnergyWeapon`): a beam prop
+  (`propSpawnBeam%d`) swept from the Titan along a path to the target. Where it touches the Hulk it pushes him through
+  0x00043ae0 **every update** (force 500, five times the push table's full share; 50 damage every few updates): once
+  he is in the air, each push restarts his hit reaction, so a beam holds him off the ground until it ends. In the
+  row-off run below one beam held him for 46 knock-backs in a row (46 updates) before he fell.
+- **Every hit with a reaction** (melee, queued missile hits, the Titan's hitReaction nodes) reaches the target's
+  0x000437a0 (damage through 0x00043350, the reaction queued on the hit runner +0xdc, the move being made stopped);
+  pushes by force go through 0x00043ae0, which calls 0x000437a0 inside its own TU. 0x00043ae0, the missiles, the
+  projectile effects, collision tracks and smart-prop contact all check the invulnerable timer/count first
+  (0x000360f0) and give an invulnerable target the damage only (0x00043350): no reaction, no push.
+
+### 7.2 The juggle breaker
+
+0x000437a0 and 0x00043ae0 are hooked for Hulks. A **knock-back** is a hit whose request pushes (+0x24, which
+0x00043ae0 sets from a quarter of the push table's force; a bullet's flinch does not count) or any hit while he is in
+the air. The second knock-back within 2 s of the one before **arms the breaker**: 1.25 s on the game's own invulnerable
+timer (+0x110, the timer the `invulnerable` tracks leave behind and the air recovery already uses), held while he is in
+the air and 0.3 s after he lands (3 s at most). Under it every source does what it does to an invulnerable target:
+the damage lands, the push and the reaction do not, so it is knock-back armour, not invincibility (the invincible
+timer +0x1b18 is untouched). When it runs out the chain stays one short of arming, so a knock-back soon after arms it
+again at once: in a barrage or a beam he is knocked back at most once per armour. A hit that reaches 0x000437a0 while
+armoured from a source that did not check (a reaction node queued just before) is given the damage-only call itself.
+The first knock-back of a fight is the original's: a single missile or blow plays out as before.
+
+The tank swing (§7.3) is not changed by it: those moves are already uninterruptible (the invulnerable count +0x114).
+
+### 7.3 The tank swing
+
+- **What it is.** hulk.fig's `hammer_toss` banks: grabbing a live tank (or Bradley) is one uninterruptible 2.67 s
+  animation in which the Hulk tears it up and swings it over (four weaponCollision windows, 0.67 to 2.8 s, then
+  `propActorToProp`); held, it can be spun round (the hammer toss's spin nodes, by stick speed, until thrown or
+  dropped). Both carry an `uninterruptible` track (CUninterruptibleAction 0x00017570: the invulnerable count), so no
+  hit interrupts them, but every hit still deals its full damage and nothing the player presses ends the grab.
+- **The choice: armour plus a cancel.** Knock-back armour is already the original's; what hurt was the damage and the
+  lock. So while a Hulk's last animation begun (AnimationAction::vfunc_3 0x0013d410, hooked) is the grab's or the
+  spin's and the uninterruptible count is up, (a) the health's set 0x0003b1c0 lets half of each loss through, and (b)
+  a press of **Jump** ends it: from 1.2 s into the grab (after its first hit window, so the swing still hits) or
+  0.4 s into the spin, the motion runner is stopped as a hit reaction stops it (0x00037000, ActionList::Reset
+  0x00232240 on +0xb4: the node's actions end, the uninterruptible one too) and what he holds is dropped (0x00040170,
+  the smartPropDrop track's detach). The next update's move is his own (the Jump bank jumps on the button's release).
+  A cancel window rather than a shorter animation keeps the original's hits; half damage rather than none keeps the
+  risk of grabbing a tank under fire.
+
+### 7.4 Checks (wcombat2)
+
+Scripted runs reach the fight with `HULK_COMBAT_WARP=c04m05:3000` (the game's own next-mission load from the desert
+tutorial, `gfm_SetNextMission` then `MISSION_IMMEDIATELOAD`) and HULK_INPUT's START / A taps
+(build/wcombat2/input_warp.txt); the Hulk then stands still in the fight, the worst case for juggles. Counts are
+HULK_COMBAT_LOG's (`knock-backs N (longest run R, ...)`; a run is knock-backs without a second on his feet between).
+
+| run | knock-backs | longest run | breaker armed | death |
+|---|---|---|---|---|
+| row off (114318) | 53 | 46 (one beam) | - | frame 6379 |
+| row on (114311) | 9 | 3 | 3 | frame 6497 |
+
+The armour did not keep the damage off: 200 of health went while armoured in the beam (850 -> 650), as intended.
+With the stick held and the Hulk steered at the nearest tank (`HULK_COMBAT_TEST_SEEK`, Action pressed beside it;
+developer `dev_moves` for the bought moves): row off, 4 swings (114274); row on, the grab's hits took 200 -> 100 and
+the spin's 250 -> 125 (8 armoured hits, 875 kept, 114275); with Jump pressed in the swing (HULK_INPUT A taps, 114320) the
+spin ended at 0.40 s and a later grab at 1.98 s, and with `HULK_COMBAT_TEST_SWING_CANCEL=1` (114304) every grab at
+1.20 s; each time the Hulk was free and grabbed the next tank. The game's pause at a mission hint (GS_PAUSE) comes in every run, with or without the cancel.
+
+- **Faithful unchanged**: play3 to 60,000, row at its faithful Off: records identical to the HEAD control
+  (candidate 114311, control 114312: test 114316).
+- **The remastered defaults change play3**: pinned `remastered=1,missile_defense=1`, play3's records leave the
+  recording at frame 15,285 (the breaker arms in the night city's first juggle; 114317). Missile Defense alone left
+  play3 alone (wmiss1); the breaker does not. A replay with the row on
+  is no longer the recording's path, as with any game-changing row.
+- **Rollback**: HULK_ROLLTEST 4800 -> 4990 across three armings and ends in the beam: identical (114319); 6450 ->
+  6560 across a spin's start and its Jump cancel: identical (114321).
+- **Co-op**: `--test coop:5000` with the row on, test claps / punches and `HULK_COOP_MISPREDICT=7`: no desync, 155 and
+  169 rollbacks (114322; also 114281 on an earlier build).
+- Metal (paced free runs of the same input, 114314 row off / 114315 row on): in the beam at frames 4364-4373 the
+  row-off Hulk takes ten knock-backs in a row and is thrown about; with the row on the breaker is armed from the
+  knock-back at 4364 and he stays on his feet in the beam (crops: build/wcombat2/crops/beam-N-off-on.png, left off,
+  right on).
