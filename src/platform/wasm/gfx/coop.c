@@ -751,8 +751,8 @@ void hulk_wasm_coop_pre_update(void) { hulk_wasm_coop_view_restore(); }
  *   - an object counts as seen when any Hulk's camera sees it (the view's visibility test 0x001c4010: the props'
  *     streaming, the vehicles' update, the AI, the deferred culled branch above);
  *   - the ambient and actor despawn distances (vehicles 0x0007efc0, pedestrians 0x00080900, cows 0x0007ee10, expendable
- *     actors 0x0002a960) are to the nearest Hulk (hulk_coop_nearest_hulk, called by those blocks' wasm builds:
- *     include/compat/hulk_coop.h);
+ *     actors 0x0002a960) and the props' streaming distance (0x001e6390, wdesync4) are to the nearest Hulk
+ *     (hulk_coop_nearest_hulk, called by those blocks' wasm builds: include/compat/hulk_coop.h);
  *   - the spawners (vehicles 0x0007e680, cows 0x0007e740, pedestrians 0x00080820) take the Hulks in turn: while one runs
  *     for Hulk k the actor manager's main actor is his and the logic view (with its frustum) his camera;
  *   - a throw (PropThrowAction::vfunc_4 0x001841a0) aims by the thrower's own camera.

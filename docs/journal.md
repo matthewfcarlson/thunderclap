@@ -4760,3 +4760,9 @@ queue shots, the player's settings, TAA, 1280x960):
   turns for an extra Hulk, ~4,900 despawn checks measured to an extra Hulk; no desync.
 - Not done: the props' streaming distance (camera distance in 0x001e6390, src/game/om/Stream.cpp, whose lines another
   lane has uncommitted edits on), poses, props/poses in the digest.
+
+## 2026-11-29 wdesync4: the props' streaming distance by the nearest Hulk
+
+- 0x001e6390 (src/game/om/Stream.cpp) sorts props for streaming by their horizontal distance to the game camera; its
+  wasm build now asks hulk_coop_nearest_hulk per prop (include/compat/hulk_coop.h; MSVC/Wine code unchanged, verify
+  shows the same code hashes), so with co-op Hulks the props around a far guest stream in around him.

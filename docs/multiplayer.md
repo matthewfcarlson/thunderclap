@@ -778,9 +778,9 @@ the host's story with no saves of their own. wcoop1 builds the game side in one 
   wasm builds call `hulk_coop_nearest_hulk`, include/compat/hulk_coop.h; MSVC, Wine and native code unchanged); the
   vehicle, cow and pedestrian spawners take the Hulks in turn (`g_co.focus`), each call with the actor manager's main
   actor that Hulk and the logic view and its frustum his camera; a prop throw aims along the thrower's own camera
-  (PropThrowAction::vfunc_4 0x001841a0 adds the view's forward row). Not yet: the props' streaming distance (it sorts
-  props by distance to the game camera, 0x001e6390 in src/game/om/Stream.cpp, whose lines another lane was editing),
-  so props near a far guest still stream by the host's camera distance; poses (above).
+  (PropThrowAction::vfunc_4 0x001841a0 adds the view's forward row); the props' streaming 0x001e6390
+  (src/game/om/Stream.cpp, which sorts props by distance to the game camera) measures each prop from the nearest Hulk
+  (wdesync4), so props near a far guest stream in around him. Not yet: poses (above).
 - **Enemies.** An AI actor choosing a target (AcquireTargetCondition::vfunc_6 0x001245b0) takes the nearest living Hulk:
   the actor manager's main-actor word holds that Hulk while the original runs. Built, not yet seen working (the tutorial
   has no enemies).

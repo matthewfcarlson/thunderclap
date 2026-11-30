@@ -1,6 +1,7 @@
 // Merged source tree (docs/merge-once.md): one TU per recovered object; the functions are edited here.
 // object 0x001e6390..0x001e85c0 (kind game, layer game, confidence medium), dominant class om::Stream
 #include "tree_prelude.h"
+#include "compat/hulk_coop.h"   // (wdesync3) the multi-Hulk rules (wasm build only)
 #include "compat/ptr.h"
 #include "decls/data/game/global.h"
 #include "decls/data/game/hulkfight.h"
@@ -351,6 +352,7 @@ void Mgr_1e6390::FUN_001e6390()
             if (hi < 0 || hi < lo)
                 hi = lo;
         } else {
+            HULK_COOP_NEAREST(&e->pos, &f.L);   // (wdesync3) streamed by the nearest Hulk's place (co-op)
             float dx = e->pos.x - f.L.x;   // x87: dx goes through the frame (rounded), dz and d2 stay in registers
             hulk_freg dz = e->pos.z - f.L.z;
             int sh = ((fl >> 10) & 2) + ((fl >> 10) & 1);
