@@ -11,6 +11,9 @@
 namespace fn_f3d8c80d {} using namespace fn_f3d8c80d;
 void __cdecl operator delete[](void* p);   // (x64t21, D115) the game's 0x0008d340
 #include "engine/unknown.h"
+#if !defined(HULK_COMPAT_CRT)   // (native builds: include/compat/crt.h)
+extern "C" void *__cdecl memcpy(void *, const void *, unsigned int);   // (wprove1) 0x002c84a0, 0x002c8730
+#endif
 
 // ---- declarations shared by the functions below
 namespace fn_f3d8c80d {
@@ -1018,7 +1021,7 @@ VertexOffsetList::VertexOffsetList(int value) {
 
 
 // 0x002c84a0 FUN_002c84a0 (419 B): equivalent/0x002c84a0.cpp
-// sym: ??0VertexOffsetList@pure3d@fn_f3d8c80d@@QAE@ABU012@@Z @4f9690ee6b43 @w39a3eb22c87c
+// sym: ??0VertexOffsetList@pure3d@fn_f3d8c80d@@QAE@ABU012@@Z @cf53943f1ff5 @wf58b519ca9ac @v48241b40b091
 // STATUS: equivalent (tools/equiv.py level 3: 21 inputs, branch coverage 18/18)
 // FUN_002c84a0 @ 0x002c84a0
 namespace pure3d {
@@ -1029,24 +1032,18 @@ VertexOffsetList::VertexOffsetList(const VertexOffsetList& source) {
  positions=0; normals=0;
  if(source.positions) {
   FUN_002c7120();
-  unsigned int n=(count*12u)>>2;
-  unsigned int* dst=positions; const unsigned int* src=source.positions;
-  for(unsigned int j=0;j<n;++j) dst[j]=src[j];
+  memcpy(positions, source.positions, count*12u);   // (wprove1) the original's inline rep movsd / rep movsb
  }
  if(source.normals) {
   FUN_002c71b0();
-  unsigned int n=(count*12u)>>2;
-  unsigned int* dst=normals; const unsigned int* src=source.normals;
-  for(unsigned int j=0;j<n;++j) dst[j]=src[j];
+  memcpy(normals, source.normals, count*12u);   // (wprove1) the original's inline rep movsd / rep movsb
  }
  for(unsigned int i=0;i<4;++i) {
   texcoords[i]=0;
   if(source.texcoords[i]) {
    texcoords[i]=(unsigned int*)FUN_0008d6d0(count*8u);
    flags |= 1u<<i;
-   unsigned int n=(count*8u)>>2;
-   unsigned int* dst=texcoords[i]; const unsigned int* src=source.texcoords[i];
-   for(unsigned int j=0;j<n;++j) dst[j]=src[j];
+   memcpy(texcoords[i], source.texcoords[i], count*8u);   // (wprove1) rep movsd / rep movsb, as the original
   }
  }
  for(unsigned int i=0;i<2;++i) {
@@ -1067,9 +1064,7 @@ VertexOffsetList::VertexOffsetList(const VertexOffsetList& source) {
    }
    packed[i]=data;
    flags |= 0x40u<<i;
-   unsigned int n=(count*8u)>>2;
-   unsigned int* dst=packed[i]; const unsigned int* src=source.packed[i];
-   for(unsigned int j=0;j<n;++j) dst[j]=src[j];
+   memcpy(packed[i], source.packed[i], count*8u);   // (wprove1) rep movsd / rep movsb, as the original
   }
  }
 }
@@ -1101,7 +1096,7 @@ VertexList::VertexList(int p2, int p3, int p4) {
 
 
 // 0x002c8730 FUN_002c8730 (640 B): equivalent/0x002c8730.cpp
-// sym: ??0VertexList@pure3d@fn_f3d8c80d@@QAE@ABU012@@Z @7163306f4929 @wfd90d0f96e3e
+// sym: ??0VertexList@pure3d@fn_f3d8c80d@@QAE@ABU012@@Z @c14960ec74f7 @wfd90d0f96e3e @v64eff6050db6
 // STATUS: equivalent (tools/equiv.py level 3: 41 inputs, branch coverage 30/30)
 // FUN_002c8730 @ 0x002c8730
 namespace pure3d {
@@ -1118,9 +1113,13 @@ VertexList::VertexList(const VertexList& source) {
    else if(i<9 || i==16) size=count*12;
    else if(i<13) size=count*8;
    else size=count*4;
+#if defined(_MSC_VER) && !defined(__clang__)
+   memcpy(dest, src, size);   // (wprove1) MSVC 7.1 /Oi: the original's rep movsd / rep movsb (the Wine build keeps its loops)
+#else
    unsigned words=size/4;
    for(unsigned j=0;j<words;++j) ((unsigned*)dest)[j]=((const unsigned*)src)[j];
    for(unsigned k=words*4;k<size;++k) dest[k]=src[k];
+#endif
   }
  }
 }

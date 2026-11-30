@@ -399,7 +399,7 @@ void FUN_001eb2d0(const char* name, ScriptLoader* loader)
 } // namespace fn_f7674384
 
 // 0x001ebea0 FUN_001ebea0 (162 B): equivalent/0x001ebea0.cpp
-// sym: ?FUN_001ebea0@Crusher_1ebea0@owners@@QAEXPBDH@Z @c77d4cf2a121 @w51afdf40c27f
+// sym: ?FUN_001ebea0@Crusher_1ebea0@owners@@QAEXPBDH@Z @c77d4cf2a121 @w51afdf40c27f @v2925a3be95a6
 // STATUS: equivalent (tools/equiv.py level 3: 16329 inputs, branch coverage 6/6)
 // FUN_001ebea0 @ 0x001ebea0
 // equiv-map: ___security_cookie = 0x004d9968
@@ -545,7 +545,7 @@ void Effects_1ecb60::FUN_001ecb60(Source_1ecb60* source, Recipient_1ecb60* recip
 } // namespace fn_f7674384
 
 // 0x001ecd00 FUN_001ecd00 (155 B): equivalent/0x001ecd00.cpp
-// sym: ?FUN_001ecd00@Crusher_1ecd00@owners@@QAEXPBDH@Z @caf8284aa7bb @w18462f7d2f83
+// sym: ?FUN_001ecd00@Crusher_1ecd00@owners@@QAEXPBDH@Z @caf8284aa7bb @w18462f7d2f83 @vcfa3fb221c0c
 // STATUS: equivalent (tools/equiv.py level 3: 16479 inputs, branch coverage 6/6)
 // FUN_001ecd00 @ 0x001ecd00
 // equiv-map: ___security_cookie = 0x004d9968
