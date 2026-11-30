@@ -48,6 +48,9 @@
  * round to the other end and the window with it. The window is game-facing state (g_top), the places' objects are the
  * nine the screen always had: scrolling adds no screen, no item and no named int.
  *
+ * The church (the front end's "computer_interface") gets a ninth place, the Skin selector (wskin3, "the church's Skin
+ * item" below): player 0's skin, chosen the cheats screen's way.
+ *
  * The named ints hold choice indices; the settings hold values (port_settings.h). With the remastered-edition switch
  * off a remastered-only item shows its faithful choice and turns back to it when changed. HULK_FE_OPTIONS=0 serves the
  * disc's misc.rcf unpatched; HULK_FE_OPTIONS_LOG=1 logs the items. */
@@ -73,7 +76,7 @@ enum { PLACES = 9, NPLACE = PS_SCREENS * PLACES, ROWS = 64 };
 
 static int log_on(void) {
     static int on = -1;
-    if (on < 0) on = getenv("HULK_FE_OPTIONS_LOG") != 0;
+    if (on < 0) on = getenv("HULK_FE_OPTIONS_LOG") ? atoi(getenv("HULK_FE_OPTIONS_LOG")) : 0;
     return on;
 }
 
@@ -350,8 +353,14 @@ void hulk_wasm_net_label(const char* text) {
 }
 
 void ffgo_000df9e0(uint32_t, uint32_t, void*, void*);   /* the game's int-callback lookup (the hook's original) */
+static uint32_t church_handler(void);                   /* (wskin3, below) */
+static void church_named_int(uint32_t a);
 void ffh_hulk_app_fe_callback(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     const char* name = ARG(0) ? (const char*)PTR(ARG(0)) : 0;
+    if (name && !strcmp(name, "Port_church_skin_Changed")) {
+        RET(church_handler());
+        return;
+    }
     if (name && !strncmp(name, "Port_", 5)) {
         for (int p = 0; p < NPLACE; p++) {
             char cb[64];
@@ -381,6 +390,7 @@ void ffh_hulk_app_named_int(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     if (ours >= 0) ARG(1) = long_row(place_setting(ours)) ? 0u : (uint32_t)shown_index(place_setting(ours));
     ffgo_000f8e70(ecx, edx, st, rb);
     uint32_t a = (uint32_t)*(uint64_t*)rb;
+    if (name && !strcmp(name, "Port_church_skin")) church_named_int(a);
     if (ours >= 0 && a) {
         g_nv_vft = *(uint32_t*)PTR(a);
         g_nv[ours] = a;
@@ -415,6 +425,10 @@ static int focus_is(uint32_t focus, uint32_t sel) {
 }
 static void fe_key(uint32_t ecx, uint32_t edx, void* st, void* rb, ffg_t original) {
     uint32_t key = ARG(0), focus = (key == 0 || key == 4) && *(uint8_t*)PTR(ecx + 0xab8) ? *(uint32_t*)PTR(ecx + 0x48) : 0;
+    if (log_on() >= 2) {                        /* (HULK_FE_OPTIONS_LOG=2: every key a screen takes) */
+        fprintf(stderr, "hulk: frame %u: key %u on screen 0x%08x (active %u, focus 0x%08x)\n", SIM->frame, key, ecx,
+                *(uint8_t*)PTR(ecx + 0xab8), *(uint32_t*)PTR(ecx + 0x48));
+    }
     int wrap = -1, wrap_top = 0;
     for (int sc = 0; focus && sc < PS_SCREENS; sc++) {
         int r[ROWS], n = rows_of(sc, r);
@@ -705,6 +719,78 @@ static void join_test_type(void) {
 }
 void hulk_wasm_join_frame(void) { join_test_type(); }
 
+/* ------------------------------------------------------------------------------------------- the church's Skin item
+ * (wskin3) The church is the front end's "computer_interface" screen (fe_real.txt: the game exits to it from the
+ * church, and Continue Game opens it), eight buttons in FEsubMenu_text1..8. Its ninth place gets a text selector,
+ * "port_church_skin" (label TBS_PORT_CHURCH_SKIN, "Skin"), over the skins player 0 may wear (skins.c: Savage Hulk and
+ * the unlocked ones, by the game's own cheat names), showing the one he wears; left / right choose (skins.c
+ * hulk_wasm_skin_menu_choose: the cheats screen's path, so it applies from the next level load and saves as that
+ * does). No screen: the selector's named int "Port_church_skin" (its callback "Port_church_skin_Changed", a
+ * handler of ours through the int-callback hook, as the settings' places have) takes the choice, and the screen's
+ * OnTransitionInStart "Port_ChurchSkinShow" sets its choices when the screen opens (they follow the save: a load, the
+ * cheats screen and a comic change them), through the text entries' setter 0x000f8500 as
+ * show_place relabels a place (parsed with one choice: fourteen ids make a line the parser crashes on, wskin1).
+ * Remastered only: with the edition switch off it shows the worn skin and turns back to it when changed. A text
+ * selector stops at its ends (no wrap). HULK_FE_OPTIONS_LOG=2 also logs every key a screen takes (scripted runs). */
+#define TEXT_SELECTOR_TD 0x0049dbbcu
+#define CHURCH_SEL "port_church_skin"
+int hulk_wasm_skin_menu_list(int* out, int cap);        /* skins.c */
+int hulk_wasm_skin_menu_current(void);
+void hulk_wasm_skin_menu_choose(int sk);
+const char* hulk_wasm_skin_menu_id(int sk);
+GAME_STATE static int32_t g_church_n, g_church_sk[16];  /* the selector's choices (skin indices) as last set */
+GAME_STATE static uint32_t g_church_handler[2][2], g_church_vft[2][4], g_church_nv, g_church_nv_vft;  /* [0] show, [1] change */
+static void church_show(void) {
+    uint32_t s = fe_find(CHURCH_SEL, TEXT_SELECTOR_TD);
+    if (!s || g_busy) return;
+    g_busy = 1;
+    int n = hulk_wasm_skin_menu_list(g_church_sk, 16), cur = hulk_wasm_skin_menu_current(), k = 0;
+    for (int c = 0; c < n; c++)
+        if (g_church_sk[c] == cur) k = c;
+    g_church_n = n;
+    uint32_t* vft = (uint32_t*)PTR(*(uint32_t*)PTR(s));
+    uint32_t mgr = ff_call(0x000fc1b0u, 0);
+    while (*(int32_t*)PTR(s + SEL_COUNT) < n) ff_call_this(vft[19], s, 3, s + SEL_ITEMS, 0, 0);
+    for (int c = 0; c < n; c++)
+        ff_call_this(0x000f8500u, s + SEL_ITEMS + (uint32_t)c * SEL_ITEM_SIZE, 3,
+                     (uint32_t)(uintptr_t)hulk_wasm_skin_menu_id(g_church_sk[c]), mgr, 1);
+    *(uint32_t*)PTR(s + SEL_COUNT) = (uint32_t)n;
+    *(uint32_t*)PTR(s + SEL_INDEX) = (uint32_t)k;
+    if (g_church_nv && *(uint32_t*)PTR(g_church_nv) == g_church_nv_vft &&
+        !strncmp((const char*)PTR(g_church_nv + NV_NAME_OFF), "Port_church_skin", 0x28)) {
+        *(uint32_t*)PTR(g_church_nv + NV_VALUE) = (uint32_t)k;      /* (the named int holds the shown choice) */
+        *(uint32_t*)PTR(g_church_nv + NV_PENDING) = (uint32_t)k;
+    }
+    ff_call_this(vft[3], s, 0);
+    ff_call_this(vft[0], s, 0);
+    g_busy = 0;
+    if (log_on()) fprintf(stderr, "hulk: frame %u: the church's Skin item: %d choices, shows %s\n", SIM->frame, n,
+                          hulk_wasm_skin_menu_id(cur));
+}
+/* the screen's function (this, argument count, arguments) -> 0 */
+static void on_church_show(uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    (void)ecx, (void)edx, (void)st;
+    church_show();
+    RET(0);
+}
+/* the named int's callback (this, choice index): a choice, remastered only (else back to the worn skin) */
+static void on_church_change(uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    (void)ecx, (void)edx, (void)rb;
+    uint32_t k = ARG(0);
+    if (g_busy || k >= (uint32_t)g_church_n) return;
+    if (log_on()) fprintf(stderr, "hulk: frame %u: the church's Skin item -> %u (%s)\n", SIM->frame, k,
+                          hulk_wasm_skin_menu_id(g_church_sk[k]));
+    if (hulk_remastered()) hulk_wasm_skin_menu_choose(g_church_sk[k]);
+    else church_show();
+}
+static uint32_t church_handler(void) {
+    if (!g_church_vft[1][0])
+        for (int k = 0; k < 4; k++) g_church_vft[1][k] = ff_host_method(on_church_change);
+    g_church_handler[1][0] = (uint32_t)(uintptr_t)g_church_vft[1];
+    return (uint32_t)(uintptr_t)g_church_handler[1];
+}
+static void church_named_int(uint32_t a) { g_church_nv = a, g_church_nv_vft = a ? *(uint32_t*)PTR(a) : 0; }
+
 void ffgo_000df970(uint32_t, uint32_t, void*, void*);   /* the game's front-end function lookup (the hook's original) */
 void ffh_hulk_app_fe_function(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     const char* name = ARG(0) ? (const char*)PTR(ARG(0)) : 0;
@@ -720,6 +806,13 @@ void ffh_hulk_app_fe_function(uint32_t ecx, uint32_t edx, void* st, void* rb) {
             for (int k = 0; k < 4; k++) g_status_vft[k] = ff_host_method(on_pack_status);
         g_status_handler[0] = (uint32_t)(uintptr_t)g_status_vft;
         RET((uint32_t)(uintptr_t)g_status_handler);
+        return;
+    }
+    if (name && !strcmp(name, "Port_ChurchSkinShow")) {    /* (wskin3) */
+        if (!g_church_vft[0][0])
+            for (int k = 0; k < 4; k++) g_church_vft[0][k] = ff_host_method(on_church_show);
+        g_church_handler[0][0] = (uint32_t)(uintptr_t)g_church_vft[0];
+        RET((uint32_t)(uintptr_t)g_church_handler[0]);
         return;
     }
     for (int m = 0; m < 2; m++)                     /* Port_CheatMode / Port_JoinMode (wjoin1) */
@@ -887,7 +980,17 @@ static void gen_story_entries(buf_t* b) {
 static const struct { const char* id; const char* text; } k_quit_strings[] = {
     {"TBS_PORT_QUIT_GAME", "Quit Game"},
     {"TBS_PORT_JOIN_ONLINE", "Join Online Game"},
+    {"TBS_PORT_CHURCH_SKIN", "Skin"},                     /* (wskin3) */
 };
+/* (wskin3) the church's Skin item: the computer interface's ninth place (before its control-button label), and the
+ * screen's function that sets its choices when it opens (after that line, where the Blonsky file screen has its own) */
+static void gen_church_item(buf_t* b) {
+    puts_(b, "    AddTextSelector \"FEsubMenu_text9\"" CRLF "    {" CRLF "        text \"TBS_PORT_CHURCH_SKIN\" 1" CRLF CRLF
+             "        name \"" CHURCH_SEL "\"" CRLF "        TextSelection \"\" TBS_CHEAT_HULK" CRLF
+             "        NamedValue \"Port_church_skin\"" CRLF
+             "        OnHighlight function \"UpdateControlButtonString\" \"DynamicControlButtonLabel\"  \"2\"" CRLF
+             "        $MACRO_INSERT menu_item_9" CRLF "    }" CRLF CRLF);
+}
 
 /* the line where screen `name`'s control-button label is set up (its last line before the closing brace): 0 when the
  * screen or the line is missing */
@@ -917,10 +1020,16 @@ static int patch_fe(const char* s, uint32_t n, int pause, buf_t* out) {
     const char* exs = ex ? find(s, n, s, "AddScreen \"extras\"") : 0;
     const char* ci = exs ? find(s, n, exs, "OnSelect gotoscreen \"cheats\"") : 0;
     if (!ci || ci > ex) q = ci = 0;
-    struct { const char* at; int what; } ins[5] = {
-        {line_end(s, n, a), 0}, {line_start(s, b), 1}, {line_start(s, c), 2}, {q, 3}, {ci ? line_start(s, ci) : 0, 4}};
+    /* (wskin3) the church's Skin item, unless the computer interface already has a ninth place (another disc's) */
+    const char* ch = pause ? 0 : screen_tail(s, n, "computer_interface");
+    const char* chs = ch ? find(s, n, s, "AddScreen \"computer_interface\"") : 0;
+    const char* c9 = chs ? find(s, n, chs, "\"FEsubMenu_text9\"") : 0;
+    if (c9 && c9 < ch) ch = 0;
+    struct { const char* at; int what; } ins[7] = {
+        {line_end(s, n, a), 0}, {line_start(s, b), 1}, {line_start(s, c), 2}, {q, 3}, {ci ? line_start(s, ci) : 0, 4},
+        {ch, 5}, {ch ? line_end(s, n, ch) : 0, 6}};
     int k = 0;
-    for (int i = 0; i < 5; i++)
+    for (int i = 0; i < 7; i++)
         if (ins[i].at) ins[k++] = ins[i];
     for (int i = 1; i < k; i++)         /* in the file's order (a stable sort) */
         for (int j = i; j > 0 && ins[j].at < ins[j - 1].at; j--) {
@@ -933,10 +1042,15 @@ static int patch_fe(const char* s, uint32_t n, int pause, buf_t* out) {
         put(out, at, (uint32_t)(ins[i].at - at));
         at = ins[i].at;
         switch (ins[i].what) {
-        case 0: gen_values(out); break;
+        case 0:
+            gen_values(out);
+            if (!pause && ch) puts_(out, "AddNamedValueInt \"Port_church_skin\" 0 \"Port_church_skin_Changed\"" CRLF);
+            break;
         case 1: gen_entries(out, pause); break;
         case 2: gen_screens(out, pause); break;
         case 3: gen_story_entries(out); break;
+        case 5: gen_church_item(out); break;
+        case 6: puts_(out, "    OnTransitionInStart function \"Port_ChurchSkinShow\"" CRLF); break;
         default: puts_(out, "        OnSelect function \"Port_CheatMode\"" CRLF); break;
         }
     }

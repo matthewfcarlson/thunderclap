@@ -585,8 +585,8 @@ static void level_start(void) {
     if (comic_on()) {
         int64_t m = comic_skins(1);
         if (m >= 0) G.mask = (uint32_t)m, G.mask_valid = 1;
-        if (log_on()) fprintf(stderr, "hulk: skins: frame %u: level start: comics' skins 0x%04llx\n", SIM->frame,
-                              (long long)m);
+        if (log_on()) fprintf(stderr, "hulk: skins: frame %u: level start: comics' skins 0x%04llx, player 0 wears %s\n",
+                              SIM->frame, (long long)m, k_skin[main_skin()]);
     }
     for (int k = 0; k < MAXP; k++) G.worn[k] = 0;
     G.pend_left = 0;
@@ -608,4 +608,52 @@ void hulk_wasm_skins_update(int kind, float dt) {
     comic_update();
     if (coop) slots_update();
     p0_update();
+}
+
+/* ------------------------------------------------------------------------------------------- the church's Skin item
+ * (wskin3) The church's computer interface (fe_real.txt "computer_interface", the front end the game exits to there)
+ * gets a ninth item, "Skin" (fe_options.c): a selector over the skins player 0 may wear (Savage Hulk and every
+ * skin his save has unlocked, in the cheats screen's order), showing the one his "on" bits give him. A choice goes the
+ * cheats screen's way (0x000b5ca0's ApplyCheatsSettings: every skin's on bit off, the level loader's skin name
+ * 0x00203870, the chosen one's bit on 0x00092870), so the next level load (Next Mission) wears it by the game's own
+ * path (0x00203a10) and a save keeps it as it keeps a cheats-screen choice (no new save data). Where a Hulk is in
+ * play (a level not forcing a skin, the heaps scaled) he is made again at once, as for a comic's skin (wskin2). The
+ * menus are game state that follows the host's pad in a session, so every peer takes the same choice for player 0;
+ * an extra co-op Hulk keeps his own Co-op Skin (one in the same skin gives way, section 6.5's rule). */
+#define FN_SET_ON 0x00092870u           /* unlockables manager: (id, on) */
+#define FN_IS_ON 0x00092de0u            /* (id) */
+#define FN_SKIN_NAME 0x00203870u        /* level loader: (skin name) -> +0xaa4 */
+/* the cheats screen's order (game_choice_id's in fe_options.c): skin indices */
+static const int k_menu_order[NSKIN] = {SK_HULK, 2, 3, 4, 5, 1, 6, 7, 8, 9, 10, 11, 12, 13};
+static const char* const k_menu_id[NSKIN] = {"TBS_CHEAT_HULK", "TBS_CHEAT_FLAG_AUSTRALIA", "TBS_CHEAT_GREY_HULK",
+                                             "TBS_CHEAT_JOE_FIXIT", "TBS_CHEAT_ABOMINATION", "TBS_CHEAT_SAVAGE_BANNER",
+                                             "TBS_CHEAT_FLAG_CANADA", "TBS_CHEAT_FLAG_AMERICA", "TBS_CHEAT_FLAG_ENGLAND",
+                                             "TBS_CHEAT_FLAG_FRANCE", "TBS_CHEAT_FLAG_GERMANY", "TBS_CHEAT_FLAG_ITALY",
+                                             "TBS_CHEAT_FLAG_SPAIN", "TBS_CHEAT_FLAG_JAPAN"};
+const char* hulk_wasm_skin_menu_id(int sk) { return sk >= 0 && sk < NSKIN ? k_menu_id[sk] : k_menu_id[SK_HULK]; }
+/* the skins on offer (skin indices into OUT): Savage Hulk, then the unlocked ones */
+int hulk_wasm_skin_menu_list(int* out, int cap) {
+    int n = 0;
+    for (int i = 0; i < NSKIN && n < cap; i++)
+        if (unlocked(k_menu_order[i])) out[n++] = k_menu_order[i];
+    return n;
+}
+/* the skin the on bits give player 0 (0x00203a10's rule: the first unlocked skin that is on) */
+int hulk_wasm_skin_menu_current(void) {
+    uint32_t u = unlocks();
+    for (uint32_t i = 0; u && i <= 12; i++)
+        if ((ff_call_this(FN_IS_ON, u, 1, i) & 0xff) && unlocked((int)i + 1)) return (int)i + 1;
+    return SK_HULK;
+}
+void hulk_wasm_skin_menu_choose(int sk) {
+    uint32_t u = unlocks(), l = loader();
+    if (!u || sk < 0 || sk >= NSKIN || !unlocked(sk)) return;
+    for (uint32_t i = 0; i <= 12; i++) ff_call_this(FN_SET_ON, u, 2, i, 0u);
+    if (l) ff_call_this(FN_SKIN_NAME, l, 1, A(k_skin[sk]));
+    if (sk != SK_HULK) ff_call_this(FN_SET_ON, u, 2, (uint32_t)(sk - 1), 1u);
+    uint32_t ch = hulk_wasm_coop_player(0);
+    int now = ch && !forced() && heaps_roomy() && sk != p0_skin();
+    if (now) G.p0_want = sk + 1;                /* (wskin2's swap: p0_update) */
+    if (log_on()) fprintf(stderr, "hulk: skins: frame %u: the church's Skin item: %s (on 0x%04x; main actor 0x%08x%s)\n",
+                          SIM->frame, k_skin[sk], bits_of(FN_IS_ON), ch, now ? ", made again at once" : "");
 }

@@ -358,6 +358,10 @@ def exe_env(exe, out, extra):
                HULK_APP_DIR=fresh(os.path.join(out, "appdir")), HULK_NO_UI="1", SDL_AUDIO_DRIVER="dummy")
     if os.path.basename(exe) == "hulk-app":
         env["HULK_GFX_RENDERER"] = "null"
+    # (wskin3) a free run from saves: `--files SAVE/U/...=wbrun/free.seed/U/...` ships them, copied into each run's save
+    seed = os.path.join(RUN, "wbrun", "free.seed")
+    if os.path.isdir(seed):
+        shutil.copytree(seed, env["HULK_SAVE_DIR"], dirs_exist_ok=True)
     env.update(extra)
     return env
 

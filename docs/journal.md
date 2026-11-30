@@ -4660,3 +4660,18 @@ queue shots, the player's settings, TAA, 1280x960):
 - Test: tests/wasm/texpack_switch.py (synthetic packs from the player's disc; 64 setting changes through
   `HULK_SETTINGS_AT=F:key=v[+key=v];...`, hulk_setting_choose at frame ends as the menu does, `{RUN}` in a test-env
   value is the job's run directory). Also tools/texbake.cpp linked again (texpack.cpp had grown two references).
+
+## 2026-11-29 wskin3: the church's Skin item
+
+- The church menu is the front end's `computer_interface` screen ("Church"; Return to Gameplay reloads the level), so a
+  skin chosen there needs no in-play swap: no Hulk exists in the front end (main actor 0) and the level load right after
+  wears the on bits' skin. The game greys Blonsky Files / Challenge Missions and hides Replay Story in story play: the
+  ninth place sits under a blank row.
+- A text selector's `OnSelectionChange -1 -1 function` never reached our function for a plain selector (it is the
+  cheats screen's per-entry form); a NamedValue with an int callback did. A TextSelector stops at its ends (no wrap).
+- A screen's `OnTransitionInStart function "NAME"` runs each time it opens (also Continue Game and returning from a
+  sub-screen): the place to refresh a dynamic choice list.
+- The save screen's overwrite question defaults to Cancel: a scripted save is A (screen), A (slot), up, A; an overwrite
+  makes a new save folder and empties the old one.
+- Free-run queue tests from a save: ship it with `--files SAVE/U/X/f=wbrun/free.seed/U/X/f` (tools/wasm_build_run.py
+  copies wbrun/free.seed into each run's save folder).

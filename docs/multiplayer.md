@@ -1220,6 +1220,29 @@ the swap (3,950:4,400, 112482) and after it (4,100:4,400, 112485) identical; thr
 `HULK_SKIN_SAME=1 HULK_COOP_SPREAD=5:30` on Metal: players 1 and 2 tinted (112498). The game's cheats screen calls the
 default skin "Savage Hulk" (TBS_CHEAT_HULK), so the Co-op Skin row's first choice (value 0, the plain Hulk) reads so.
 
+**The church's Skin item (wskin3, the user 11-29).** The church is the front end's `computer_interface` screen
+("Church": the game exits to it from the church and returns with Return to Gameplay, which loads the level again;
+Continue Game opens it too), eight buttons in FEsubMenu_text1..8 (the game greys Blonsky Files and Challenge Missions
+and hides Replay Story in story play). fe_options.c adds a ninth place, a text selector "Skin" (`TBS_PORT_CHURCH_SKIN`,
+one string) over the skins player 0 may wear: Savage Hulk and every unlocked skin, by the cheats' own names, in the
+cheats screen's order (skins.c `hulk_wasm_skin_menu_list`). It shows the one his on bits give him (0x00203a10's rule)
+and left / right choose: the cheats screen's own path (0x000b5ca0: every skin's on bit off with 0x00092870, the level
+loader's skin name 0x00203870, the chosen one on), so Return to Gameplay's level load wears it and the save keeps it
+(no new save data). No new screen and one named int (`Port_church_skin`, its callback a handler of ours through the
+int-callback hook); the screen's `OnTransitionInStart function "Port_ChurchSkinShow"` sets the choices each time it
+opens (a load, the cheats screen or a comic may have changed them), parsed with one choice as the Co-op Skin row is.
+Remastered only: with the edition switch off it shows the worn skin and turns back when changed. In the front end no
+Hulk is in play (the main actor is 0), so the skin comes with the level load right after; were one in play, wskin2's
+swap makes him again at once. The menus follow the host's pad in a session, so the item changes player 0's skin on
+every peer alike (game state); guests keep their Co-op Skin (a guest in player 0's new skin gives way, 6.5's rule).
+wskin3 tests (app 114292, HEAD control 114293): play3 to 60,000 records identical to HEAD's, faithful (114300) and
+remastered with the Desktop preset (114301; play3 never opens the church menu, and the faithful string table holds
+2,278 of 2,300); Metal from a save (whang1's, its comics unlocking Canadian and Italian Flag Shorts; shipped with
+`--files ...=wbrun/free.seed/...`): Continue, the item to Italian Flag Shorts, Return to Gameplay: the Hulk wears them
+(114292; the same run without the choice, Savage Hulk: 114252); the save made after the choice (A, slot, up to
+Overwrite, A), loaded again: the item shows Italian Flag Shorts and the level wears them, rm bind check 0 unbound with
+`HULK_HUD_RES=2` (114303); faithful: a change turns back (null run); `coop:12000:2` remastered ok, no desync (114302).
+
 ## 21. A 30-frame rollback ring (wroll2, D253, 2026-11-28)
 
 The user (D253, 11-28): "plan on 30 frames of rollback and look into ways to make the ring cheaper", and then: "keep a
