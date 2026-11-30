@@ -126,7 +126,7 @@ void owners::Obj_28fe80::FUN_0028fe80(const char* src) {
 
 
 // 0x0028ff00 FUN_0028ff00 (365 B): equivalent/0x0028ff00.cpp [wrapped: helper definitions (2 out-of-line function bodies)]
-// sym: ??0StateData@prop@pure3d@fn_0028ff00@@QAE@HHHHHHH@Z @fa182d093ea4 @w98cf8ee7ce1b
+// sym: ??0StateData@prop@pure3d@fn_0028ff00@@QAE@HHHHHHH@Z @fa182d093ea4 @w98cf8ee7ce1b @v48285fffd09a
 namespace fn_0028ff00 {
 // STATUS: equivalent (tools/equiv.py level 3: 19 inputs, branch coverage 10/10)
 // FUN_0028ff00 @ 0x0028ff00

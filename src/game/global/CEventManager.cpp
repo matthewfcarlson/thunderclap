@@ -1704,7 +1704,7 @@ void Root_1cbf90::clear() {
 
 
 // 0x001cbfe0 FUN_001cbfe0 (583 B): equivalent/0x001cbfe0.cpp
-// sym: ?FUN_001cbfe0@ItemQueue@fn_ffd7287e@@QAEXM@Z @939a5caa8e6d @w05f40a7ea672
+// sym: ?FUN_001cbfe0@ItemQueue@fn_ffd7287e@@QAEXM@Z @939a5caa8e6d @w05f40a7ea672 @vc4511d9871d7
 // STATUS: equivalent (tools/equiv.py level 3: 83 inputs, branch coverage 39/40, incomplete)
 // FUN_001cbfe0 @ 0x001cbfe0
 void ItemQueue::FUN_001cbfe0(float dt)

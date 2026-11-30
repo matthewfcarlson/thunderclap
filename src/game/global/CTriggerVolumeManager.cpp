@@ -4549,7 +4549,7 @@ void* Closure2_2001f0::vfunc_0(unsigned int flags) {
 
 
 // 0x00200210 Closure2<CTriggerVolumeManager,bool,const_char_*,bool>::vfunc_2 (46 B): equivalent/0x00200210.cpp
-// sym: ?vfunc_2@Closure2_200210@fn_00200210@@QAEXPAX00@Z @8eb15ebc569e @w69c2d2ef61d1
+// sym: ?vfunc_2@Closure2_200210@fn_00200210@@QAEXPAX00@Z @8eb15ebc569e @w69c2d2ef61d1 @vbf5c45cc11df
 // STATUS: equivalent (tools/equiv.py level 3: 20004 inputs, branch coverage 2/2)
 // Closure2<CTriggerVolumeManager,bool,const_char_*,bool>::vfunc_2 @ 0x00200210
 // (script2) a plain member of a non-polymorphic record (no stand-in vftable / RTTI natively): was

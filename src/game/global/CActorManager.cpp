@@ -3788,7 +3788,7 @@ void* Closure2_2e550::vfunc_0(unsigned int flags) {
 
 
 // 0x0002e570 Closure2<CActorManager,bool,const_char_*,bool>::vfunc_2 (46 B): equivalent/0x0002e570.cpp [wrapped: conflict: Arguments; CActorManager]
-// sym: ?vfunc_2@Closure2_CActorManager_bool_const_char_bool@fn_0002e570@@QAEXPAXPAUArguments@2@PA_N@Z @8eb15ebc569e @w77c25302b90b
+// sym: ?vfunc_2@Closure2_CActorManager_bool_const_char_bool@fn_0002e570@@QAEXPAXPAUArguments@2@PA_N@Z @8eb15ebc569e @w77c25302b90b @v750fd0315297
 namespace fn_0002e570 {
 // STATUS: equivalent (tools/equiv.py level 3: 3000 inputs, branch coverage 2/2)
 // Closure2<CActorManager,bool,const_char_*,bool>::vfunc_2 @ 0x0002e570

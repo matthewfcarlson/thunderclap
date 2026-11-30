@@ -7465,7 +7465,7 @@ void* Closure2_1e1490::vfunc_0(unsigned int flags) {
 
 
 // 0x001e14b0 Closure2<CSPManager,bool,const_char_*,bool>::vfunc_2 (46 B): equivalent/0x001e14b0.cpp [wrapped: conflict: Arguments; CSPManager; Closure2]
-// sym: ?vfunc_2@Closure2@fn_001e14b0@@QAEXPAXPAUArguments@2@PA_N@Z @8eb15ebc569e @w77c25302b90b
+// sym: ?vfunc_2@Closure2@fn_001e14b0@@QAEXPAXPAUArguments@2@PA_N@Z @8eb15ebc569e @w77c25302b90b @v627df948aa5c
 namespace fn_001e14b0 {
 // STATUS: equivalent (tools/equiv.py level 3: 3000 inputs, branch coverage 2/2)
 // Closure2<CSPManager,bool,const_char_*,bool>::vfunc_2 @ 0x001e14b0

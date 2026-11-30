@@ -579,7 +579,7 @@ bool owners::Buffer_2f9b60::FUN_002f9b60(unsigned int count, void* arg) {
 namespace fn_fe1b1ee9 {
 
 // 0x002f9bc0 FUN_002f9bc0 (85 B): equivalent/0x002f9bc0.cpp
-// sym: ?FUN_002f9bc0@Buffer@fn_fe1b1ee9@@QAEXPAGI0@Z @32abd20fc73d @wc72c33fbadaf
+// sym: ?FUN_002f9bc0@Buffer@fn_fe1b1ee9@@QAEXPAGI0@Z @32abd20fc73d @wc72c33fbadaf @v5889410ed3ea
 // STATUS: equivalent (tools/equiv.py level 3: 63 inputs, branch coverage 13/14, incomplete)
 // FUN_002f9bc0 @ 0x002f9bc0
 void Buffer::FUN_002f9bc0(unsigned short *position, hulk_uintptr count, unsigned short *source) { unsigned short *oldEnd=end; unsigned short *newEnd=oldEnd+count; if ((hulk_ulongptr)newEnd <= (hulk_ulongptr)limit) { end=newEnd; while (oldEnd != position) { --oldEnd; --newEnd; if (newEnd) *newEnd=*oldEnd; } while (count--) { if (position) *position=*source; ++position; } } }
@@ -659,7 +659,7 @@ Pose *Pose::FUN_002f9da0(const Pose *src)
 
 
 // 0x002f9ed0 FUN_002f9ed0 (219 B): equivalent/0x002f9ed0.cpp
-// sym: ?FUN_002f9ed0@Pool_2f9ed0@fn_fe1b1ee9@@QAEIXZ @dec660666625 @wb355fe2e3830
+// sym: ?FUN_002f9ed0@Pool_2f9ed0@fn_fe1b1ee9@@QAEIXZ @dec660666625 @wb355fe2e3830 @v5e7a8a80d05d
 // STATUS: equivalent (tools/equiv.py level 3: 75 inputs, branch coverage 21/24, incomplete)
 // FUN_002f9ed0 @ 0x002f9ed0
 // Compacts the pool's strings (16-byte records holding [begin, end) ranges of 16-bit characters)

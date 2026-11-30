@@ -1,26 +1,6 @@
 {
  "comment": "D126: equivalent blocks whose code had no passing proof-ledger line when the materialize gate began, each mode pinned to that code hash. Only shrinks (ledger_append removes proven modes; unproven-accept adds, with a reason).",
  "blocks": {
-  "0x0002e570": {
-   "modes": {
-    "wine": {
-     "code": "77c25302b90b",
-     "accepted": "2026-11-18T23:06:13",
-     "by": "unproven-seed"
-    }
-   },
-   "why": "D126: hashed by the 2026-11-11 bulk pass (or later without a passing ledger line); triaged in build/integ2/d126 (frame-UB, budget, x87, float, source bugs)"
-  },
-  "0x0002eb10": {
-   "modes": {
-    "wine": {
-     "code": "c08e2f96d486",
-     "accepted": "2026-11-18T23:06:13",
-     "by": "unproven-seed"
-    }
-   },
-   "why": "D126: hashed by the 2026-11-11 bulk pass (or later without a passing ledger line); triaged in build/integ2/d126 (frame-UB, budget, x87, float, source bugs)"
-  },
   "0x00042b40": {
    "modes": {
     "wine": {
@@ -60,23 +40,6 @@
     }
    },
    "why": "D126: hashed by the 2026-11-11 bulk pass (or later without a passing ledger line); triaged in build/integ2/d126 (frame-UB, budget, x87, float, source bugs)"
-  },
-  "0x00088020": {
-   "modes": {
-    "msvc": {
-     "code": "0303a91e8a69",
-     "accepted": "2026-11-21T14:08:01",
-     "why": "D187 macOS-first: gfx11 C23, callees declared as defined (0x264c70 int, 0x1ebaf0 __stdcall const char*, 0xbb670 pointer)",
-     "by": "unproven-accept"
-    },
-    "wine": {
-     "code": "0cfb5982394e",
-     "accepted": "2026-11-21T14:08:01",
-     "why": "D187 macOS-first: gfx11 C23, callees declared as defined (0x264c70 int, 0x1ebaf0 __stdcall const char*, 0xbb670 pointer)",
-     "by": "unproven-accept"
-    }
-   },
-   "why": "D187 macOS-first: gfx11 C23, callees declared as defined (0x264c70 int, 0x1ebaf0 __stdcall const char*, 0xbb670 pointer)"
   },
   "0x0008b560": {
    "modes": {
@@ -305,16 +268,6 @@
    },
    "why": "D126: hashed by the 2026-11-11 bulk pass (or later without a passing ledger line); triaged in build/integ2/d126 (frame-UB, budget, x87, float, source bugs)"
   },
-  "0x001cbfe0": {
-   "modes": {
-    "msvc": {
-     "code": "939a5caa8e6d",
-     "accepted": "2026-11-18T23:06:13",
-     "by": "unproven-seed"
-    }
-   },
-   "why": "D126: hashed by the 2026-11-11 bulk pass (or later without a passing ledger line); triaged in build/integ2/d126 (frame-UB, budget, x87, float, source bugs)"
-  },
   "0x001dec10": {
    "modes": {
     "msvc": {
@@ -324,16 +277,6 @@
     },
     "wine": {
      "code": "a47ec575e534",
-     "accepted": "2026-11-18T23:06:13",
-     "by": "unproven-seed"
-    }
-   },
-   "why": "D126: hashed by the 2026-11-11 bulk pass (or later without a passing ledger line); triaged in build/integ2/d126 (frame-UB, budget, x87, float, source bugs)"
-  },
-  "0x001e14b0": {
-   "modes": {
-    "wine": {
-     "code": "77c25302b90b",
      "accepted": "2026-11-18T23:06:13",
      "by": "unproven-seed"
     }
@@ -498,16 +441,6 @@
    },
    "why": "recs1 (find2 G20): the CEncounterGenerator record changes this block's clang code; its --wine run fails / is inconclusive exactly as HEAD's own (job 100024 on 205d0924c: the same faults), so it stays unproven in wine as before (was listed with the old hash)"
   },
-  "0x00200210": {
-   "modes": {
-    "wine": {
-     "code": "69c2d2ef61d1",
-     "accepted": "2026-11-18T23:06:13",
-     "by": "unproven-seed"
-    }
-   },
-   "why": "D126: hashed by the 2026-11-11 bulk pass (or later without a passing ledger line); triaged in build/integ2/d126 (frame-UB, budget, x87, float, source bugs)"
-  },
   "0x00203a80": {
    "modes": {
     "wine": {
@@ -654,21 +587,6 @@
    },
    "why": "D126: hashed by the 2026-11-11 bulk pass (or later without a passing ledger line); triaged in build/integ2/d126 (frame-UB, budget, x87, float, source bugs)"
   },
-  "0x00259610": {
-   "modes": {
-    "msvc": {
-     "code": "48d444a1bf6d",
-     "accepted": "2026-11-18T23:06:13",
-     "by": "unproven-seed"
-    },
-    "wine": {
-     "code": "484a2b368433",
-     "accepted": "2026-11-18T23:06:13",
-     "by": "unproven-seed"
-    }
-   },
-   "why": "D126: hashed by the 2026-11-11 bulk pass (or later without a passing ledger line); triaged in build/integ2/d126 (frame-UB, budget, x87, float, source bugs)"
-  },
   "0x00265cd0": {
    "modes": {
     "wine": {
@@ -773,21 +691,6 @@
    "modes": {
     "wine": {
      "code": "8978ea33e34c",
-     "accepted": "2026-11-18T23:06:13",
-     "by": "unproven-seed"
-    }
-   },
-   "why": "D126: hashed by the 2026-11-11 bulk pass (or later without a passing ledger line); triaged in build/integ2/d126 (frame-UB, budget, x87, float, source bugs)"
-  },
-  "0x0028ff00": {
-   "modes": {
-    "msvc": {
-     "code": "fa182d093ea4",
-     "accepted": "2026-11-18T23:06:13",
-     "by": "unproven-seed"
-    },
-    "wine": {
-     "code": "98cf8ee7ce1b",
      "accepted": "2026-11-18T23:06:13",
      "by": "unproven-seed"
     }
@@ -961,21 +864,6 @@
    },
    "why": "D126: hashed by the 2026-11-11 bulk pass (or later without a passing ledger line); triaged in build/integ2/d126 (frame-UB, budget, x87, float, source bugs)"
   },
-  "0x002f9bc0": {
-   "modes": {
-    "msvc": {
-     "code": "32abd20fc73d",
-     "accepted": "2026-11-18T23:06:13",
-     "by": "unproven-seed"
-    },
-    "wine": {
-     "code": "c72c33fbadaf",
-     "accepted": "2026-11-18T23:06:13",
-     "by": "unproven-seed"
-    }
-   },
-   "why": "D126: hashed by the 2026-11-11 bulk pass (or later without a passing ledger line); triaged in build/integ2/d126 (frame-UB, budget, x87, float, source bugs)"
-  },
   "0x002fa290": {
    "modes": {
     "wine": {
@@ -1052,5 +940,5 @@
    "why": "D126: hashed by the 2026-11-11 bulk pass (or later without a passing ledger line); triaged in build/integ2/d126 (frame-UB, budget, x87, float, source bugs)"
   }
  },
- "total": 117
+ "total": 104
 }

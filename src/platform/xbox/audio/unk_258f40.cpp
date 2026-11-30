@@ -232,7 +232,7 @@ void __cdecl FUN_00258f90(State_258f90* s)
 namespace fn_f9813241 {
 
 // 0x00259610 FUN_00259610 (1315 B): equivalent/0x00259610.cpp
-// sym: _FUN_00259610 @48d444a1bf6d @w484a2b368433
+// sym: _FUN_00259610 @48d444a1bf6d @w484a2b368433 @v499ec616d7f9
 // STATUS: equivalent (tools/equiv.py level 3: 90 inputs, branch coverage 67/68, incomplete)
 // FUN_00259610 @ 0x00259610
 extern "C" Player_259610* __cdecl FUN_00259610(uint_259610* types, void* context, Audio_259610* audio)
