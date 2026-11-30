@@ -1171,6 +1171,15 @@ fields against these before writing `sizeof(::Gen)`.
   latent since wroll3, exposed by wnet3's partial sets). Co-op tests join at frame 1,800 on every host
   (`HULK_COOP_JOIN_AT`; `--test-env HULK_COOP_JOIN_AT=0` leaves it to timing): a co-op failure on one host only is first a
   join-frame question; pin the join at that host's frame on another host before suspecting host state.
+  Picture-only changes to the logic view 0x4e231c go in only at the render function 0x1c3e10's entry and come out at
+  World::Render's end (camera.c / draw_distance.c hooks): CGame's tick between UpdateSimulation and World::Render
+  (0x1eb2a0 sound/effects update) reads the view and draws from the gameplay RNG and the particle generators (wdesync2,
+  8bfacaf8b). **Co-op local views are still not picture-only** (open): what the game draws feeds its simulation (sound starts
+  draw the gameplay RNG via 0x1efe20 -> 0x964d0; drawing allocates in the shared arena, so later sim allocations land
+  elsewhere; render-written state in game objects is read later), so a guest whose Hulk is far from the host's desyncs
+  within ~2,000-5,000 frames. Test co-op with the Hulks far apart (a sprinting host, `HULK_COOP_HOST_INPUT`;
+  `HULK_COOP_TEST_VIEW=0` is the control); `HULK_COOP_TAGS=1` prints per-tag digests, and frame-end snapshots
+  (`HULK_SNAPSTAT_AT`) diffed between peers show where they part. WIP patches: build/wdesync2/.
   Join package (wjoin3, docs/multiplayer.md 18.2): zstd -3 (`HKS1`; run/zstd_dec.c carries the compressor,
   `hulk_zstd_pack` / `hulk_zstd_unpack`; the co-op code needs no libz). ~90% of a join's bytes are the arena and the dl
   heaps' chunks in use; zero pages, dead stack and free chunks already pack to nothing, and long windows or higher levels
