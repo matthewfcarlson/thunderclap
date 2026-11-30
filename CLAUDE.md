@@ -753,6 +753,14 @@ fields against these before writing `sizeof(::Gen)`.
   Hulks. Running into a prop or car, the game's hit ends the sprint node first: test the charge end against a wall. Knobs
   `HULK_SPRINT=slowFrac,slowTime,waveFrom,radiusIII,damageIII,push,props`, `HULK_SPRINT_SEEK=F0-F1[:bits]` (1 pedestrians,
   2 enemies, 4 partner, 8 props), `HULK_TRAV_LOG=1|2`; co-op tests take `HULK_COOP_HOST_INPUT=ITEMS` (host's pad only).
+  Quick Charge / Quick Weaponize (wcharge1, docs/traversal.md 14): slots 0x2bb-0x2bd, so 0x2bb-0x2c9 are all remaster moves
+  (22 indices init.lua never sets up remain inside 0x266-0x2ba: check the C++ readers of move indices before using one).
+  Every hold-to-charge move is a hulkfight `charge` track (ChargeAction::vfunc_3 0x171860 sets the rate, vfunc_5 0x1718f0
+  adds dt x rate to CCharacter +0x1e58); the wait before charging is the node's own. A player's motion fight::ActionList
+  is CCharacter +0xdc (+0xb4 runs only without a controller slot). A node ends with its animation clip (choreo2 plays at the
+  driver's +0x228 rate): to speed a node, scale its list's dt (0x2322f0) and the rates of the animations it starts
+  (AnimationAction::vfunc_3 0x13d410, combat.c's hook). Store items gated by story use `k_gate`; the Buy Menu's text is
+  built when the store list runs at load (0x000c21b0). Church menu by script: down moves need ~60 frames between presses.
   An orb is found by its mesh (prim buffer + texture) once a sprite + mesh pair was adjacent in either order: the game
   sorts blended draws back to front, so the pair is adjacent only in some frames (wpol1; `HULK_LIGHT_TRACE=a:b` logs each
   presented frame's orbs and lights). A runner pass's choice that depends on the presented frame goes in
