@@ -982,6 +982,23 @@ fields against these before writing `sizeof(::Gen)`.
   `developer=1` pinned (HULK_DEV is ignored in replays). Knobs `HULK_COMBAT_LOG=1|2`, `HULK_COMBAT_FROM=F`,
   `HULK_COMBAT_TEST_CLAP=P[:F0[:F1]]`, `HULK_COMBAT_TEST_PUNCH=P[:F0[:F1]]`, `HULK_COMBAT=near,range,speed,cosHalf,time,
   recover,extra,arc`.
+  Combat Assists (wcombat2, docs/combat.md 7): the `missile_defense` row's label (key unchanged). Juggle breaker: hits with a
+  reaction 0x437a0 and pushes 0x43ae0 (which calls 0x437a0 inside its TU: that call is flagged so it isn't counted twice) are
+  hooked for Hulks; a second knock-back within 2 s sets the invulnerable timer +0x110 for 1.25 s (damage still lands). With
+  the row on, play3 leaves the recording at 15,285 (records unchanged with it off). The Titan's beam (c04m05,
+  FireBeamAction 0x1966f0) pushes every update via 0x43ae0. Tank swing = the tank grab (anims 0x8101997a/18987ccd) and the
+  hammer-toss spin (b42108a2/a10f2db5), both uninterruptible (+0x114): half damage while swinging (health set 0x3b1c0) and
+  Jump cancels after the first hit window; plain animation tracks begin in AnimationAction::vfunc_3 0x13d410. A move is
+  ended from host code as 0x437a0 does it: 0x37000, then ActionList::Reset 0x232240 on +0xb4, then 0x40170 to drop.
+  Scripted runs reach a mission with `HULK_COMBAT_WARP=MISSION:FRAME`; HULK_ROLLDEEP in free runs reports 0 identical
+  (compares nothing): use HULK_ROLLTEST there.
+  The church menu (wskin3, docs/multiplayer.md 20): the front end's `computer_interface` screen ("Church"; Return to
+  Gameplay reloads the level, so no Hulk exists there); its 9th place is the Skin selector (fe_options.c, one named int;
+  `OnTransitionInStart function "Port_ChurchSkinShow"` refreshes it each time the screen opens). A choice takes the cheats
+  screen's path (skins.c `hulk_wasm_skin_menu_choose`): the next level load wears it and the save keeps it; remastered
+  only; in a session it changes player 0's skin. A plain selector's `OnSelectionChange -1 -1 function` never fires (the
+  cheats screen's per-entry form): use a NamedValue with an int callback. Free runs from a save: `wasm_build_job test
+  --files SAVE/U/X/f=wbrun/free.seed/U/X/f` (copied into each run's save folder).
   Rain cover (wpol2, run/app/raincover.cpp): a persistent top-down room depth map, 512^2 over 256 units, each room drawn in
   once when first seen (re-centred past 64 units); `rmRainOpen` (rm_cover.sh, s_rmCover stage 7) stops streaks, splashes,
   ground darkening and puddles under a room surface 0.7+ units above. Knobs `HULK_COVER=0`, `HULK_COVER_LOG`,
