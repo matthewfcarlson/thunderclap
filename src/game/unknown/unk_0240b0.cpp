@@ -1,6 +1,7 @@
 // Merged source tree (docs/merge-once.md): one TU per recovered object; the functions are edited here.
 // object 0x000240b0..0x0002c4f0 (kind game, layer game, confidence low)
 #include "tree_prelude.h"
+#include "compat/hulk_coop.h"   // (wdesync3) the multi-Hulk rules (wasm build only)
 #include "decls/data/records.h"   // (x64t14) ContentLoadStream
 #include "compat/ptr.h"
 #include "decls/address.h"
@@ -8120,6 +8121,7 @@ void SpawnWatcher::FUN_0002a960(Context *ctx)
             continue;
         }
         if (self != 0 && self->body->FUN_00059a50(&fr.other)) {
+            HULK_COOP_NEAREST(&fr.pos, &fr.other);       // (wdesync3) to the nearest Hulk (co-op)
             fr.delta.x = fr.pos.x - fr.other.x;
             fr.delta.y = 0;
             fr.delta.z = fr.pos.z - fr.other.z;

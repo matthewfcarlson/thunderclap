@@ -856,6 +856,11 @@ GFX_APP_HOOKS = {0x000df9e0: "ffh_hulk_app_fe_callback", 0x000f8e70: "ffh_hulk_a
                  # (wdesync3) World::Render's culled branch (a Render::Object out of the picture: its fade jumps to
                  # its target), put off in a session and applied by the game camera's frustum after the drawing
                  0x001c4b20: "ffh_hulk_app_coop_cull",
+                 # (wdesync3) the multi-Hulk rules: the view's visibility test (seen by any Hulk's camera), the vehicle /
+                 # cow / pedestrian spawners (the Hulks in turn), a prop throw (the thrower's own camera)
+                 0x001c4010: "ffh_hulk_app_coop_vis", 0x0007e680: "ffh_hulk_app_coop_spawn_cars",
+                 0x0007e740: "ffh_hulk_app_coop_spawn_cows", 0x00080820: "ffh_hulk_app_coop_spawn_peds",
+                 0x001841a0: "ffh_hulk_app_coop_throw",
                  # co-op streaming (src/platform/wasm/gfx/stream.c, wstream1): CWorldStreamManager's pump and the main
                  # actor's room transitions (called from another TU than the pump's own)
                  0x002089f0: "ffh_hulk_app_stream_pump", 0x00207a00: "ffh_hulk_app_stream_delta",

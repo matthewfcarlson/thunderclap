@@ -769,6 +769,18 @@ the host's story with no saves of their own. wcoop1 builds the game side in one 
   differ on guests that do not draw him, and the culling above reads them (0x001c4b50). The probe digest sees neither
   (props and poses are not in it), so a session can run on with them parted until they reach the actors (RNG / ACTORS
   desyncs at 5,160-6,960 before the culled branch was put off: 114964, 115211, 115215).
+- **Every Hulk counts (wdesync3, coop.c "the multi-Hulk rules").** With co-op Hulks the simulation's culling, spawning
+  and despawning ask about every Hulk, by each one's place and camera at the end of the last update (game state):
+  an object is seen when any Hulk's camera sees it (an entry hook after the view's own test 0x001c4010: the props'
+  streaming, the vehicles' update, the AI and the deferred culled branch; the extra cameras are tested by their own
+  cone, the logic view's field of view at 4:3, to 400 units); the despawn distances of vehicles 0x0007efc0 (180 units),
+  pedestrians 0x00080900, cows 0x0007ee10 and expendable actors 0x0002a960 (238) are to the nearest Hulk (the blocks'
+  wasm builds call `hulk_coop_nearest_hulk`, include/compat/hulk_coop.h; MSVC, Wine and native code unchanged); the
+  vehicle, cow and pedestrian spawners take the Hulks in turn (`g_co.focus`), each call with the actor manager's main
+  actor that Hulk and the logic view and its frustum his camera; a prop throw aims along the thrower's own camera
+  (PropThrowAction::vfunc_4 0x001841a0 adds the view's forward row). Not yet: the props' streaming distance (it sorts
+  props by distance to the game camera, 0x001e6390 in src/game/om/Stream.cpp, whose lines another lane was editing),
+  so props near a far guest still stream by the host's camera distance; poses (above).
 - **Enemies.** An AI actor choosing a target (AcquireTargetCondition::vfunc_6 0x001245b0) takes the nearest living Hulk:
   the actor manager's main-actor word holds that Hulk while the original runs. Built, not yet seen working (the tutorial
   has no enemies).

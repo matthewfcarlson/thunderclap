@@ -94,6 +94,7 @@
 #define VIEW_SIZE 0x7c
 #define LV_MATRIX 0x1c
 #define LV_STALE 0x6c
+#define LV_FOV 0x5c
 #define FN_SPAWN 0x0002b970u            /* CActorManager: (template, x, y, z, angle, team, anim, flag, name, ground) */
 #define FN_FIND 0x00024280u             /* CActorManager: (name hash lo, hi) -> the actor */
 #define FN_HASH 0x0027b020u             /* name -> 64-bit hash (cdecl) */
@@ -172,6 +173,13 @@ static struct {
     int32_t view_on;
     uint32_t view_obj;
     uint8_t view_base[VIEW_SIZE];
+    /* (wdesync3) every Hulk's place and camera at the end of the last update, for the multi-Hulk rules below (game
+     * state: what the simulation decides by them must be the same on every peer) */
+    int32_t h_ok[MAXP];
+    float h_pos[MAXP][3];
+    int32_t cam_ok[MAXP];
+    float cam[MAXP][16];
+    uint32_t focus;                     /* the spawners' turn (each call takes the next Hulk) */
 } g_co GAME_STATE;
 
 void hulk_wasm_coop_apply(int value) {
@@ -736,13 +744,136 @@ void hulk_wasm_coop_cull_end(uint32_t mgr) {
     }
 }
 void hulk_wasm_coop_pre_update(void) { hulk_wasm_coop_view_restore(); }
+/* ------------------------------------------------------------------------------- the multi-Hulk rules (wdesync3)
+ * The simulation's culling and its spawning and despawning asked about one Hulk (the main actor) and one camera (the
+ * game camera, the host's). With co-op Hulks (an online session or the developer's local ones) every Hulk counts, by
+ * each one's place and camera at the end of the last update (hulks_note; game state, so every peer decides alike):
+ *   - an object counts as seen when any Hulk's camera sees it (the view's visibility test 0x001c4010: the props'
+ *     streaming, the vehicles' update, the AI, the deferred culled branch above);
+ *   - the ambient and actor despawn distances (vehicles 0x0007efc0, pedestrians 0x00080900, cows 0x0007ee10, expendable
+ *     actors 0x0002a960) are to the nearest Hulk (hulk_coop_nearest_hulk, called by those blocks' wasm builds:
+ *     include/compat/hulk_coop.h);
+ *   - the spawners (vehicles 0x0007e680, cows 0x0007e740, pedestrians 0x00080820) take the Hulks in turn: while one runs
+ *     for Hulk k the actor manager's main actor is his and the logic view (with its frustum) his camera;
+ *   - a throw (PropThrowAction::vfunc_4 0x001841a0) aims by the thrower's own camera.
+ * Picture-only state (what each peer draws) stays each peer's own. One Hulk: every rule passes straight through. */
+static uint32_t g_rule_n[5];              /* (HULK_COOP_LOG=2: host-state counts) seen by another Hulk, spawns for
+                                           an extra Hulk, throws by one, despawn checks moved to another Hulk */
+static void hulks_note(void) {
+    int n = coop_n();
+    if (n >= 2 && log_level() >= 2 && SIM->frame % 600 == 0)
+        fprintf(stderr, "hulk: coop rules: frame %u: seen by another Hulk %u, spawns for an extra Hulk %u, throws %u, "
+                "distances to an extra Hulk %u\n", SIM->frame, g_rule_n[0], g_rule_n[1], g_rule_n[2], g_rule_n[3]);
+    uint32_t v = rd(VIEW_PTR);
+    for (int k = 0; k < MAXP; k++) {
+        uint32_t ch = k < n ? hulk_wasm_coop_player(k) : 0;
+        g_co.h_ok[k] = ch && n >= 2 && actor_pos(ch, g_co.h_pos[k]);
+        if (k == 0) {
+            g_co.cam_ok[0] = g_co.h_ok[0] && v;
+            if (v) memcpy(g_co.cam[0], PTR(v + LV_MATRIX), 64);
+        } else {
+            g_co.cam_ok[k] = g_co.h_ok[k] && v && game_camera() && player_camera(k, g_co.cam[k], 1);
+        }
+    }
+}
+/* the Hulk nearest (horizontally) to POS: his place in OUT, 1; 0 without co-op Hulks (the block keeps its main actor) */
+int hulk_coop_nearest_hulk(const float* pos, float* out) {
+    int best = -1;
+    float bd = 0;
+    for (int k = 0; k < MAXP; k++) {
+        if (!g_co.h_ok[k]) continue;
+        float dx = g_co.h_pos[k][0] - pos[0], dz = g_co.h_pos[k][2] - pos[2], d = dx * dx + dz * dz;
+        if (best < 0 || d < bd) best = k, bd = d;
+    }
+    if (best < 0) return 0;
+    if (best > 0) g_rule_n[3]++;
+    memcpy(out, g_co.h_pos[best], 12);
+    return 1;
+}
+/* whether camera K (camera-to-world rows: right, up, forward, place) sees the sphere S (x, y, z, radius): its field of
+ * view is the logic view's (+0x5c, the whole angle) with the picture's 4:3, out to 400 units; generous by the radius */
+static int cam_sees(int k, const float* s) {
+    const float* m = g_co.cam[k];
+    uint32_t v = rd(VIEW_PTR);
+    float fov = v ? rf(v + LV_FOV) : 1.2f;
+    if (!(fov > 0.1f && fov < 3.0f)) fov = 1.2f;
+    float d[3] = {s[0] - m[12], s[1] - m[13], s[2] - m[14]}, r = s[3] > 0 ? s[3] : 0;
+    float x = d[0] * m[0] + d[1] * m[1] + d[2] * m[2];
+    float y = d[0] * m[4] + d[1] * m[5] + d[2] * m[6];
+    float z = d[0] * m[8] + d[1] * m[9] + d[2] * m[10];
+    float tx = tanf(fov * 0.5f), ty = tx * 0.75f;
+    if (z + r < 0.1f || z - r > 400.0f) return 0;
+    return fabsf(x) - r * 1.25f <= z * tx && fabsf(y) - r * 1.25f <= z * ty;
+}
+void ffgo_001c4010(uint32_t, uint32_t, void*, void*);
+void ffh_hulk_app_coop_vis(uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    uint32_t sp = ARG(0);
+    ffgo_001c4010(ecx, edx, st, rb);
+    if ((*(uint32_t*)rb & 0xff) || g_co.view_on || coop_n() < 2 || !sp) return;
+    for (int k = 1; k < MAXP; k++)
+        if (g_co.cam_ok[k] && cam_sees(k, (const float*)PTR(sp))) {
+            g_rule_n[0]++;
+            RET(1);
+            return;
+        }
+}
+/* a spawner's call for the next Hulk in turn */
+static void focus_call(void (*orig)(uint32_t, uint32_t, void*, void*), uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    int n = coop_n(), k = n >= 2 ? (int)(g_co.focus++ % (uint32_t)n) : 0;
+    uint32_t am = actor_mgr(), v = rd(VIEW_PTR), ch = k ? hulk_wasm_coop_player(k) : 0;
+    if (!k || !ch || !am || !v || !g_co.cam_ok[k] || g_co.view_on) {
+        orig(ecx, edx, st, rb);
+        return;
+    }
+    uint8_t keep[VIEW_SIZE];
+    uint32_t mainch = rd(am + 0x124);
+    memcpy(keep, PTR(v), VIEW_SIZE);
+    memcpy(PTR(v + LV_MATRIX), g_co.cam[k], 64);
+    if (rd(v)) ff_call_this(0x001c1f30u, rd(v), 5, v + LV_MATRIX, rd(v + 0x5c), rd(v + 0x60), rd(v + 0x64), rd(v + 0x68));
+    *(uint32_t*)PTR(am + 0x124) = ch;
+    g_rule_n[1]++;
+    orig(ecx, edx, st, rb);
+    *(uint32_t*)PTR(am + 0x124) = mainch;
+    memcpy(PTR(v), keep, VIEW_SIZE);
+    if (rd(v)) ff_call_this(0x001c1f30u, rd(v), 5, v + LV_MATRIX, rd(v + 0x5c), rd(v + 0x60), rd(v + 0x64), rd(v + 0x68));
+}
+void ffgo_0007e680(uint32_t, uint32_t, void*, void*);
+void ffgo_0007e740(uint32_t, uint32_t, void*, void*);
+void ffgo_00080820(uint32_t, uint32_t, void*, void*);
+void ffh_hulk_app_coop_spawn_cars(uint32_t ecx, uint32_t edx, void* st, void* rb) { focus_call(ffgo_0007e680, ecx, edx, st, rb); }
+void ffh_hulk_app_coop_spawn_cows(uint32_t ecx, uint32_t edx, void* st, void* rb) { focus_call(ffgo_0007e740, ecx, edx, st, rb); }
+void ffh_hulk_app_coop_spawn_peds(uint32_t ecx, uint32_t edx, void* st, void* rb) { focus_call(ffgo_00080820, ecx, edx, st, rb); }
+/* a throw by an extra Hulk aims along his own camera (the original adds the logic view's forward row, +0x3c) */
+void ffgo_001841a0(uint32_t, uint32_t, void*, void*);
+void ffh_hulk_app_coop_throw(uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    int k = 0, n = coop_n();
+    uint32_t v = rd(VIEW_PTR);
+    if (n >= 2 && v && !g_co.view_on) {
+        uint32_t ctx = rd(ecx + 0x20) ? ff_call_this(FN_OWNER_CTX, rd(ecx + 0x20), 0) : 0;
+        uint32_t ch = ctx ? ff_call_this(FN_CTX_CHAR, ctx, 0) : 0;
+        for (int j = 1; j < n; j++)
+            if (ch && ch == g_co.p[j].ch && !g_co.p[j].down && g_co.cam_ok[j]) k = j;
+    }
+    if (!k) {
+        ffgo_001841a0(ecx, edx, st, rb);
+        return;
+    }
+    float keep[16];
+    g_rule_n[2]++;
+    memcpy(keep, PTR(v + LV_MATRIX), 64);
+    memcpy(PTR(v + LV_MATRIX), g_co.cam[k], 48);                /* (his orientation; the place stays) */
+    ffgo_001841a0(ecx, edx, st, rb);
+    memcpy(PTR(v + LV_MATRIX), keep, 64);
+}
 void hulk_wasm_coop_update(int kind, float dt) {
     if (coop_n() < 2) {                                         /* (the last guest left: his Hulk goes too) */
         for (int k = 1; k < MAXP; k++)
             if (g_co.p[k].ch && kind != 6 && kind != 7) remove_player(k);
+        hulks_note();
         return;
     }
     int advance = kind != 6 && kind != 7;
     if (advance && dt > 0 && dt < 1) g_co.clock += dt;
     if (advance) players_update(dt > 0 && dt < 1 ? dt : 0);
+    hulks_note();
 }

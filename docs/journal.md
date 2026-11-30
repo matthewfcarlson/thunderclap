@@ -4746,3 +4746,17 @@ queue shots, the player's settings, TAA, 1280x960):
   and the last indirect calls). Put off during World::Render in a session and applied by the game camera after it.
 - Still view-dependent: poses are evaluated while drawing (PolySkin::vfunc_8 -> 0x284820, which also counts), so the
   host's Hulk's bone matrices differ on guests that do not draw him. The probe digest sees neither props nor poses.
+
+## 2026-11-29 wdesync3 (2): every Hulk counts for culling, spawning and despawning
+
+- gfx/coop.c's multi-Hulk rules (docs/multiplayer.md "Every Hulk counts"): the view's visibility test 0x001c4010 also
+  answers yes for what an extra Hulk's camera sees (its own cone test on the cached camera); the vehicle / cow /
+  pedestrian spawners take the Hulks in turn with that Hulk as main actor and his camera (and rebuilt frustum) in the
+  logic view; a prop throw aims by the thrower's camera; the despawn distances of 0x0007efc0, 0x00080900, 0x0007ee10 and
+  0x0002a960 are to the nearest Hulk through include/compat/hulk_coop.h, a no-op except in the wasm build (the wasm front
+  end compiles for i686: test `HULK_WASM`, not `__wasm__`, which a first build used and so never called the helper).
+  Places and cameras are cached at each update's end in game state, so the rules call no game code per test.
+- In a 3-peer far-apart sprint (12,000 frames): ~600,000 visibility answers from another Hulk's camera, ~7,300 spawner
+  turns for an extra Hulk, ~4,900 despawn checks measured to an extra Hulk; no desync.
+- Not done: the props' streaming distance (camera distance in 0x001e6390, src/game/om/Stream.cpp, whose lines another
+  lane has uncommitted edits on), poses, props/poses in the digest.

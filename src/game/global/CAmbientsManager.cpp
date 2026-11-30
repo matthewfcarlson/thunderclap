@@ -1,6 +1,7 @@
 // Merged source tree (docs/merge-once.md): one TU per recovered object; the functions are edited here.
 // object 0x000788e0..0x00081340 (kind game, layer game, confidence high), dominant class CAmbientsManager
 #include "tree_prelude.h"
+#include "compat/hulk_coop.h"   // (wdesync3) the multi-Hulk rules (wasm build only)
 #include "compat/ptr.h"
 #include "decls/physics_world.h"
 #include "decls/address.h"
@@ -5746,6 +5747,7 @@ void World::FUN_0007ee10(int arg)
     while (i < count) {
         Item_7ee10 *item = *p;
         Pos_7ee10 *q = ((Pos_7ee10 *)((owners::Owner_82cf0 *)item)->FUN_00082cf0());
+        HULK_COOP_NEAREST(&q->x, &pos);                  // (wdesync3) to the nearest Hulk (co-op)
         float dz = pos.z - q->z;
         FloatBits_7ee10 dy;
         dy.f = pos.y - q->y;
@@ -5801,6 +5803,7 @@ void Mgr_7efc0::FUN_0007efc0(int arg)
         }
         if (e->f10 == 0x13) {
             f.world->FUN_001dd520(e->f34, &f.mat);
+            HULK_COOP_NEAREST(&f.mat.m[12], &f.pos);     // (wdesync3) to the nearest Hulk (co-op)
             hulk_freg dx = f.pos.x - f.mat.m[12];
             hulk_freg dz = f.pos.z - f.mat.m[14];
             if (dz * dz + dx * dx > 32400.0f) {
@@ -6411,6 +6414,7 @@ void PropList_80900::FUN_00080900(int arg)
     table->player->transform->FUN_00059a50(&player);
     for (int i = 0; i < count; i++) {
         Prop_80900 *p = props[i];
+        HULK_COOP_NEAREST(&p->pos, &player);             // (wdesync3) to the nearest Hulk (co-op)
         float dz = player.z - p->pos.z;
         dy = player.y - p->pos.y;
         dir.y = 0.0f;
