@@ -654,3 +654,119 @@ charge glow (drawn with it, after World::Render; picture only).
   soldiers' fire). Metal shots (desert tutorial, frames 2905-2950) show the rings and the flung pedestrians.
 - Online co-op desyncs seen in these tests happen with Traversal Moves off too (lane wdesync2's); the co-op mispredict
   test of this round waits for that fix.
+
+## 14. Round 4: Quick Charge and Quick Weaponize (wcharge1)
+
+The user's requests of 2026-11-29 (remastered only; same gate as §11: Traversal Moves, `remaster_moves`; with it off
+every new hook passes straight through): "a few upgrades that make charge time way shorter, i.e. the same delay before
+it starts charging but it charges way faster", and "an upgrade to make the weaponizations faster, like turning a bus
+into a shield".
+
+### 14.1 How the original charges
+
+Every hold-to-charge move is a `charge` track (hulkfight `ChargeTrack`: begin, end, type 0 jump / 1 attack / 2 throw,
+clearOnBegin, finalCharge) in hulk.fig, 124 of them. Its action's begin (`ChargeAction::vfunc_3` 0x00171860) sets a
+rate, finalCharge (less the charge already there when finalCharge < 1) over the track's length; each frame
+(`vfunc_5` 0x001718f0) adds dt x rate to the character's charge (+0x1e58, its type +0x1e5c). The fight script's
+`charge` conditions read it at two levels, half and full (`charge >= 1` gates the full-charge versions). The tracks:
+
+| Moves | Where (hulk.fig) | Track | Original time to full |
+|---|---|---|---|
+| charged attacks (punches, kicks, smash, stomp, head butt, uppercut, ...) | `Hold~` nodes under the attacks' `windup` banks | 0 to 0.5 s (most), 0.33, 0.67, 1.0 s | 0.33-1.0 s |
+| the sonic clap and ground slam holds (Thunderclap, Critical Thunderclap) | `Hold~` | 0 to 1.33 s | 1.33 s |
+| a few combo finishers | `Hold~` | 0 to 1.5 s | 1.5 s |
+| windups with a wait | `windup` nodes | from 0.13-0.17 s to 1.0 s | 0.83-0.87 s after the wait |
+| throws (props, enemies, civilians) | the throws' `windup` | 0 to 0.4-1.0 s, then a second window easing 1.0 to 0.8 | 0.4-1.0 s |
+| charged jumps (the super jump, the sprint's charged jump, a wall jump) | jump nodes | 0 to 0.67, 0.83, 1.5 or 2.0 s | 0.67-2.0 s |
+
+The **delay before charging** is the node's own: the windup's tap-or-hold window before the `Hold~` node starts, and
+a track's begin time inside a node (0.13-0.17 s on some windups). Charge Sprint's charge (§11) is our own:
+CHARGE_DELAY 1.5 s of held trigger, then CHARGE_TIME 3 s to full; it does not use the fight charge.
+
+### 14.2 What was built
+
+| Move (store) | Cost | Listed from | Effect |
+|---|---|---|---|
+| Quick Charge I | 20,000 | chapter 2 (with Critical Thunderclap) | every charge fills 2x as fast |
+| Quick Charge II (needs I) | 60,000 | chapter 4 (with Critical Pain) | 3x as fast |
+| Quick Weaponize | 25,000 | chapter 2 (with Shield) | weaponizations play 1.5x as fast |
+
+- **Slots.** Only three spare CUnlockableMove slots were left (0x2bb-0x2bd; 0x2be-0x2c9 are §11/§12's): Quick Charge
+  got two levels (0x2bb, 0x2bc) and Quick Weaponize one (0x2bd), as the lead asked. No spare slot is left above the shipped
+  range; inside it, 22 indices init.lua never sets up (cut moves; hulk.fig never names them) could take more after a
+  check of the C++ readers of move indices (docs/journal.md, wcharge1). The store shows no levels within one move.
+- **Story gate.** init.lua unlocks the store's moves in tiers by the chapter of the mission being acquired ("Updating
+  the move list": chapters 1 to 6). Our three are listed (and unlocked, +8) only once the shipped move named above is
+  unlocked, so they appear with the charged "critical" line; a bought move stays listed. The other remaster moves stay
+  listed from the start. `HULK_TRAV_GATE=0` (tests) lists all.
+- **Quick Charge** (entry hook on 0x001718f0): for a player's Hulk (a controller slot: every co-op Hulk too), after the
+  original's step, adds dt x rate x (k - 1), so the track reaches its end value k times sooner and holds it there: the
+  charge stops at finalCharge when the original ends exactly there (clearOnBegin or finalCharge < 1, every shipped
+  track but the jumps'), else at 1 (the jumps that add to an uncleared charge; their consumers clamp at 1). A falling
+  rate (a throw's second window) is the original's. Nothing else changes: the wait before the track starts, the
+  windup animation (it plays on the node's clock), when the move releases. Charge Sprint's fill rate takes the same
+  factor (CHARGE_TIME / k; CHARGE_DELAY stays 1.5 s). No state.
+- **Quick Weaponize** (entry hook on fight::ActionList's update 0x002322f0): a weaponization is a node of hulk.fig's
+  `weaponize` bank (Y with a weaponizable prop held): the stealth truck; Steel Fists from a car (its spawn, air
+  conditioner and smash nodes); a bus or truck into a Shield; the missile pack; the boulder; the ball and chain; the
+  tank into a hammer. An action list's update runs every action of its node on its dt and advances the node's clock, so
+  updating a list whose node is one of those with dt x 1.5 plays the whole timeline faster: the prop's transformation
+  events, the camera, the hit windows. The node ends with its animation clip, which choreo2 plays at its driver's own
+  rate (+0x228), so every animation such a list starts (AnimationAction::vfunc_3 0x0013d410; through combat.c's entry
+  hook, which calls traversal.c) plays 1.5x too. The bank is found once per fight tree from the
+  player Hulk's root bank (CCharacter +0x11c -> +0xec; fight::Branch +8 name, +0x1c first child, +0x20 next) by its name
+  and its first child (`stealth_truck`); its nodes (to 32) are kept in hulk_game_state. The weaponized attacks (swings,
+  throws, the tank swing lane wcombat2 is changing) are other banks and keep their speed.
+- **Developer mode**: Force Quick Charge (Off / I / II, `dev_quick`) and Force Quick Weaponize (Off / On,
+  `dev_weapon`); tests: `HULK_TRAV_FORCE=C,J,W,A,Q,K` (Q quick charge level, K quick weaponize 0/1).
+- **Logs** (`HULK_TRAV_LOG=1`): `jump|attack|throw charge half|full after X s of its track (B-E s, final F) at xK`,
+  `sprint charge stage N after X s of charging`, `weaponization begins` / `weaponization 0x... took X s (its clock Y s)`,
+  and the weaponize bank found per fight tree.
+
+### 14.3 Measured (scripted free runs, desert tutorial, null renderer)
+
+Times from the start of the charge track (the frame the move begins charging) to the fight script's two charge
+levels, from `HULK_TRAV_LOG=1` runs of one `HULK_INPUT` script (hold X 2 s, hold Y 2 s, hold A 2.3 s, sprint 7 s) at
+Quick Charge 0 / I / II (jobs 114186-114188):
+
+| Charge | Original | Quick Charge I (x2) | Quick Charge II (x3) |
+|---|---|---|---|
+| held punch (`Hold~`, 0-0.5 s track): half / full | 0.25 / 0.50 s | 0.125 / 0.25 s | 0.083 / 0.167 s |
+| held Y attack (0-0.5 s track) | 0.25 / 0.50 s | 0.125 / 0.25 s | 0.083 / 0.167 s |
+| charged jump (0-2 s track), from the press | 1.0 / 2.0 s | 0.5 / 1.0 s | 0.33 / 0.67 s |
+| Charge Sprint, after its 1.5 s wait: first stage / full | 1.0 / 3.0 s | 0.5 / 1.5 s | 0.33 / 1.0 s |
+
+In every case the move started charging on the same frame as without the upgrade.
+
+Weaponization (Steel Fists from a desert jeep: a charged sprint into it, running grab, Y; jobs 114263/114264): the
+motion node `#82ab458a16f69443` (the fists' spawn, its smash branch) ran 4.00 s (240 frames) originally and 2.67 s
+(160 frames) with Quick Weaponize; the node's own clock covered 3.54 s in both, so every event of its timeline (the
+fists spawning at 1.17 s, the prop's events at 2.13 s) fell at the same point of the animation. Scaling only the
+node's dt was not enough (the first try: clock 5.5 s, node still 4.0 s): the node ends with its animation clip, which
+choreo2 plays at the driver's own rate, so the animation rate is scaled too. The bus-into-Shield weaponization is the
+same mechanism (`shield` node of the bank: one plain animation track and prop events by node time) but was not
+reached in a scripted run (no bus near any scripted start; see the hand-back).
+
+### 14.4 Checks
+
+Final app job 114347 (on e870ac0e9), control 114348 (HEAD's app), one host per pair:
+
+- play3 to 60,000 (null renderer): records identical to the control with faithful values (114349) and with
+  remastered + Traversal Moves on (114350; no upgrade bought in play3).
+- `HULK_ROLLTEST` identical across the Steel Fists weaponization (3150:3400, 114353) and across the held attacks, the
+  charged jump and the charged sprint (3040:3700, 114354), Quick Charge II and Quick Weaponize forced.
+- Charge times (§14.3) on the final app: 114355 (none), 114356 (Quick Charge II); Quick Charge I on 114151 (114187).
+  Weaponization: 114351 (4.00 s) / 114352 (2.67 s).
+- Co-op `coop:6000` with both forced: ok (114357).
+- Store (Metal, play4's chapter-2 save, Church > Buy Menu; 114313/114323): `+ Quick Charge I` 20,000 and `+ Quick
+  Weaponize` 25,000 after the §11/§12 moves, Quick Charge II not yet listed (chapter 4); the detail panes show our
+  text and pictures. Persistence (114345, two processes on one save folder): the first marks Quick Charge I bought
+  (`HULK_TRAV_TEST_BUY`) and saves (the record's bit 0x2bb set); the second loads that save and its Buy Menu shows
+  `+ Quick Charge I  Acquired`.
+- The string table (faithful sessions, cap 2,300): 2,285 used (was 2,277).
+
+### 14.5 Trying them
+
+Traversal Moves On, then from chapter 2 the Buy Menu: Quick Charge I, Quick Weaponize; from chapter 4 Quick Charge II.
+Or developer mode's Force Quick Charge / Force Quick Weaponize. Hold X, Y or A (or sprint with the trigger held) and
+compare the charge glow's timing; pick up a car or bus and press Y.

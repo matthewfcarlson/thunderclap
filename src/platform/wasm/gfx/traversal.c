@@ -51,10 +51,19 @@
  * game's dt, so the same input gives the same game and HULK_ROLLTEST holds. The setting is per session (netplay peers
  * must share it); replays and tests pin it off.
  *
+ * - Quick Charge I-II and Quick Weaponize (wcharge1): every charge of a player's Hulk fills 2x / 3x as fast (the fight
+ *   script's charge tracks, ChargeAction::vfunc_5 0x001718f0, and the charging sprint), the wait before it starts
+ *   unchanged; a weaponization (hulk.fig's `weaponize` bank) plays 1.5x as fast (its motion list's dt, fight::ActionList
+ *   0x002322f0, and its animations' rate, AnimationAction::vfunc_3 0x0013d410). Listed from chapters 2 / 4 / 2.
+ *
  * HULK_TRAV_LOG=1 logs the store set-up, charges, coasts, hits and bounces (2: the unlockable moves table, 3: every
- * sprint frame). HULK_TRAV_FORCE=C,J[,W,A] (tests) treats charge level C, leap J, wall fling W and air control A as bought;
+ * sprint frame, 4: the main actor's motion node by name). HULK_TRAV_FORCE=C,J[,W,A[,Q,K]] (tests) treats charge level C,
+ * leap J, wall fling W, air control A, quick charge Q and quick weaponize K (0/1) as bought; HULK_TRAV_GATE=0 lists every
+ * move whatever the story;
  * HULK_TRAV_CAM=0 / HULK_TRAV_GLOW=0 (tests) turn the camera pull-back / the glow off; HULK_TRAV_TEST_XP=N
- * (tests) gives N smash points when the moves are set up.
+ * (tests) gives N smash points when the store first lists its moves (HULK_TRAV_TEST_XP_AT=F: not before frame F);
+ * HULK_TRAV_TEST_BUY=INDEX (tests) marks one of our moves bought at the first save (a save/load check without the
+ * store's UI).
  *
  * Developer forces (wdev1; port_settings.c's developer rows, developer mode only): Force Charge Sprint / Force Mega
  * Leap set the level the hooks above use (as HULK_TRAV_FORCE does; the store still shows the real purchases), and
@@ -84,6 +93,14 @@
 static const float k_speed_top[4] = {1.0f, 1.3f, 1.5f, 1.7f};     /* by charge level: speed at full charge */
 static const float k_damage_top[4] = {1.0f, 3.0f, 5.0f, 8.0f};    /* damage at full charge */
 static const float k_push_top[4] = {1.0f, 1.5f, 2.0f, 2.5f};      /* push-back distance at full charge */
+/* (wcharge1) Quick Charge I-II: every charge of a player's Hulk fills this many times faster (the hold-to-charge
+ * attacks, throws and jumps: hulkfight ChargeAction::vfunc_5 0x001718f0; the charging sprint's own charge); the wait
+ * before it starts is the original's (the fight script's node and track timing, the sprint's CHARGE_DELAY) */
+static const float k_quick[3] = {1.0f, 2.0f, 3.0f};
+/* (wcharge1) Quick Weaponize: the weaponizations (hulk.fig's `weaponize` bank: a car into steel fists, a bus into a
+ * shield, the missile pack, the boulder, the ball and chain, the tank into a hammer, the stealth truck) play this many
+ * times faster: their node's whole timeline (animation, prop events, hit windows) runs on dt x this */
+#define WEAPONIZE_SPEED 1.5f
 #define LEAP_STEP 0.10f                 /* per leap level */
 #define BOUNCE_WINDOW 0.25f             /* seconds after touching down (motion state Air -> another) */
 #define BOUNCE_STEP 0.12f               /* per chain step */
@@ -134,18 +151,31 @@ static const float k_air_strafe[4] = {0.0f, 5.0f, 8.0f, 11.0f};  /* units/s of s
 #define GLOW_FALL 0.45f
 
 /* the store */
-/* twelve spare CUnlockableMove slots (the shipped init.lua sets up none of 0x2bb..0x2c9): the first six (wtrav1) at
- * 0x2c4..0x2c9, the wall fling and air control (wtrav2) at 0x2be..0x2c3. A slot is a save bit: never move one. */
-#define FIRST_OURS 0x2be                /* the lowest of ours; the shipped moves are below it (0x266..0x2ba) */
+/* all fifteen spare CUnlockableMove slots (the shipped init.lua sets up none of 0x2bb..0x2c9): the first six (wtrav1)
+ * at 0x2c4..0x2c9, the wall fling and air control (wtrav2) at 0x2be..0x2c3, Quick Charge I-II and Quick Weaponize
+ * (wcharge1) at 0x2bb..0x2bd. A slot is a save bit: never move one. No spare slot is left above the shipped range
+ * (22 never-set-up indices inside it remain: docs/journal.md wcharge1). */
+#define FIRST_OURS 0x2bb                /* the lowest of ours; the shipped moves are below it (0x266..0x2ba) */
 enum { M_CHARGE1, M_CHARGE2, M_CHARGE3, M_LEAP1, M_LEAP2, M_LEAP3, M_FLING1, M_FLING2, M_FLING3, M_AIR1, M_AIR2,
-       M_AIR3, N_MOVES };
-static const int k_slot[N_MOVES] = {0x2c4, 0x2c5, 0x2c6, 0x2c7, 0x2c8, 0x2c9, 0x2be, 0x2bf, 0x2c0, 0x2c1, 0x2c2, 0x2c3};
-/* priced like the original's upgrade lines (Air Dash 12,000 / Super 25,000 / Double 60,000 / Double Super 150,000) */
-static const int k_cost[N_MOVES] = {20000, 50000, 100000, 10000, 25000, 60000, 15000, 35000, 75000, 8000, 20000, 45000};
-/* the shipped moves whose pictures (+0x48) ours show: Dashing Straight, Air Dash, Super Air Dash and Air Recovery
- * (slots 0x267 / 0x26f / 0x29b / 0x269) */
+       M_AIR3, M_QUICK1, M_QUICK2, M_WEAPON, N_MOVES };
+static const int k_slot[N_MOVES] = {0x2c4, 0x2c5, 0x2c6, 0x2c7, 0x2c8, 0x2c9, 0x2be, 0x2bf, 0x2c0, 0x2c1, 0x2c2, 0x2c3,
+                                    0x2bb, 0x2bc, 0x2bd};
+/* priced like the original's upgrade lines (Air Dash 12,000 / Super 25,000 / Double 60,000 / Double Super 150,000;
+ * Power Surge 25,000 / 50,000 / 120,000) */
+static const int k_cost[N_MOVES] = {20000, 50000, 100000, 10000, 25000, 60000, 15000, 35000, 75000, 8000, 20000, 45000,
+                                    20000, 60000, 25000};
+/* the shipped moves whose pictures (+0x48) ours show: Dashing Straight, Air Dash, Super Air Dash, Air Recovery,
+ * Critical Thunderclap and Shield (slots 0x267 / 0x26f / 0x29b / 0x269 / 0x278 / 0x26c) */
 static const int k_picture_from[N_MOVES] = {0x267, 0x267, 0x267, 0x26f, 0x26f, 0x26f, 0x29b, 0x29b, 0x29b,
-                                            0x269, 0x269, 0x269};
+                                            0x269, 0x269, 0x269, 0x278, 0x278, 0x26c};
+/* the move a move needs bought first (-1: none): level n of a line needs level n-1 */
+static const int k_needs[N_MOVES] = {-1, M_CHARGE1, M_CHARGE2, -1, M_LEAP1, M_LEAP2, -1, M_FLING1, M_FLING2, -1,
+                                     M_AIR1, M_AIR2, -1, M_QUICK1, -1};
+/* (wcharge1) a move the store lists only once the story has unlocked a shipped move (its locked byte +8 clear; init.lua
+ * unlocks the store's moves in tiers by the chapter of the mission being acquired, "Updating the move list"): Quick
+ * Charge I with Critical Thunderclap (move_19, chapter 2), II with Critical Pain (move_48, chapter 4), Quick Weaponize
+ * with Shield (move_7, chapter 2). A move already bought stays listed. 0: always listed (HULK_TRAV_GATE=0, tests: all). */
+static const int k_gate[N_MOVES] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x278, 0x295, 0x26c};
 static int ours(uint32_t index) {      /* index -> our move, -1 */
     for (int m = 0; m < N_MOVES; m++)
         if ((uint32_t)k_slot[m] == index) return m;
@@ -171,9 +201,10 @@ static int ours(uint32_t index) {      /* index -> our move, -1 */
 #define TRIGGER 5                       /* the sprint button (Free Look, the right trigger) */
 
 static int g_on;
-static int g_force_charge = -1, g_force_leap = -1, g_force_fling = -1, g_force_air = -1;
+static int g_force_charge = -1, g_force_leap = -1, g_force_fling = -1, g_force_air = -1, g_force_quick = -1, g_force_weapon = -1;
 static int g_dev_charge, g_dev_leap, g_dev_moves;   /* developer forces (wdev1): 0 off */
 static int g_dev_fling, g_dev_air;                   /* (wtrav2) */
+static int g_dev_quick, g_dev_weapon;                /* (wcharge1) */
 static int g_saving;                                 /* inside the save's capture 0x0008b560 */
 static int log_level(void) {
     static int l = -1;
@@ -259,10 +290,10 @@ void hulk_wasm_traversal_apply(int value) {
     g_on = value != 0;
     sprint_knob();
     const char* f = getenv("HULK_TRAV_FORCE");
-    if (f && *f) {                              /* C,J[,W,A]: charge, leap, wall fling, air control levels */
-        int* lv[4] = {&g_force_charge, &g_force_leap, &g_force_fling, &g_force_air};
+    if (f && *f) {          /* C,J[,W,A[,Q,K]]: charge, leap, wall fling, air control, quick charge, quick weaponize */
+        int* lv[6] = {&g_force_charge, &g_force_leap, &g_force_fling, &g_force_air, &g_force_quick, &g_force_weapon};
         const char* c = f;
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 6; i++) {
             *lv[i] = c ? atoi(c) : 0;
             if (c) c = strchr(c, ',');
             if (c) c++;
@@ -275,6 +306,8 @@ void hulk_wasm_traversal_force_leap(int value) { g_dev_leap = value > 0 && value
 void hulk_wasm_traversal_force_moves(int value) { g_dev_moves = value != 0; }
 void hulk_wasm_traversal_force_fling(int value) { g_dev_fling = value > 0 && value <= 3 ? value : 0; }
 void hulk_wasm_traversal_force_air(int value) { g_dev_air = value > 0 && value <= 3 ? value : 0; }
+void hulk_wasm_traversal_force_quick(int value) { g_dev_quick = value > 0 && value <= 2 ? value : 0; }
+void hulk_wasm_traversal_force_weapon(int value) { g_dev_weapon = value != 0; }
 
 static uint32_t rd(uint32_t a) { return a ? *(uint32_t*)PTR(a) : 0; }
 static float rf(uint32_t a) { return *(float*)PTR(a); }
@@ -317,6 +350,16 @@ static int charge_level(void) { return level_of(M_CHARGE1, g_dev_charge ? g_dev_
 static int leap_level(void) { return level_of(M_LEAP1, g_dev_leap ? g_dev_leap : g_force_leap); }
 static int fling_level(void) { return level_of(M_FLING1, g_dev_fling ? g_dev_fling : g_force_fling); }
 static int air_level(void) { return level_of(M_AIR1, g_dev_air ? g_dev_air : g_force_air); }
+static int quick_level(void) {         /* (two levels) */
+    int f = g_dev_quick ? g_dev_quick : g_force_quick;
+    if (f >= 0) return f > 2 ? 2 : f;
+    uint32_t mgr = unlocks();
+    return bought(mgr, M_QUICK1) ? 1 + bought(mgr, M_QUICK2) : 0;
+}
+static int weapon_level(void) {
+    int f = g_dev_weapon ? 1 : g_force_weapon;
+    return f >= 0 ? f != 0 : bought(unlocks(), M_WEAPON);
+}
 
 static void end_charge(const char* why) {
     if (g_tv.ch && log_level())
@@ -367,8 +410,18 @@ void ffh_hulk_app_sprint_frame(uint32_t ecx, uint32_t edx, void* st, void* rb) {
         /* a fresh charge waits CHARGE_DELAY of held trigger (the sprint runs as the original's meanwhile); a charge
          * the player resumes from a coast goes on at once */
         if (g_tv.charge > 0 || (g_tv.wait += dt) >= CHARGE_DELAY) {
-            g_tv.charge += dt / CHARGE_TIME;
+            float c0 = g_tv.charge;
+            g_tv.charge += dt * k_quick[quick_level()] / CHARGE_TIME;      /* (Quick Charge: the wait stays, wcharge1) */
             if (g_tv.charge > 1) g_tv.charge = 1;
+            if (log_level()) {                  /* (the fill's times: from the charge's start to each stage) */
+                static float t;
+                if (c0 <= 0) t = 0;
+                t += dt;
+                for (int k = 1; k <= 3; k++)
+                    if (c0 < k / 3.0f - 1e-4f && g_tv.charge >= k / 3.0f - 1e-4f)
+                        fprintf(stderr, "hulk: traversal: frame %u: sprint charge stage %d after %.3f s of charging "
+                                "(quick charge x%.1f)\n", SIM->frame, k, (double)t, (double)k_quick[quick_level()]);
+            }
         }
     } else if (g_tv.charge <= 0) {
         g_tv.wait = 0;                          /* (let go before the charge started: the wait starts over) */
@@ -579,6 +632,202 @@ static void hit_damage_charge(uint32_t ecx, void* st) {
     g_tv.coast = 0;
 }
 
+/* ---------------------------------------------------------------------------------------------- quick charge */
+/* (wcharge1) hulkfight ChargeAction::vfunc_5 0x001718f0 (event, dt; this +0x1c the ChargeTrack: +0x0c begin, +0x10 end,
+ * +0x14 the charge type (0 jump, 1 attack, 2 throw), +0x18 clearOnBegin, +0x1c finalCharge; +0x20 the owner, +0x24 the
+ * rate its begin 0x00171860 set: finalCharge (less the charge already there when finalCharge < 1) over the track's
+ * length): the character's charge (+0x1e58, its type +0x1e5c) grows by dt x rate. Every hold-to-charge move is such a
+ * track in hulk.fig: the attacks' `Hold~` nodes under their `windup` banks (0.33 to 1.5 s to full, most 0.5 s), the
+ * throws' windups (0.4 to 1 s) and the charged jumps (0.67 to 2 s). The node's own wait before the track starts (the
+ * tap-or-hold window, a begin of 0.13 to 0.17 s) is untouched; Quick Charge multiplies the rate while the track runs,
+ * and the charge stops at the value the original reaches at the track's end (finalCharge; 1 when the track adds to a
+ * charge it did not clear, whose consumers clamp at 1). A falling rate (finalCharge below the charge: a throw's
+ * second window) is the original's. Only a player's Hulk (a controller slot); no state of its own. */
+static struct { uint32_t trk, frame; float t; } g_qlog;  /* (HULK_TRAV_LOG only: the fill's times) */
+void ffgo_001718f0(uint32_t, uint32_t, void*, void*);
+void ffh_hulk_app_charge_fill(uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    if (!g_on || ARG(0) != 0) {
+        ffgo_001718f0(ecx, edx, st, rb);
+        return;
+    }
+    int lvl = quick_level();
+    if (!lvl && !log_level()) {
+        ffgo_001718f0(ecx, edx, st, rb);
+        return;
+    }
+    uint32_t ch = char_of_owner(rd(ecx + 0x20)), trk = rd(ecx + 0x1c);
+    if (!controlled(ch) || !trk) {
+        ffgo_001718f0(ecx, edx, st, rb);
+        return;
+    }
+    float dt = ARGF(1), rate = rf(ecx + 0x24);
+    float before = rd(ch + 0x1e5c) == rd(trk + 0x14) ? rf(ch + 0x1e58) : 0.0f;
+    ffgo_001718f0(ecx, edx, st, rb);
+    float after = rf(ch + 0x1e58), v = after;
+    if (lvl && rate > 0 && dt > 0 && dt < 1) {
+        float len = rf(trk + 0x10) - rf(trk + 0x0c), fin = rf(trk + 0x1c);
+        int exact = len > 0 && (rd(trk + 0x18) & 0xff || fin < 1);     /* the original ends exactly at finalCharge */
+        v = after + dt * rate * (k_quick[lvl] - 1);
+        if (exact) {
+            if (before <= fin + 1e-5f && v > fin) v = fin;
+        } else if (v > 1 && v > after) {
+            v = after > 1 ? after : 1;
+        }
+        if (v < after) v = after;
+        wf(ch + 0x1e58, v);
+    }
+    if (log_level()) {
+        if (g_qlog.trk != trk || SIM->frame > g_qlog.frame + 2) g_qlog.trk = trk, g_qlog.t = 0;   /* (a new hold) */
+        g_qlog.frame = SIM->frame;
+        float t0 = g_qlog.t;
+        g_qlog.t += dt;
+        static const char* const type[3] = {"jump", "attack", "throw"};
+        uint32_t ty = rd(trk + 0x14);
+        for (int k = 0; k < 2; k++) {           /* the charge conditions' levels: half and full */
+            float lv = k ? 0.999f : 0.5f;
+            if (before < lv && v >= lv)
+                fprintf(stderr, "hulk: traversal: frame %u: %s charge %s after %.3f s of its track (%.2f-%.2f s, final "
+                        "%.2f) at x%.1f\n", SIM->frame, ty < 3 ? type[ty] : "?", k ? "full" : "half",
+                        (double)(t0 + dt * (lv - before) / (v - before)), (double)rf(trk + 0x0c), (double)rf(trk + 0x10),
+                        (double)rf(trk + 0x1c), (double)k_quick[lvl]);
+        }
+    }
+}
+
+/* ---------------------------------------------------------------------------------------------- quick weaponize */
+/* (wcharge1) A weaponization is a node of hulk.fig's `weaponize` bank (Y with a weaponizable prop in hand: the stealth
+ * truck; steel fists from a car (its spawn, air-conditioner and smash nodes); a bus or truck into a shield; the missile
+ * pack; the boulder; the ball and chain; the tank into a hammer). A fight::ActionList's update 0x002322f0 (this, the
+ * list: +0 its node, +4 a node starting this update; (event, dt)) runs every action of its node on dt and advances its
+ * clock (+0x1c), so a node of that bank updated with dt x WEAPONIZE_SPEED plays its whole timeline faster: the
+ * animation, the prop's transformation events, camera and hit windows, and its end. The bank's nodes are found once
+ * per fight tree (the player Hulk's root bank, CCharacter +0x11c -> +0xec; banks and nodes are fight::Branch, a
+ * pure3d::Entity: +8 the 64-bit name, +0x1c the first child, +0x20 the next) and kept in hulk_game_state. */
+#define WZ_MAX 32
+static struct {
+    uint32_t root, bank;        /* the fight tree they were found in and its weaponize bank (0: none) */
+    int32_t n;
+    uint32_t node[WZ_MAX];
+} g_wz GAME_STATE;
+static uint64_t fig_hash(const char* s, int fold) {      /* FUN_002672f0 / the case-folding FUN_00267340 */
+    uint64_t v = 0;
+    for (; *s; s++) {
+        int c = (signed char)*s;
+        if (fold && c < 'a') c += 0x20;
+        v = v * 0x1003fULL ^ (uint64_t)(int64_t)c;
+    }
+    return v;
+}
+static int named(uint32_t b, const char* s) {
+    uint64_t h = (uint64_t)rd(b + 8) | (uint64_t)rd(b + 0xc) << 32;
+    return h == fig_hash(s, 0) || h == fig_hash(s, 1);
+}
+static void wz_add(uint32_t b, int depth) {
+    for (uint32_t c = rd(b + 0x1c); c && g_wz.n < WZ_MAX; c = rd(c + 0x20)) {
+        g_wz.node[g_wz.n++] = c;
+        if (depth < 3) wz_add(c, depth + 1);
+    }
+}
+static uint32_t wz_find(uint32_t b, int depth, int* budget) {
+    for (uint32_t c = rd(b + 0x1c); c && --*budget > 0; c = rd(c + 0x20)) {
+        if (named(c, "weaponize") && rd(c + 0x1c) && named(rd(c + 0x1c), "stealth_truck")) return c;
+        if (depth < 12) {
+            uint32_t f = wz_find(c, depth + 1, budget);
+            if (f) return f;
+        }
+    }
+    return 0;
+}
+static void wz_scan(uint32_t ch) {
+    uint32_t host = ch ? rd(ch + 0x11c) : 0, root = host ? rd(host + 0xec) : 0;
+    if (!root || (root == g_wz.root && (!g_wz.bank || named(g_wz.bank, "weaponize")))) return;
+    g_wz.root = root;
+    g_wz.n = 0;
+    int budget = 20000;
+    g_wz.bank = wz_find(root, 0, &budget);
+    if (g_wz.bank) wz_add(g_wz.bank, 0);
+    if (log_level())
+        fprintf(stderr, "hulk: traversal: frame %u: fight tree 0x%x: weaponize bank 0x%x, %d nodes\n", SIM->frame, root,
+                g_wz.bank, g_wz.n);
+}
+static int wz_node(uint32_t node) {
+    for (int i = 0; node && i < g_wz.n; i++)
+        if (g_wz.node[i] == node) return 1;
+    return 0;
+}
+static float g_wz_anim;                /* inside a weaponize list's update: its animations' rate factor (0: none) */
+static struct { uint32_t list, node; float t, clock0, clock1; } g_wzlog;   /* (HULK_TRAV_LOG only: the weaponization's time) */
+void ffgo_002322f0(uint32_t, uint32_t, void*, void*);
+void ffh_hulk_app_action_list(uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    uint32_t node = rd(ecx + 4) ? rd(ecx + 4) : rd(ecx);
+    if (log_level() >= 4) {                     /* (the main actor's own lists: each node change, by name) */
+        static uint32_t seen_list[8], seen_node[8];
+        uint32_t w = rd(WORLD_PTR), am = w ? rd(w + 0x20) : 0, ch = am ? rd(am + 0x124) : 0;
+        if (ch && ecx >= ch && ecx < ch + 0x2400) {
+            int k = (int)((ecx - ch) / 4) % 8;
+            if (seen_list[k] != ecx || seen_node[k] != node) {
+                seen_list[k] = ecx, seen_node[k] = node;
+                fprintf(stderr, "hulk: traversal: frame %u: list +0x%x node 0x%x name %08x%08x%s\n", SIM->frame,
+                        ecx - ch, node, node ? rd(node + 0xc) : 0, node ? rd(node + 8) : 0, wz_node(node) ? " (weaponize)" : "");
+            }
+        }
+    }
+    /* dt is scaled only for a character's motion list (CCharacter +0xdc, a player Hulk's own tree): a node's Execute
+     * tracks run their branches in lists of their own on the dt the motion list gave them (already scaled). Every
+     * weaponize list (the motion list or such a branch's) starts its animations at k times their rate */
+    uint32_t ch = ecx - 0xdc;
+    int wz = g_on && g_wz.n && wz_node(node);
+    int motion = wz && controlled(ch) && rd(ch + 0x11c) && rd(rd(ch + 0x11c) + 0xec) == g_wz.root;
+    if (wz && !motion) {
+        float k0 = g_wz_anim;
+        if (g_wz_anim == 0 && weapon_level()) g_wz_anim = WEAPONIZE_SPEED;   /* (a branch of a player's motion list) */
+        ffgo_002322f0(ecx, edx, st, rb);
+        g_wz_anim = k0;
+        return;
+    }
+    if (!motion) {
+        if (g_wzlog.list == ecx && log_level() && !(g_on && g_wz.n && wz_node(node))) {
+            fprintf(stderr, "hulk: traversal: frame %u: weaponization 0x%x took %.3f s (its clock %.3f s) at x%.2f\n",
+                    SIM->frame, g_wzlog.node, (double)g_wzlog.t, (double)(g_wzlog.clock1 - g_wzlog.clock0),
+                    (double)(weapon_level() ? WEAPONIZE_SPEED : 1.0f));
+            g_wzlog.list = 0;
+        }
+        ffgo_002322f0(ecx, edx, st, rb);
+        return;
+    }
+    float dt = ARGF(1), k = weapon_level() ? WEAPONIZE_SPEED : 1.0f;
+    if (log_level()) {
+        if (g_wzlog.list != ecx) {
+            g_wzlog.list = ecx, g_wzlog.t = 0, g_wzlog.clock0 = rf(ecx + 0x1c);
+            fprintf(stderr, "hulk: traversal: frame %u: weaponization begins (node 0x%x)\n", SIM->frame, node);
+        }
+        if (dt > 0 && dt < 1) g_wzlog.t += dt;
+        g_wzlog.node = node;
+    }
+    if (k != 1 && dt > 0 && dt < 1) ARGF(1) = dt * k;
+    float k0 = g_wz_anim;
+    g_wz_anim = k != 1 ? k : 0;
+    ffgo_002322f0(ecx, edx, st, rb);
+    g_wz_anim = k0;
+    ARGF(1) = dt;
+    g_wzlog.clock1 = rf(ecx + 0x1c);
+}
+
+/* hulkfight AnimationAction::vfunc_3 0x0013d410 (an animation track's begin, inside its list's update): the
+ * choreo2::AnimationDriver it makes (+0x24) plays at +0x228 (the track's rate, or the clip fitted to the track's
+ * window); called from combat.c's entry hook (ffh_hulk_app_anim) after the original. A weaponization's plays k times
+ * faster, so the clip, its root motion and the node's end (the action ends with the clip, vfunc_5 0x0013a5f0) keep
+ * step with the node's scaled clock */
+void hulk_wasm_traversal_anim_begin(uint32_t ecx, void* rb) {     /* (combat.c's entry hook, after the original) */
+    uint32_t drv = rd(ecx + 0x24);
+    if (g_wz_anim > 0 && (*(uint32_t*)rb & 0xff) && drv) {
+        wf(drv + 0x228, rf(drv + 0x228) * g_wz_anim);
+        if (log_level() >= 2)
+            fprintf(stderr, "hulk: traversal: frame %u: weaponization animation at rate %.3f\n", SIM->frame,
+                    (double)rf(drv + 0x228));
+    }
+}
+
 /* ---------------------------------------------------------------------------------------------- jumps */
 void ffgo_00013b90(uint32_t, uint32_t, void*, void*);
 void ffh_hulk_app_jump_begin(uint32_t ecx, uint32_t edx, void* st, void* rb) {
@@ -761,6 +1010,9 @@ static const char* const k_keys[N_MOVES][3] = {
     {"TBS_PORT_MV_AIR1", "TBS_PORT_MV_AIR_COMBO", "TBS_PORT_MV_AIR1_DESC"},
     {"TBS_PORT_MV_AIR2", "TBS_PORT_MV_AIR_COMBO", "TBS_PORT_MV_AIR2_DESC"},
     {"TBS_PORT_MV_AIR3", "TBS_PORT_MV_AIR_COMBO", "TBS_PORT_MV_AIR3_DESC"},
+    {"TBS_PORT_MV_QUICK1", "TBS_PORT_MV_QUICK_COMBO", "TBS_PORT_MV_QUICK1_DESC"},
+    {"TBS_PORT_MV_QUICK2", "TBS_PORT_MV_QUICK_COMBO", "TBS_PORT_MV_QUICK2_DESC"},
+    {"TBS_PORT_MV_WEAPON", "TBS_PORT_MV_WEAPON_COMBO", "TBS_PORT_MV_WEAPON_DESC"},
 };
 
 /* Our moves in the manager: set up once per manager whose shipped moves are (init.lua ran: the first move has a
@@ -793,18 +1045,15 @@ static void store_setup(void) {
             ff_call_this(FN_SETUP_MOVE, mgr, 6, (uint32_t)idx, (uint32_t)(uintptr_t)k_keys[m][0],
                          (uint32_t)(uintptr_t)k_keys[m][1], (uint32_t)(uintptr_t)k_keys[m][2],
                          (uint32_t)(uintptr_t)pic[m], (uint32_t)k_cost[m]);
-            if (m % 3) ff_call_this(FN_DEPENDENCY, mgr, 2, (uint32_t)idx, (uint32_t)k_slot[m - 1]);   /* (level n needs n-1) */
+            if (k_needs[m] >= 0) ff_call_this(FN_DEPENDENCY, mgr, 2, (uint32_t)idx, (uint32_t)k_slot[k_needs[m]]);
         }
         g_tv.setup_ok = 1;
-        const char* xp = getenv("HULK_TRAV_TEST_XP");    /* (tests: smash points to buy with, once a manager) */
-        uint32_t w = rd(WORLD_PTR), game = w ? rd(w + 0x54) : 0, stats = game ? ff_call_this(FN_STATS, game, 0) : 0;
-        if (xp && *xp && stats) ff_call_this(FN_ADD_XP, stats, 1, (uint32_t)atoi(xp));
         if (log_level()) {
             uint32_t strings = ff_call(FN_STRINGS, 0);
             uint32_t it = rd(mgr + 4u * (uint32_t)k_slot[0]);
             int sid = strings && it ? (int32_t)ff_call_this(FN_STRING_ID, strings, 2, rd(it + 0x10), rd(it + 0x14)) : -2;
-            fprintf(stderr, "hulk: traversal: frame %u: %d moves set up (slots 0x%x..0x%x; name string %d)\n",
-                    SIM->frame, N_MOVES, FIRST_OURS, k_slot[M_CHARGE3 + 3], sid);
+            fprintf(stderr, "hulk: traversal: frame %u: %d moves set up (slots 0x%x..0x2c9; name string %d)\n",
+                    SIM->frame, N_MOVES, FIRST_OURS, sid);
         }
     }
     if (!g_tv.setup_ok) return;
@@ -818,19 +1067,32 @@ static void store_setup(void) {
         if (v == 0xffffffffu || ours(v) >= 0) break;
         start++;
     }
-    if (start > 100 - N_MOVES) start = 100 - N_MOVES;
-    for (int p = 0; p < 100; p++) {             /* ours anywhere else: taken out */
+    /* (wcharge1) the moves the story has reached (k_gate), in table order: rank[m] their place after the prefix */
+    static int gate_knob = -1;                  /* HULK_TRAV_GATE=0 (tests): every move listed */
+    if (gate_knob < 0) gate_knob = !getenv("HULK_TRAV_GATE") || atoi(getenv("HULK_TRAV_GATE")) != 0;
+    int rank[N_MOVES], shown = 0;
+    for (int m = 0; m < N_MOVES; m++) {
+        uint32_t g = k_gate[m] ? rd(mgr + 4u * (uint32_t)k_gate[m]) : 0;
+        int open = !k_gate[m] || !gate_knob || (g && !*(uint8_t*)PTR(g + 8)) || bought(mgr, m);
+        rank[m] = open ? shown++ : -1;
+    }
+    if (start > 100 - shown) start = 100 - shown;
+    for (int p = 0; p < 100; p++) {             /* ours anywhere else (or not reached): taken out */
         uint32_t v = rd(ord + 4u * (uint32_t)p);
-        if (ours(v) >= 0 && (p < start || p >= start + N_MOVES || ours(v) != p - start))
-            *(uint32_t*)PTR(ord + 4u * (uint32_t)p) = 0xffffffffu;
+        int m = ours(v);
+        if (m >= 0 && (rank[m] < 0 || p != start + rank[m])) *(uint32_t*)PTR(ord + 4u * (uint32_t)p) = 0xffffffffu;
     }
     for (int m = 0; m < N_MOVES; m++) {
-        uint32_t idx = (uint32_t)k_slot[m], pos = (uint32_t)(start + m);
+        uint32_t idx = (uint32_t)k_slot[m], it = rd(mgr + 4 * idx);
+        if (rank[m] < 0) {                      /* not reached yet: locked, not listed */
+            if (it && !*(uint8_t*)PTR(it + 8)) *(uint8_t*)PTR(it + 8) = 1;
+            continue;
+        }
+        uint32_t pos = (uint32_t)(start + rank[m]);
         if (rd(ord + 4 * pos) != idx) {
             ff_call_this(FN_FE_ORDER, mgr, 3, idx, pos, 0u);
             if (log_level()) fprintf(stderr, "hulk: traversal: frame %u: move 0x%x at store position %u\n", SIM->frame, idx, pos);
         }
-        uint32_t it = rd(mgr + 4 * idx);
         if (it && *(uint8_t*)PTR(it + 8)) *(uint8_t*)PTR(it + 8) = 0;      /* unlocked: listed */
     }
     if (log_level() >= 2 && SIM->frame % 3000 == 0) dump_moves(mgr);
@@ -842,6 +1104,14 @@ static void store_setup(void) {
 void ffgo_000c21b0(uint32_t, uint32_t, void*, void*);
 void ffh_hulk_app_store_list(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     if (g_on) store_setup();
+    static int xp_given;                        /* HULK_TRAV_TEST_XP=N (tests): N smash points at the store's first list */
+    const char* xp = getenv("HULK_TRAV_TEST_XP");
+    uint32_t w = rd(WORLD_PTR), game = w ? rd(w + 0x54) : 0, stats = game ? ff_call_this(FN_STATS, game, 0) : 0;
+    const char* xp_at = getenv("HULK_TRAV_TEST_XP_AT");     /* (=F: not before frame F, e.g. after a save loaded) */
+    if (g_on && !xp_given && xp && *xp && stats && (!xp_at || SIM->frame >= (uint32_t)atoi(xp_at))) {
+        ff_call_this(FN_ADD_XP, stats, 1, (uint32_t)atoi(xp));
+        xp_given = 1;
+    }
     ffgo_000c21b0(ecx, edx, st, rb);
 }
 
@@ -870,6 +1140,10 @@ static void update_moves(int kind, float dt) {
     if (kind == 6 || kind == 7) return;
     if (dt > 0 && dt < 1) g_tv.clock += dt;
     store_setup();
+    {
+        uint32_t w0 = rd(WORLD_PTR), am0 = w0 ? rd(w0 + 0x20) : 0;
+        wz_scan(am0 ? rd(am0 + 0x124) : 0);      /* (wcharge1) the weaponize bank's nodes */
+    }
     /* landings: the main actor's motion state (+0x140: 0 none, 1 standing, 2 prone, 3 air, 4 climbing) leaving air */
     uint32_t w = rd(WORLD_PTR), am = w ? rd(w + 0x20) : 0, ch = am ? rd(am + 0x124) : 0;
     if (!controlled(ch)) {
@@ -1510,10 +1784,29 @@ void ffh_hulk_app_unlock_on(uint32_t ecx, uint32_t edx, void* st, void* rb) {
 void ffgo_0008b560(uint32_t, uint32_t, void*, void*);
 void ffh_hulk_app_save_capture(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     uint32_t slot = ARG(1);
+    const char* buy = getenv("HULK_TRAV_TEST_BUY");          /* (tests: =INDEX marks that move bought at the first save) */
+    static int buy_done;
+    uint32_t bmgr = g_on && buy && *buy && !buy_done ? unlocks() : 0, bidx = buy ? (uint32_t)strtoul(buy, 0, 0) : 0;
+    uint32_t bit = bmgr && ours(bidx) >= 0 ? rd(bmgr + 4u * bidx) : 0;
+    if (bit) {
+        *(uint8_t*)PTR(bit + 0x20) = 1;
+        buy_done = 1;
+        fprintf(stderr, "hulk: traversal: frame %u: test: move 0x%x marked bought\n", SIM->frame, bidx);
+    }
     g_saving++;
     ffgo_0008b560(ecx, edx, st, rb);
     g_saving--;
-    uint32_t mgr = g_dev_moves && log_level() ? unlocks() : 0, rec = rd(ecx + 0xac8);
+    uint32_t rec0 = rd(ecx + 0xac8);
+    if (g_on && log_level() && rec0 && slot <= 8) {    /* (wcharge1) our moves' purchase bits in the record written */
+        uint32_t r = rec0 + slot * 0xbe8u, m0 = unlocks();
+        fprintf(stderr, "hulk: traversal: frame %u: save captured (slot %u): our purchase bits", SIM->frame, slot);
+        for (int m = 0; m < N_MOVES; m++) {
+            uint32_t i = (uint32_t)k_slot[m];
+            fprintf(stderr, " %x:%u/%u", i, (rd(r + 0xb8 + 4 * (i / 32)) >> (i % 32)) & 1, (unsigned)bought(m0, m));
+        }
+        fprintf(stderr, "\n");
+    }
+    uint32_t mgr = g_dev_moves && log_level() ? unlocks() : 0, rec = rec0;
     if (!mgr || !rec || slot > 8) return;
     rec += slot * 0xbe8u;
     int forced = 0, bought_n = 0, bad = 0;

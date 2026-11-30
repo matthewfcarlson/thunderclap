@@ -296,8 +296,10 @@ static void note_anim(int k, uint32_t ch, uint32_t lo, uint32_t hi, const char* 
 /* AnimationAction::vfunc_3 0x0013d410 (the plain animation track's begin: +0x1c the track, its name hash +0x18, +0x20
  * the owner): the tank grab's and the hammer toss's animations, after the original */
 void ffgo_0013d410(uint32_t, uint32_t, void*, void*);
+void hulk_wasm_traversal_anim_begin(uint32_t ecx, void* rb);       /* traversal.c: Quick Weaponize's rate (wcharge1) */
 void ffh_hulk_app_anim(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     ffgo_0013d410(ecx, edx, st, rb);
+    hulk_wasm_traversal_anim_begin(ecx, rb);
     if (!on() && !log_env()) return;
     uint32_t tr = rd(ecx + 0x1c);
     if (!tr) return;

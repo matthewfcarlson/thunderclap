@@ -4703,3 +4703,26 @@ queue shots, the player's settings, TAA, 1280x960):
   nothing is replayed, so the room was not re-added. The null renderer runs no rm draw hooks: Metal only to reproduce.
 - Regression: tests/wasm/rain_cover_load.sh JOB [N] (Metal, queue): N replays past 13,082 with wbar1's settings; fails
   on a failed run, a trap or a dead-buffer line.
+
+## 2026-11-29 wcharge1: Quick Charge and Quick Weaponize (docs/traversal.md §14)
+
+- Every hold-to-charge move is a hulkfight `charge` track (124 in hulk.fig: begin, end, type jump/attack/throw,
+  clearOnBegin, finalCharge); ChargeAction::vfunc_3 0x171860 sets rate = finalCharge (less the charge already there
+  when finalCharge < 1) / length, vfunc_5 0x1718f0 adds dt x rate to CCharacter +0x1e58 (type +0x1e5c). The "delay
+  before charging" is the node's (the windup's tap-or-hold window, a track's begin). Attack holds fill in 0.33-1.5 s
+  (most 0.5 s), throws 0.4-1 s, charged jumps 0.67-2 s.
+- The player's motion fight::ActionList is CCharacter +0xdc (CCharacter +0xb4 is the AI's, run by 0x0003b7d0 only
+  without a controller slot). fight::Branch (Bank/Node, a pure3d::Entity): +8 the 64-bit name, +0x10 kind, +0x1c
+  first child, +0x20 next; a character's root bank is CCharacter +0x11c -> +0xec. An ActionList: +0 node, +4 the node
+  starting this update, +0x1c its clock; 0x2322f0 (event, dt) starts and times its actions, 0x231f20 runs them.
+- A weaponization (hulk.fig `weaponize` bank, 11 branches) ends with its animation clip, not its node clock: choreo2's
+  AnimationDriver plays at +0x228 (AnimationAction::vfunc_3 0x13d410: the track's rate, or the clip fitted to a finite
+  window), so speeding a node needs both its list's dt and its drivers' rate. Steel Fists from a jeep: 4.00 s -> 2.67 s
+  at x1.5. Node Execute tracks run their branches in lists of their own, updated from the action's vfunc_5 with the
+  parent's (already scaled) dt: scale dt only at the character's own list.
+- Only three CUnlockableMove slots above the shipped range were spare (0x2bb-0x2bd); 0x2bb-0x2c9 are now all ours.
+  Inside the shipped range init.lua sets up 63 of 0x266-0x2ba's 85 indices: the 22 gaps (move_3, 16, 18, 20, 21, 28,
+  29, 31, 35, 44, 45, 50, 53, 56, 59, 60, 64, 66-69, 71) are never set up and hulk.fig's `unlockable` conditions name
+  none of them (they name 614-696 and 759 only); before using one, check the C++ readers of move indices and widen
+  traversal.c's FIRST_OURS test (Force Original Moves treats every set-up index below it as shipped). init.lua lists
+  the store's moves in chapter tiers ("Updating the move list", gfm_GetAcquireMission's chapter 1-6).

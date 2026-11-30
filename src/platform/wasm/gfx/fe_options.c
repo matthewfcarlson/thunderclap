@@ -137,6 +137,8 @@ static const struct { const char* key; const char* from; } k_borrow[] = {
     {"debris", "hdr"},                  /* Off (Original) / On (wdebris1) */
     {"foliage_wind", "hdr"},            /* Off (Original) / On (wsway1) */
     {"shake", "fog"},                   /* On (Original) / Reduced / Off (wcam1) */
+    {"dev_quick", "dev_charge"},        /* Off / I / II (wcharge1) */
+    {"dev_weapon", "hdr"},              /* Off (Original) / On (wcharge1) */
 };
 static const char* borrowed_from(int i) {
     for (unsigned k = 0; k < sizeof k_borrow / sizeof k_borrow[0]; k++)
@@ -1099,6 +1101,16 @@ static const struct { const char* id; const char* text; } k_move_strings[] = {
     {"TBS_PORT_MV_AIR1_DESC", "Turn faster in the air and steer sideways with the stick during jumps and falls."},
     {"TBS_PORT_MV_AIR2_DESC", "More air control: turn twice as fast and steer further."},
     {"TBS_PORT_MV_AIR3_DESC", "Full air control: turn almost three times as fast and line up any landing."},
+    {"TBS_PORT_MV_QUICK1", "+ Quick Charge I"},
+    {"TBS_PORT_MV_QUICK2", "+ Quick Charge II"},
+    {"TBS_PORT_MV_QUICK_COMBO", "Hold any charged move"},
+    {"TBS_PORT_MV_QUICK1_DESC", "Charged attacks, throws, jumps and Charge Sprint fill twice as fast. The moment you "
+                                "start charging is the same."},
+    {"TBS_PORT_MV_QUICK2_DESC", "Every charge fills three times as fast as the original."},
+    {"TBS_PORT_MV_WEAPON", "+ Quick Weaponize"},
+    {"TBS_PORT_MV_WEAPON_COMBO", "Y while holding a vehicle or object"},
+    {"TBS_PORT_MV_WEAPON_DESC", "Weaponize 50% faster: crush a car into Steel Fists or tear a bus into a Shield in two "
+                                "thirds of the time."},
 };
 static int patch_strings(const char* s, uint32_t n, buf_t* out) {
     if (n < 2 || (uint8_t)s[0] != 0xff || (uint8_t)s[1] != 0xfe || (n & 1)) return 0;

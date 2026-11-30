@@ -845,6 +845,10 @@ GFX_APP_HOOKS = {0x000df9e0: "ffh_hulk_app_fe_callback", 0x000f8e70: "ffh_hulk_a
                  # CJumpAction / FallAction per frame
                  0x00140650: "ffh_hulk_app_wall_jump", 0x0013f1d0: "ffh_hulk_app_wall_exit",
                  0x00018d40: "ffh_hulk_app_jump_frame", 0x00134ee0: "ffh_hulk_app_fall_frame",
+                 # Quick Charge and Quick Weaponize (traversal.c, wcharge1): hulkfight ChargeAction::vfunc_5 (a vftable
+                 # slot) and fight::ActionList's update (called from CCharacter's and the actions' TUs); hulkfight
+                 # AnimationAction::vfunc_3 is combat.c's hook below, which calls traversal.c's part
+                 0x001718f0: "ffh_hulk_app_charge_fill", 0x002322f0: "ffh_hulk_app_action_list",
                  # co-op Hulks in one instance (src/platform/wasm/gfx/coop.c, wcoop1): the CController's sum of its
                  # ports, the sim controllers' update, the sim controller list, an enemy's choice of target
                  0x000ae130: "ffh_hulk_app_coop_accum", 0x000b3d80: "ffh_hulk_app_coop_simctl",

@@ -27,6 +27,8 @@ void hulk_wasm_traversal_force_leap(int value);
 void hulk_wasm_traversal_force_moves(int value);
 void hulk_wasm_traversal_force_fling(int value);                        /* (wtrav2) */
 void hulk_wasm_traversal_force_air(int value);
+void hulk_wasm_traversal_force_quick(int value);                        /* (wcharge1) */
+void hulk_wasm_traversal_force_weapon(int value);
 void hulk_wasm_coop_apply(int value);                                   /* coop.c: Hulks in one instance (wcoop1) */
 void hulk_wasm_comic_skins_apply(int value);                            /* skins.c: comic skins (wskin1) */
 uint32_t hulk_wasm_texture_pack_list(char* buf, uint32_t cap);          /* gfx.c: the installed packs' names */
@@ -424,6 +426,11 @@ static port_setting k_settings[] = {
      0, 0, 0, hulk_wasm_traversal_force_fling},
     {"dev_air", "Force Air Control", PS_SCREEN_GAMEPLAY, PS_CHOICE, 4, {0, 1, 2, 3}, {"Off", "I", "II", "III"},
      0, 0, 0, hulk_wasm_traversal_force_air},
+    /* (wcharge1) Quick Charge (choices dev_charge's strings) and Quick Weaponize (hdr's) */
+    {"dev_quick", "Force Quick Charge", PS_SCREEN_GAMEPLAY, PS_CHOICE, 3, {0, 1, 2}, {"Off", "I", "II"},
+     0, 0, 0, hulk_wasm_traversal_force_quick},
+    {"dev_weapon", "Force Quick Weaponize", PS_SCREEN_GAMEPLAY, PS_CHOICE, 2, {0, 1}, {"Off", "On"},
+     0, 0, 0, hulk_wasm_traversal_force_weapon},
     /* (wbreak1, D258; breakable.c, run/app/breakable.cpp, docs/destructible-buildings.md) the walls the Hulk hits break
      * cell by cell, the collision with them, and a building collapses into rubble: changes the game, per session;
      * developer mode only. On protects a running mission's own buildings (the default policy, wbreak4, §11), Missions
