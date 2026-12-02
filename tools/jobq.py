@@ -527,6 +527,7 @@ class Host:
         self.local = bool(cfg.get("local"))
         self.caps = set(cfg.get("caps", []))
         self.pref = cfg.get("pref", 90 if self.local else 0)
+        self.weight = float(cfg.get("weight", 1.0))   # share of the work among equal prefs: studio 2 takes about twice mac2's load
         self.slots_cfg = cfg.get("slots", 3 if self.local else 8)
         self.min_slots = 1 if self.local else 2
         self.xemu_max = cfg.get("xemu_max", 1) if "xemu" in self.caps else 0
@@ -671,7 +672,7 @@ def choose_host(job, hosts, now=None, blocked=()):
     best, bk = None, None
     for h in hosts:
         if h.eligible(job, now, lend_only=h.name in blocked):
-            k = (h.name in tried, h.name != jget(job, "affinity", h.name), h.pref, h.used / max(1, h.cap))
+            k = (h.name in tried, h.name != jget(job, "affinity", h.name), h.pref, h.used / (max(1, h.cap) * h.weight))
             if bk is None or k < bk:
                 best, bk = h, k
     return best
@@ -1010,6 +1011,9 @@ class Daemon:
                 h.caps = set(cfg.get("caps", []))
                 h.xemu_max = cfg.get("xemu_max", 1) if "xemu" in h.caps else 0
                 log("%s: caps now %s" % (h.name, ",".join(sorted(h.caps))))
+            if cfg is not None and float(cfg.get("weight", h.weight)) != h.weight:
+                h.weight = float(cfg["weight"])
+                log("%s: weight now %s" % (h.name, h.weight))
             if cfg is not None and cfg.get("pref", h.pref) != h.pref:     # (a lower value is chosen first: studio -1)
                 h.pref = cfg["pref"]
                 log("%s: preference now %s" % (h.name, h.pref))
