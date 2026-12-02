@@ -642,8 +642,26 @@ static void join_prompt(const char* text) {
                 l ? "" : " (no label)", (double)hulk_wasm_text_units(text), k_join_prompt,
                 (double)hulk_wasm_text_units(k_join_prompt));
 }
+/* (wjoin3) the Code Input screen also holds the "unlocked_cheats" selector (the unlocked cheats and their settings, built
+ * by 0x000b64f0 when the world is set up): a room code screen shows no cheats. Join mode empties it (0x000e36c0, the
+ * rebuild's own first step); leaving join mode (Code Input's Port_CheatMode) builds it again with the manager 0x000b64f0
+ * belongs to (the one 0x00089d30 calls 0x000c3ea0 on: *(*0x004dd700 + 0x54), accessor 0x00086280). Nothing is built
+ * without a world, and the cheat list is front-end state, not simulation state. */
+#define WORLD_PTR 0x004dd700u
+static void join_cheats(int on) {
+    uint32_t sel = ff_call(0x000fc260u, 1, (uint32_t)(uintptr_t)"unlocked_cheats");
+    if (on) {
+        if (sel) ff_call_this(0x000e36c0u, sel, 0);
+        return;
+    }
+    uint32_t world = rd32(WORLD_PTR), mgr = world ? rd32(world + 0x54) : 0;
+    uint32_t fin = mgr ? ff_call_this(0x00086280u, mgr, 0) : 0;
+    if (sel && fin) ff_call_this(0x000b64f0u, fin, 0);
+}
 static void join_mode(int on) {
+    int was = g_join;
     g_join = on;
+    if (on != was) join_cheats(on);
     const char* t = getenv("HULK_JOIN_PROMPT_TEST");     /* (tests: a status to fit, shown when join mode starts) */
     join_prompt(!on ? "TBS_MENU_ITEM_CI_ENTER_CODE" : t && *t ? t : join_locked() ? k_join_locked : k_join_prompt);
 }
