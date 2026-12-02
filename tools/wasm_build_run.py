@@ -647,6 +647,9 @@ def test_coop(t, exes, base, spec):
                 v = env0.pop(nm + "_" + rk, None)
                 if v is not None and rk == role.upper():
                     env0[nm] = v
+        if t.get("env", {}).get("HULK_GFX_SHOT_DIR") == "shots":      # (wskin4) each peer's own shots folder
+            env0["HULK_GFX_SHOT_DIR"] = os.path.join(out, "shots")
+            os.makedirs(env0["HULK_GFX_SHOT_DIR"], exist_ok=True)
         # (wsprint1) HULK_COOP_HOST_INPUT=ITEMS: more of the host's own pad script (after its START/A items), for
         # gameplay in a co-op test (a sprint); every other peer keeps its own script
         hin = t.get("env", {}).get("HULK_COOP_HOST_INPUT")

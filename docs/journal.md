@@ -4830,3 +4830,10 @@ queue shots, the player's settings, TAA, 1280x960):
 - Jobs: diagnosis 115449/115450 (HEAD); guest Joe Fixit 115453 (119 state hashes agree); host to Savage Hulk at 6200 after a
   comic's skin and the guest to Joe Fixit at 7200, both peers' logs identical 115474; play3 to 60,000 against control
   115450 records identical 115465; Metal shots 115475.
+- Metal shots (coop:3400:2 with HULK_MOVIES=0, HULK_GFX_RENDERER=metal, HULK_GFX_SHOT_DIR=shots: the harness now gives each
+  peer its own shots folder; the guest's screenshot still lands in the host's, so only the host's view is read). Every
+  extra co-op Hulk made from a template of ours (guest Joe Fixit 115493; the default Grey Hulk on the unchanged HEAD app
+  115450 / job 115500) and player 0 after wskin2's model swap (comic skin, 115491) draws only his shadow: the body is
+  invisible on the host, before and after this change. That is the invisible-Hulk bug the wvis lane has (coop.c wvis2:
+  the bone lists put back at World::Render's end, before pure3d flushes its display lists); the player's Linux guest sees
+  the same. Verify the skins with that fix in: shots of both peers' own Hulks.
