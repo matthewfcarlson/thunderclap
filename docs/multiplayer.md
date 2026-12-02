@@ -1754,3 +1754,45 @@ rotates with the host and is centred on him; with the change the view-1 map turn
 on the grey Hulk, a pink blip is the host, and the host's own view shows a purple blip for player 1. play3 to 60,000
 against a control build (115496): records identical (115503). Not seen on an online session: the new game's tutorial has
 no minimap (`coop:9000:2` with Metal peers, 115497, drew none, and failed on "Hulk not spawned", unrelated to the map).
+
+## 26. Known issues and audit results (waudit1, 2026-12-02)
+
+A code audit of coop.c, netplay.c, skins.c, run/app/netplay.cpp and the join path, plus two play3 / free-run Metal and
+null-renderer checks (jobs 115540, 115554-115558; dev co-op `dev_coop_local=2`, `HULK_COOP_LOG=2`, which now also prints the
+host's health and, in the 600-frame rules line, how often an enemy picked the host or a guest as its target). Fixed in the
+same lane (commit "wasm co-op audit"): a guest's join allocation was sized by the packet (`T_SNAP` total, the package's raw
+size: up to 4 GB; now capped at 1 GiB, `kMaxJoinBytes`); a guest whose snapshot did not read kept the throwaway save folder
+and the host's settings for the session (now put back); a host whose first join snapshot failed left the guest's pad, skin
+requests and mask in game state (now cleared); `hulk_wasm_coop_pose_skin` read low memory when a PolySkin had no bone list.
+
+**What happens today (tests, not guesses).**
+
+| question | result |
+|---|---|
+| Do enemies target the guest? | Yes, when they choose a target: `AcquireTargetCondition` picks the nearest living Hulk (play3 38,000-44,000 with the guest 10-25 units out: one enemy took player 1's target, 0x0245a920 at 40,375; the guest then lost health to enemies, 1,350 to 992, and was killed and respawned 150 frames later). Most enemies in play3 already had a target (the host's) when the guest arrived: the condition only runs for an enemy with none (`+0x328`), so 11,442 calls gave 2 host picks and 1 guest pick. An enemy engaged with the host stays on him even if the guest is nearer (the game's own hysteresis). Not tested: a fresh enemy next to the guest at a rollback (the hook reads only game state, so it replays the same). |
+| Do the Hulks hurt each other? | No damage observed. The guest mashed punch and kick (X, Y, B) at 1.2 units from an idle host for 2,600 frames in the tutorial (no enemies): neither health moved (job 115558; the spread teleports the guest next to him every 48 updates, so some swings connected or auto-aimed, not proven). The host's ground pounds, thrown tanks and shockwaves in play3 with the guest within 10 units took no health from the guest beyond what enemies did (job 115555: the drops line up with enemy fire, the host's at the same time). The explosion's and the charge sprint's friendly-fire tests are by team (`+0x11c` -> `+0x1b0`, both Hulks are team `player`). So no partner-damage filter was added: the game's own team rules already protect partners for punches, explosions and the sprint. Thrown cars and props hitting a partner were not isolated; if one hurts, filter it in the damage path under co-op only. |
+
+**Open (not fixed), by severity.**
+
+- **High-ish (visible).** The HUD (health, rage, score, combo, mission text), rumble and the audio listener follow the main
+  actor on every peer: a guest sees the host's bars (the minimap and Spatial Audio follow the local Hulk). Needs the HUD's
+  read of the main actor swapped per peer, which is game state in the overlay objects: do it by drawing the HUD from the
+  local player's numbers in the runner (picture only), never by swapping the main actor in the simulation.
+- **Medium.** Scripts and AI conditions that read the main actor directly (about 76 functions, section 6.1: attack tokens,
+  `am_UpdateKnownPlayerPos`, position and distance queries, "the Hulk is in the zone" triggers, `am_SetActorPosition`
+  teleports) mean the host only. A trigger only the guest can reach does not fire; a scripted warp moves the host and the guest
+  stays until the 300-unit leash puts him back; a cutscene takes the guest's control (slot -1) and leaves him standing
+  where he was, outside the shot. The leash and the fall rule bound it; a mission that needs both Hulks at one place needs
+  section 9.2 (a)/(c) per mission.
+- **Medium.** The host's death is the mission fail for everyone (the original path); only a guest's death is a respawn
+  (5 s down and 5 s without damage to the host, or 30 s; no invulnerability, no revive; section 8.2's rest is not built).
+  A guest respawns with full health and an empty rage meter is not set (the spawner's defaults).
+- **Low-medium.** `coop.c` pose saves (512 poses, 4 MB) that do not fit are dropped silently (counted, printed only with
+  `HULK_COOP_LOG=1`): a scene with more drawn poses leaves the guest's drawing in game state and the digest reports it as a
+  desync. Raise `POSE_SAVES` if a DESYNC in a crowded scene names poses (tag 11).
+- **Low.** `session_end` leaves pad ports 1 and 2 reported as inserted; the join snapshot is trusted (a malicious host
+  can set any game memory of a guest, inside the wasm sandbox) and every datagram after the hello is unauthenticated beyond
+  ICE; a package file name is checked for `..` and a leading `/` only. libm's `atan2f`/`sinf`/`cosf`/`tanf` in coop.c are
+  the module's own (emscripten's musl, linked into the wasm), so arm64 and x86-64 agree; not re-checked import by import.
+- **Not tested here.** Missions and cutscenes with a guest (the tutorial and play3 only); free roam from a save past
+  chapter 1; a rollback landing on a guest's down or respawn; throwables aimed at a partner; a guest leaving mid-mission.
