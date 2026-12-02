@@ -1959,6 +1959,11 @@ def ffmpeg_flags():
     return []
 
 
+# (wdesync5) HULK_APP_ARCH=x86_64: the macOS app for Intel (run under Rosetta: an x86-64 peer for cross-architecture
+# co-op tests on one Mac). Needs x86_64 SDL3 (HULK_APP_SDL) and bgfx libs (HULK_APP_BGFX_LIB). Default arm64.
+APP_ARCH = os.environ.get("HULK_APP_ARCH") or "arm64"
+
+
 def app_objects(d, wflags):
     """(objects, link flags) of the app runner's own sources (compiled here, cached by content and flags)."""
     import wine_gfx
@@ -1968,7 +1973,7 @@ def app_objects(d, wflags):
         raise SystemExit("aot --app: no SDL3 with video at %s (HULK_APP_SDL)" % APP_SDL)
     gen = os.path.join(d, "app-gen")
     wine_gfx.embed_shaders(gen, "metal")        # the sink's programs (tools/wine_gfx.py shaders)
-    cxx = ["xcrun", "clang++", "-arch", "arm64", "-mmacosx-version-min=11.0", "-std=c++20", "-O2", "-g",
+    cxx = ["xcrun", "clang++", "-arch", APP_ARCH, "-mmacosx-version-min=11.0", "-std=c++20", "-O2", "-g",
            "-fno-exceptions", "-fno-rtti", "-Wall", "-Wno-unused-parameter", "-Wno-unused-private-field",
            "-Wno-deprecated-declarations", "-I" + os.path.join(sdl, "pddi"), "-I" + gen, "-I" + sdl,
            "-I" + os.path.join(APP_SDL, "include"), "-I" + d, "-I" + wabt_share()[0], "-I" + wabt_share()[1],
@@ -1980,7 +1985,7 @@ def app_objects(d, wflags):
         if f.endswith(".cpp"):
             jobs.append((os.path.join(run, "app", f), cxx))
         elif f.endswith(".c"):          # (movie.c: FFmpeg's headers, its libraries loaded at run time)
-            jobs.append((os.path.join(run, "app", f), ["xcrun", "clang", "-arch", "arm64", "-mmacosx-version-min=11.0",
+            jobs.append((os.path.join(run, "app", f), ["xcrun", "clang", "-arch", APP_ARCH, "-mmacosx-version-min=11.0",
                                                         "-std=c11", "-O2", "-g", "-Wall", "-Wno-unused-parameter",
                                                         "-I" + sdl] + ffmpeg_flags()))
     for f in ("bgfx_sink.cpp", "bgfx_bridge.cpp"):
@@ -2004,7 +2009,7 @@ def app_objects(d, wflags):
                 raise SystemExit("aot --app: %s\n%s" % (src, r.stderr[-4000:]))
             os.replace(obj + ".tmp", obj)
         objs.append(obj)
-    lib = os.path.join(tp, "out/host/lib")
+    lib = os.environ.get("HULK_APP_BGFX_LIB") or os.path.join(tp, "out/host/lib")
     rt = subprocess.run(["xcrun", "clang", "--print-runtime-dir"], capture_output=True, text=True).stdout.strip()
     lflags = [os.path.join(lib, n + ".a") for n in ("bgfx", "bimg", "bx")] + [
         os.path.join(APP_SDL, "lib/libSDL3.a"), "-lc++", "-liconv", os.path.join(rt, "libclang_rt.osx.a")]
@@ -2068,6 +2073,8 @@ def cmd_aot(a):
     # (wdesync5) -ffp-contract=off: clang's C default on arm64 is `on` (fuse a*b+c inside one expression), x86-64's
     # baseline has no FMA; wasm's float ops are IEEE one at a time, so no peer may fuse (cross-architecture sessions)
     flags = [a.opt, "-I", d, "-I", share, "-I", inc, "-w", "-fno-strict-aliasing", "-ffp-contract=off"]
+    if APP_ARCH != "arm64":
+        flags += ["-arch", APP_ARCH]
     jobs, objs = [], []
     impl = open(os.path.join(d, "game-impl.h"), "rb").read()
     import disc_pack            # the disc sources (run/disc.c: folders, .iso images, disc packs; zstd's decompressor)
@@ -2102,7 +2109,8 @@ def cmd_aot(a):
         app_objs, lflags = app_objects(d, flags)
         objs = [o for o in objs if not os.path.basename(o).startswith("native.")] + app_objs
     out = os.path.join(OUT, "hulk-app" if a.app else "hulk-aot")
-    r = subprocess.run([CC] + objs + ["-o", out] + lflags, capture_output=True, text=True)
+    r = subprocess.run([CC] + (["-arch", APP_ARCH] if APP_ARCH != "arm64" else []) + objs + ["-o", out] + lflags,
+                       capture_output=True, text=True)
     if r.returncode:
         raise SystemExit("link: " + r.stderr[-3000:])
     print("aot: %s in %.0f s" % (out, time.time() - t))

@@ -358,7 +358,9 @@ static void settled_to(uint32_t s, uint32_t f) {
     for (uint32_t x = g_hash_last + 1; x <= s && g_hash_last; x++)
         if (g_every && x % g_every == 0 && g_dig[x % 128].f == x) {
             gi_net_hash(x, g_dig[x % 128].d);
-            if (getenv("HULK_COOP_TAGS")) {
+            /* (wdesync5) always: a DESYNC in the field (two machines' logs) then names the first part of the state
+             * that parted; one short line a check. HULK_COOP_TAGS=0 turns it off */
+            if (!getenv("HULK_COOP_TAGS") || strcmp(getenv("HULK_COOP_TAGS"), "0")) {
                 unsigned* t = g_tags[x % 128];
                 fprintf(stderr, "hulk: co-op: frame %u tags", x);
                 for (int k = 0; k < 12; k++) fprintf(stderr, " %08x", t[k]);
