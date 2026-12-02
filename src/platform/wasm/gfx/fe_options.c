@@ -648,6 +648,7 @@ static void join_prompt(const char* text) {
  * belongs to (the one 0x00089d30 calls 0x000c3ea0 on: *(*0x004dd700 + 0x54), accessor 0x00086280). Nothing is built
  * without a world, and the cheat list is front-end state, not simulation state. */
 #define WORLD_PTR 0x004dd700u
+#define CODE_TEXT_SIZE "24"
 static void join_cheats(int on) {
     uint32_t sel = ff_call(0x000fc260u, 1, (uint32_t)(uintptr_t)"unlocked_cheats");
     if (on) {
@@ -1045,11 +1046,16 @@ static int patch_fe(const char* s, uint32_t n, int pause, buf_t* out) {
     const char* chs = ch ? find(s, n, s, "AddScreen \"computer_interface\"") : 0;
     const char* c9 = chs ? find(s, n, chs, "\"FEsubMenu_text9\"") : 0;
     if (c9 && c9 < ch) ch = 0;
-    struct { const char* at; int what; } ins[7] = {
+    /* (wjoin3) the code boxes' characters are drawn larger: the widget's `TextSize 14` becomes CODE_TEXT_SIZE */
+    const char* cs = find(s, n, s, "AddTextInput \"FEcodeInput_widget\"");
+    const char* ts = cs ? find(s, n, cs, "TextSize 14") : 0;
+    const char* cn = cs ? find(s, n, cs + 1, "AddScreen \"") : 0;
+    if (cn && ts > cn) ts = 0;
+    struct { const char* at; int what; } ins[8] = {
         {line_end(s, n, a), 0}, {line_start(s, b), 1}, {line_start(s, c), 2}, {q, 3}, {ci ? line_start(s, ci) : 0, 4},
-        {ch, 5}, {ch ? line_end(s, n, ch) : 0, 6}};
+        {ch, 5}, {ch ? line_end(s, n, ch) : 0, 6}, {ts, 7}};
     int k = 0;
-    for (int i = 0; i < 7; i++)
+    for (int i = 0; i < 8; i++)
         if (ins[i].at) ins[k++] = ins[i];
     for (int i = 1; i < k; i++)         /* in the file's order (a stable sort) */
         for (int j = i; j > 0 && ins[j].at < ins[j - 1].at; j--) {
@@ -1071,6 +1077,10 @@ static int patch_fe(const char* s, uint32_t n, int pause, buf_t* out) {
         case 3: gen_story_entries(out); break;
         case 5: gen_church_item(out); break;
         case 6: puts_(out, "    OnTransitionInStart function \"Port_ChurchSkinShow\"" CRLF); break;
+        case 7:
+            puts_(out, "TextSize " CODE_TEXT_SIZE);
+            at += 11;                   /* ("TextSize 14") */
+            break;
         default: puts_(out, "        OnSelect function \"Port_CheatMode\"" CRLF); break;
         }
     }

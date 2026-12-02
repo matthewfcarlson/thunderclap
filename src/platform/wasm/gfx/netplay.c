@@ -693,7 +693,10 @@ uint32_t hulk_wasm_net_status(char* buf, uint32_t cap) {
     enum { ST_IDLE, ST_WORKING, ST_HOSTING, ST_JOINING, ST_IN, ST_FAILED };
     uint32_t st = ff_replay_active() ? ST_IDLE : gi_net_status(t, sizeof t);
     char code[24];
-    if (!room_code_typed(t, code)) snprintf(code, sizeof code, "%.23s", t);
+    if (room_code_typed(t, code)) {             /* (wjoin3) in two groups, "ABC-DEFG": the typed form ignores the dash */
+        memmove(code + 4, code + 3, strlen(code + 3) + 1);
+        code[3] = '-';
+    } else snprintf(code, sizeof code, "%.23s", t);
     int players = 0;
     for (int k = 0; k < 3; k++) players += (G.active && (G.mask >> k & 1)) ? 1 : 0;
     if (G.active) snprintf(buf, cap, "Co-op: room %s, %d players", code, players);

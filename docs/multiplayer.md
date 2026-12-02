@@ -916,8 +916,8 @@ steps a box through A-Z and 0-9, A enters). In join mode the screen's prompt sho
 its "Co-op: ", fitted to the line by its width in the font: a reason in brackets goes first, then words, ending
 "...") and the entered text goes to the join instead of the cheat check (fe_options.c answers the front-end function "DoFECodeInput" with a handler that forwards to the game's own outside join
 mode); Code Input itself stays the cheat screen. The pause menu has no keyboard: Join a Game there says to join from the
-main menu. The menus show a room's code as those 7 characters (src/platform/wasm/host/room_code.h): 6 base-32 symbols of
-the Worker's 8-digit number (no I, L, O, U; a typed O reads as 0, I and L as 1) and a check symbol that catches any one
+main menu. The menus show a room's code as those 7 characters (src/platform/wasm/host/room_code.h): 6 base-22 symbols of
+the Worker's 8-digit number (wjoin3: only 2 3 4 6 7 9 A C D E F H J K M N P R T W X Y, none that the font or an eye mixes up; shown as "ABC-DEFG", the dash ignored when typed) and a check symbol that catches any one
 wrong character; the Worker and the runner's requests keep the digits. While co-op is on, the Online Co-op row's label
 shows the status: "Co-op: room 0BRRAEW, waiting for players" / "..., 2 players" / "joining ..." / why it failed. In a
 session the label is set at the same update on every peer from what they all know (the code, how many play), so the
