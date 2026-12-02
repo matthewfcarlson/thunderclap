@@ -2023,6 +2023,7 @@ u32 w2c_hulk_net_frame(struct w2c_hulk*, u32 local18, u32 update) {
     if (leave) {
         SAY("the guest's menu: Leave Game");
         stop();
+        return 4;               // (the module goes back to its own state: gfx/netplay.c's command 4)
     }
     return r;
 }
