@@ -1010,6 +1010,9 @@ class Daemon:
                 h.caps = set(cfg.get("caps", []))
                 h.xemu_max = cfg.get("xemu_max", 1) if "xemu" in h.caps else 0
                 log("%s: caps now %s" % (h.name, ",".join(sorted(h.caps))))
+            if cfg is not None and cfg.get("pref", h.pref) != h.pref:     # (a lower value is chosen first: studio -1)
+                h.pref = cfg["pref"]
+                log("%s: preference now %s" % (h.name, h.pref))
             if cfg is not None:
                 gm = cfg.get("gpu_max", 1) if "gpu" in h.caps else 0
                 if gm != h.gpu_max:
