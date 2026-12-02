@@ -1014,7 +1014,7 @@ class Daemon:
             if cfg is not None and float(cfg.get("weight", h.weight)) != h.weight:
                 h.weight = float(cfg["weight"])
                 log("%s: weight now %s" % (h.name, h.weight))
-            if cfg is not None and cfg.get("pref", h.pref) != h.pref:     # (a lower value is chosen first: studio -1)
+            if cfg is not None and cfg.get("pref", h.pref) != h.pref:     # (a lower value is chosen first)
                 h.pref = cfg["pref"]
                 log("%s: preference now %s" % (h.name, h.pref))
             if cfg is not None:
