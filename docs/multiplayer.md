@@ -827,7 +827,7 @@ same update on every instance because it depends only on game state.
 - **Skins and tints (6.5):** per-player skins done in section 20 (wskin1); the tint of a forced skin's extra copies
   too (wskin2: the runner draws an extra Hulk who wears player 0's skin with a tint of his own, knowing his draws by
   their bone matrices).
-- **One-player notions left:** the HUD, minimap, rumble and audio listener follow the main actor (P0) on every instance;
+- **One-player notions left:** the HUD, rumble and audio listener follow the main actor (P0) on every instance (the minimap is each peer's own since section 25);
   attack tokens and the scripts' known-player positions mean the main actor; traversal.c's charge sprint follows one
   character (two players sprinting at once share its state).
 - **Heap:** each extra Hulk is a full CCharacter and its components on the game heap; the cost on a full city level is
@@ -1712,3 +1712,35 @@ minutes of converging. Nothing of it is game state: not in the snapshot's game r
 `ff_probe_digest`. Test knobs: `HULK_WEATHER_SHOT=S,...` (a shot at the first present whose game clock reaches S: the
 same frame on every peer) and `HULK_COOP_TEST_VIEW=k` (a guest's picture follows Hulk k). coop_loop.sh checks that
 every guest of the toy takes the host's seed.
+
+## 25. The minimap in co-op (wmap1, 2026-12-01)
+
+Two reports from a guest: the minimap turned with the host's camera, and the other player had no blip. The HUD's map
+(`CHudMap`, drawn by `Marker::FUN_000c8850` 0x000c8850 from `HUDOverlay`'s render) reads the logic view's forward row
+(the game camera, the main actor's), is centred by 0x000c9810 on the "hulk" mark (0x000c9720 stores the centre in +0x38 /
++0x3c) and draws one Hulk icon, the shots' id 0 (the shot table is at +0x258: 128 entries of 0x40 bytes, the icon's map
+point at +0x10, its heading at +0x18). All of it is the main actor's, so every peer's map followed the host.
+
+`gfx/minimap.c` (an entry hook on 0x000c8850, picture only, host state): while the original draws, in a session
+(`hulk_wasm_coop_map_info`, coop.c: the Hulks up, the local one, his camera's forward row) the logic view's forward row is
+this peer's own camera, the map's centre is his Hulk (0x000c9720), the id-0 icon is his (position by 0x000c9460, heading
+as 0x000c9810 builds it: facing 0x00035550 turned by 0x0022bab0(4.712389)), and each other Hulk gets one more id-0 shot in
+a free slot. Everything is put back byte for byte when the draw returns (game memory is the original's at every other
+moment, so snapshots, hashes and rollbacks see nothing). The extra icons are tinted (player 0 pink, 1 purple, 2 orange; a
+peer's own icon keeps the game's green): a site hook on the heading matrix call (0x0022cd50, once per id-0 icon, in shot
+order) names the icon about to be drawn, a second on 0x00293d00 (the position call before every icon) takes the tint off
+again so the icons drawn after id 0 (the shot order ends 2, 0, 1) stay green or red. `gfx.c` passes each packet drawn
+while the map is, at prepare and at submit, through `minimap_pkt.cpp`: the icon is an unlit quad (combiner
+`c4.0.2a4.0.2r1`: texture x diffuse, a green ring round a black glyph), and the packet gets a second stage in the generic
+combiner (frag[8] / frag[9]: D3D op 10, subtract, the texture factor minus the current colour, `forceGeneric`; the
+factor in frag[3]): fill and glyph come out as the tint, the ring as its saturated form, the rim black. A partner at the
+map's edge sits on the rim, as the game's own off-map icons do. Faithful runs and a session of one never take the hook's
+path. `HULK_MAP_LOG=1|2` (every 300th frame: the draw's players; 2 the icons' packets), `HULK_MAP_OFF=1` (the original's map).
+
+Tests (Metal, play3 replay with `HULK_SETTINGS=remastered=1,developer=1,dev_coop_local=2 HULK_COOP_FROM=38000`, shots at
+38,500..44,000; the guest's camera stays where it spawned while the host's follows the recording, so the maps differ):
+view 1 with the change (job 115492), view 0 (115495), view 1 with `HULK_MAP_OFF=1` as the control (115494). The control
+rotates with the host and is centred on him; with the change the view-1 map turns with the guest's camera and is centred
+on the grey Hulk, a pink blip is the host, and the host's own view shows a purple blip for player 1. play3 to 60,000
+against a control build (115496): records identical (115503). Not seen on an online session: the new game's tutorial has
+no minimap (`coop:9000:2` with Metal peers, 115497, drew none, and failed on "Hulk not spawned", unrelated to the map).

@@ -4837,3 +4837,15 @@ queue shots, the player's settings, TAA, 1280x960):
   invisible on the host, before and after this change. That is the invisible-Hulk bug the wvis lane has (coop.c wvis2:
   the bone lists put back at World::Render's end, before pure3d flushes its display lists); the player's Linux guest sees
   the same. Verify the skins with that fix in: shots of both peers' own Hulks.
+
+## 2026-12-01 wmap1: the minimap in co-op (own camera, own centre, a coloured blip per partner)
+
+- The map (0x000c8850) reads the logic view's forward row and the "hulk" mark's centre: the main actor's on every peer.
+  Entry hook gfx/minimap.c swaps in the local player's camera, centre and icon for the draw and adds a tinted id-0 shot
+  per other Hulk, restoring game memory at its end; the tint is a second generic-combiner stage (subtract the current colour
+  from the texture factor) on the icon's `c4.0.2a4.0.2r1` quad, applied at prepare_pipeline (the key is resolved there, not
+  at submit). The generic combiner reads its stages from frag[6+2i], not from the key string.
+- A tint set by the id-0 heading call leaked onto id 1's icon (the shot order is ... 2, 0, 1): cleared at the next icon's
+  position call. `HULK_COOP_FROM` + `developer=1,dev_coop_local=2` gives a Metal city scene with two Hulks and a minimap;
+  without `developer=1` the pinned `dev_coop_local` stays 1.
+- Jobs: view 1 115492, host view 115495, control (HULK_MAP_OFF) 115494, play3 to 60,000 vs control 115503 identical.

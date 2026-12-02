@@ -931,10 +931,16 @@ GFX_APP_HOOKS = {0x000df9e0: "ffh_hulk_app_fe_callback", 0x000f8e70: "ffh_hulk_a
                  # force 0x00043ae0 (CCharacter's; callers in other TUs), the health's set 0x0003b1c0 (from 0x00043350's
                  # TU), AnimationAction::vfunc_3 (the tank grab's and hammer toss's animations; vftable calls)
                  0x000437a0: "ffh_hulk_app_hit_take", 0x00043ae0: "ffh_hulk_app_hit_push",
-                 0x0003b1c0: "ffh_hulk_app_health", 0x0013d410: "ffh_hulk_app_anim"}
+                 0x0003b1c0: "ffh_hulk_app_health", 0x0013d410: "ffh_hulk_app_anim",
+                 # (wmap1) the minimap's draw (Marker::FUN_000c8850, called from HUDOverlay's render): in a co-op session each peer's own
+                 # camera, centre and icons while it draws (src/platform/wasm/gfx/minimap.c)
+                 0x000c8850: "ffh_hulk_app_map_draw"}
 # site hooks of the app (a call inside its own TU, which an entry hook misses): Brief Move Prompts
 # (src/platform/wasm/gfx/hud_prompt.c, wprompt1): HUDOverlay::vfunc_4's call of the button hint's draw FUN_000cf740
-GFX_APP_SITE_HOOKS = {(0x000d05f0, 0x000cf740): "ffh_hulk_app_hud_prompt"}
+GFX_APP_SITE_HOOKS = {(0x000d05f0, 0x000cf740): "ffh_hulk_app_hud_prompt",
+                      # (wmap1) the minimap's heading matrix call, once per Hulk icon just before its draw (minimap.c)
+                      (0x000c8850, 0x0022cd50): "ffh_hulk_app_map_icon",
+                      (0x000c8850, 0x00293d00): "ffh_hulk_app_map_pos"}
 _HOOKS = None
 
 

@@ -444,11 +444,18 @@ uint32_t hulk_gfx_sink_create_query(void) {
 /* (wroll3) frames played again after a rollback (ring.c ff_ring_resim) reach the runner with no pass, draw, effect,
  * copy, present or frame: the picture stays on the last frame shown until the frontier's. Resources (textures,
  * buffers, targets, queries) and the pipeline answers still go: they are the front end's state */
+/* minimap.c / minimap_pkt.cpp (wmap1): while the minimap is drawn, each draw packet goes through the tint of its icon */
+extern int hulk_gfx_map_scope;
+extern uint32_t hulk_gfx_map_tint;
+void hulk_wasm_map_packet(void* p, uint32_t tint, int submit);
 void hulk_gfx_sink_set_pass(const void* p) { if (!ff_ring_resim()) gi_set_pass(p); }
 void hulk_gfx_sink_copy_frame(uint32_t pass, const void* dst) { if (!ff_ring_resim()) gi_copy_frame(pass, dst); }
 uint32_t hulk_gfx_sink_draw_resources(void) { return gi_draw_resources(); }
 uint32_t hulk_gfx_sink_has_vertex_program(uint32_t vp) { return gi_has_vertex_program(vp); }
-uint32_t hulk_gfx_sink_prepare_pipeline(void* p) { return gi_prepare_pipeline(p); }
+uint32_t hulk_gfx_sink_prepare_pipeline(void* p) {
+    if (hulk_gfx_map_scope && hulk_gfx_map_tint) hulk_wasm_map_packet(p, hulk_gfx_map_tint, 0);   /* (the key before its program) */
+    return gi_prepare_pipeline(p);
+}
 /* hud_prompt.c (Brief Move Prompts, wprompt1): while set, the draws the game's front end submits stay in the module
  * (the front end did all its work; only the picture lacks them) */
 extern int hulk_gfx_drop_draws;
@@ -463,6 +470,7 @@ void hulk_gfx_sink_submit_draw(const void* p) {
     uint32_t vp;
     memcpy(&vp, (const char*)p + PKT_VERTEX_PROGRAM, 4);
     if (hulk_gfx_skin_tag && (vp == 1 || vp == 2)) memcpy((char*)p + PKT_INSTANCE, &hulk_gfx_skin_tag, 8);
+    if (hulk_gfx_map_scope) hulk_wasm_map_packet((void*)p, hulk_gfx_map_tint, 1);
     if (ff_ring_resim()) {
         extern uint64_t hulk_gfx_resim_draws;
         hulk_gfx_resim_draws++;

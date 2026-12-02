@@ -627,6 +627,28 @@ static void view_apply(void) {
     *(uint8_t*)PTR(v + LV_STALE) = 0;
 }
 
+/* (wmap1) the minimap (gfx/minimap.c; picture only, host state): the session's Hulks for the map's draw. Returns the
+ * Hulks in the session (0 outside one) and fills ch[k] (his character, 0: none or down), *local (the Hulk this
+ * instance's picture follows: g_view when he is up and the game camera is active, else 0, the main actor) and fwd, the
+ * forward row of that Hulk's camera as the picture shows it (the logic view's own for the main actor). */
+int hulk_wasm_coop_map_info(uint32_t ch[MAXP], int* local, float fwd[3]) {
+    int n = coop_n();
+    if (n < 2) return 0;
+    for (int k = 0; k < MAXP; k++) ch[k] = k < n ? hulk_wasm_coop_player(k) : 0;
+    uint32_t v = rd(VIEW_PTR);
+    int k = g_view;
+    *local = 0;
+    if (v) memcpy(fwd, PTR(v + LV_MATRIX + 32), 12);
+    if (k > 0 && k < n && want(k) && g_co.p[k].ch && !g_co.p[k].down && game_camera()) {
+        float cam[16];
+        if (player_camera(k, cam, 0)) {
+            *local = k;
+            memcpy(fwd, cam + 8, 12);
+        }
+    }
+    return n;
+}
+
 /* (waudio1) the listener of this instance's Spatial Audio (gfx/audio.c): 1 and the game camera's and the local view's
  * camera-to-world matrices while the picture follows another player's Hulk, whether or not the local camera is in the
  * logic view right now (read only; host state) */
