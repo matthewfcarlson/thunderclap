@@ -83,6 +83,9 @@
 #define FALL_Y -45.0f                   /* below this: put back (the engine's own limit for the main actor is -50) */
 #define RESPAWN_MIN 5.0f                /* seconds down before a respawn */
 #define CALM 5.0f                       /* seconds without damage to the main actor before a respawn */
+#define INV_SECONDS 3.0f                /* invulnerable after a respawn (waudit1; docs/multiplayer.md 8.2) */
+#define FN_INV_A 0x00036140u            /* CCharacter (+0x114) / (+0x1b1c): the counters CInvulnerableAction raises (1) and */
+#define FN_INV_B 0x000361c0u            /* lowers (0) while it runs */
 #define RESPAWN_MAX 30.0f               /* respawn after this many seconds down whatever happens */
 #define TURN_RATE 2.6f                  /* radians/s of camera yaw at full right stick */
 #define FOLLOW 1.6f                     /* 1/s: the camera eases behind a running player */
@@ -157,6 +160,8 @@ typedef struct {
     float down_t;                       /* the clock when he went down */
     float yaw;                          /* his camera's yaw (radians; atan2 of the forward row's x, z) */
     int32_t spawned;                    /* made at least once in this level */
+    int32_t inv;                        /* (waudit1) invulnerable after a respawn (the game's counters are up) */
+    float inv_t;                        /* the clock when it ends */
 } player;
 
 static struct {
@@ -464,6 +469,15 @@ static int spawn(int k, int respawn) {
     g_co.p[k].down = 0;
     g_co.p[k].yaw = yaw;
     g_co.p[k].spawned = 1;
+    g_co.p[k].inv = 0;
+    if (respawn) {                                              /* (waudit1) a few seconds of invulnerability, by the game's own counters */
+        ff_call_this(FN_INV_A, ch, 1, 1u);
+        ff_call_this(FN_INV_B, ch, 1, 1u);
+        g_co.p[k].inv = 1;
+        g_co.p[k].inv_t = g_co.clock + INV_SECONDS;
+        if (log_level()) hulk_coop_logf("hulk: coop: frame %u: player %d invulnerable for %.0f s (counters %u, %u)\n", SIM->frame, k,
+                (double)INV_SECONDS, rd(ch + 0x114), rd(ch + 0x1b1c));
+    }
     return 1;
 }
 
@@ -512,7 +526,7 @@ static void remove_player(int k) {
         if (am) ff_call_this(FN_KILL_BY_NAME, am, 1, A(name_of(k)));
         if (log_level()) hulk_coop_logf("hulk: coop: frame %u: player %d removed (left the session)\n", SIM->frame, k);
     }
-    p->ch = 0, p->down = 0, p->spawned = 0;
+    p->ch = 0, p->down = 0, p->spawned = 0, p->inv = 0;
 }
 
 static void update_camera(int k, uint32_t ch, float dt) {
@@ -589,6 +603,13 @@ static void players_update(float dt) {
             continue;
         }
         uint32_t ch = p->ch;
+        if (p->inv && g_co.clock >= p->inv_t) {                 /* (waudit1) the respawn's invulnerability ends */
+            p->inv = 0;
+            ff_call_this(FN_INV_A, ch, 1, 0u);
+            ff_call_this(FN_INV_B, ch, 1, 0u);
+            if (log_level()) hulk_coop_logf("hulk: coop: frame %u: player %d vulnerable again (counters %u, %u)\n", SIM->frame, k,
+                    rd(ch + 0x114), rd(ch + 0x1b1c));
+        }
         if (hulk_wasm_skin_reskin(k)) {                         /* (wskin1) a comic's skin: made again with it */
             remove_player(k);
             continue;
@@ -797,17 +818,27 @@ void hulk_wasm_coop_cull_end(uint32_t mgr) {
  * Still each peer's own: the shadow skins' caches and volumes (ShadowSkinImpl::vfunc_6 0x002b6f30 -> 0x002b57d0, the
  * Persistent heap's ShadowMesh vertices) and the Rendering heap's display lists, written only by the drawing.
  * Host state: the saves live only during one render function. */
-#define POSE_SAVES 512
-#define POSE_POOL (4u << 20)
+#define POSE_SAVES 4096                 /* (waudit1: 512 and 4 MB before; a full table is reported, never silent) */
+#define POSE_POOL (8u << 20)
 static struct { uint32_t addr, n, at, late; } g_psave[POSE_SAVES];
 static uint8_t* g_ppool;
-static uint32_t g_pn, g_pused, g_pose_full;
+static uint32_t g_pn, g_pused, g_pose_full, g_pose_lost, g_pose_cap = POSE_SAVES;
+/* HULK_COOP_POSE_CAP=N (tests): at most N saves, to see the full table's report */
+static uint32_t pose_cap(void) {
+    static int on;
+    if (!on) {
+        on = 1;
+        const char* e = getenv("HULK_COOP_POSE_CAP");
+        if (e && atoi(e) > 0 && (uint32_t)atoi(e) < POSE_SAVES) g_pose_cap = (uint32_t)atoi(e);
+    }
+    return g_pose_cap;
+}
 static void psave(uint32_t addr, uint32_t n, uint32_t late) {
     if (!addr || !n || n > (1u << 20)) return;
     for (uint32_t i = 0; i < g_pn; i++)
         if (g_psave[i].addr == addr) return;
     if (!g_ppool) g_ppool = malloc(POSE_POOL);
-    if (!g_ppool || g_pn == POSE_SAVES || g_pused + n > POSE_POOL) {
+    if (!g_ppool || g_pn >= pose_cap() || g_pused + n > POSE_POOL) {
         g_pose_full++;
         return;
     }
@@ -834,8 +865,16 @@ void hulk_wasm_coop_pose_restore(int end) {
      * culling reads them); a pose restored there, its list already filled from it, is not read again by the drawing. */
     for (uint32_t i = g_pn; i-- > 0;)
         if (g_psave[i].addr && (end || !g_psave[i].late)) memcpy(PTR(g_psave[i].addr), g_ppool + g_psave[i].at, g_psave[i].n);
-    if (g_pose_full && log_level() >= 1) fprintf(stderr, "hulk: coop: frame %u: %u pose saves did not fit\n",
-                                                 SIM->frame, g_pose_full);
+    if (g_pose_full) {      /* (waudit1) a save that did not fit leaves that pose's drawing in game state: a desync waits */
+        static uint32_t last_say;
+        g_pose_lost += g_pose_full;
+        if (!last_say || SIM->frame - last_say >= 300 || SIM->frame < last_say) {
+            last_say = SIM->frame ? SIM->frame : 1;
+            fprintf(stderr, "hulk: coop: WARNING frame %u: %u pose saves did not fit (%u of %u slots, %u KiB used; %u lost in all): "
+                    "this peer's drawing now leaves poses in the game state and a DESYNC may follow\n", SIM->frame,
+                    g_pose_full, g_pn, pose_cap(), g_pused >> 10, g_pose_lost);
+        }
+    }
     g_pose_full = 0;
     if (!end) {
         for (uint32_t i = 0; i < g_pn; i++)
