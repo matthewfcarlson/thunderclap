@@ -1785,14 +1785,25 @@ requests and mask in game state (now cleared); `hulk_wasm_coop_pose_skin` read l
   where he was, outside the shot. The leash and the fall rule bound it; a mission that needs both Hulks at one place needs
   section 9.2 (a)/(c) per mission.
 - **Medium.** The host's death is the mission fail for everyone (the original path); only a guest's death is a respawn
-  (5 s down and 5 s without damage to the host, or 30 s; no invulnerability, no revive; section 8.2's rest is not built).
-  A guest respawns with full health and an empty rage meter is not set (the spawner's defaults).
-- **Low-medium.** `coop.c` pose saves (512 poses, 4 MB) that do not fit are dropped silently (counted, printed only with
-  `HULK_COOP_LOG=1`): a scene with more drawn poses leaves the guest's drawing in game state and the digest reports it as a
-  desync. Raise `POSE_SAVES` if a DESYNC in a crowded scene names poses (tag 11).
+  (5 s down and 5 s without damage to the host, or 30 s; no revive; section 8.2's rest is not built). Since waudit2 a
+  respawned guest is invulnerable for 3 s (the game's own counters, CCharacter +0x114 and +0x1b1c as CInvulnerableAction
+  raises them; game state, so rollback and joins carry it): job 115580 logs counters 1,1 at the respawn and 0,0 91 frames
+  later; no hit landed in that window, so that the counters stop damage is by the action's use, not seen. A guest respawns
+  with the spawner's defaults (full health).
+- **Fixed (waudit2).** `coop.c` pose saves now hold 4,096 poses / 8 MB (was 512 / 4 MB) and a save that does not fit prints
+  `hulk: coop: WARNING frame F: N pose saves did not fit ...` always (every 300 frames at most). `HULK_COOP_POSE_CAP=N` forces
+  a small table: `coop:5000:2` with `HULK_COOP_POSE_CAP=1` warns on both peers and fails (job 115581); without it passes
+  with no warning (115585).
 - **Low.** `session_end` leaves pad ports 1 and 2 reported as inserted; the join snapshot is trusted (a malicious host
   can set any game memory of a guest, inside the wasm sandbox) and every datagram after the hello is unauthenticated beyond
   ICE; a package file name is checked for `..` and a leading `/` only. libm's `atan2f`/`sinf`/`cosf`/`tanf` in coop.c are
   the module's own (emscripten's musl, linked into the wasm), so arm64 and x86-64 agree; not re-checked import by import.
 - **Not tested here.** Missions and cutscenes with a guest (the tutorial and play3 only); free roam from a save past
   chapter 1; a rollback landing on a guest's down or respawn; throwables aimed at a partner; a guest leaving mid-mission.
+
+**waudit2 status of the follow-up items.** (3) invulnerability after a respawn and (4) the pose table: done and tested above.
+(1) The guest's own HUD, rumble and audio listener: not done. The HUD is driven by the game's Lua (60 `hud_*` bindings; the
+overlay objects hold the values in game state), so a picture-only version needs a second, per-peer HUD pass the runner draws
+from the local Hulk's numbers while the shared overlay state stays untouched; swapping the main actor inside the simulation
+would desync. (2) A thrown car or prop hitting the partner: not tested (no scripted throw at a partner exists and the damage
+path of a thrown prop on a character is not traced), so no filter was added.
