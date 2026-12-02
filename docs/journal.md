@@ -4849,3 +4849,12 @@ queue shots, the player's settings, TAA, 1280x960):
   position call. `HULK_COOP_FROM` + `developer=1,dev_coop_local=2` gives a Metal city scene with two Hulks and a minimap;
   without `developer=1` the pinned `dev_coop_local` stays 1.
 - Jobs: view 1 115492, host view 115495, control (HULK_MAP_OFF) 115494, play3 to 60,000 vs control 115503 identical.
+
+## 2026-12-01 wskin5: equal skin picks stay, drawn tinted
+
+- User decision: a guest may pick any skin the host's save has unlocked; a pick equal to player 0's or a lower player's is
+  kept (the 6.5 give-way rule is gone; the not-unlocked rule stays) and that Hulk is drawn with wskin2's per-player tint
+  (picture only; tinted_pose now counts every duplicate). Auto is unchanged.
+- Checks: coop:9000:2 with the guest on Savage Hulk, same as the host: 115509 ok (state hashes agree); Metal host shot
+  (115510, after wvis2): both Hulks visible, the guest's tinted tan-red beside the host's green; play3 to 60,000 against a
+  HEAD control (115511): records identical (115512).

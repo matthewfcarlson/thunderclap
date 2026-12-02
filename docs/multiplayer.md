@@ -1337,9 +1337,13 @@ one change away, and:
   set, so every peer takes it at the same update, rollback and lockstep alike: the host's change is player 0's church
   path above; a guest's makes his Hulk again in the new skin (`reskin`; the guest's choice is **never** the host's, and the
   host's never overrides the guest's). The first set a slot's choice is seen in changes nothing.
-- **the 6.5 rule is unchanged** (the user, 11-10): a guest's choice equal to player 0's, or not unlocked in the host's save
-  and not in the pair, gives way to the pair's other skin. Open question for the user: honor an explicit Savage Hulk
-  equal to the host's as a tinted copy (the forced-skin machinery exists)? Not done.
+- **equal picks stay (wskin5, the user 12-01; replaces 6.5's give-way rule):** a guest may pick any skin the host's save has
+  unlocked (plus Savage Hulk and Grey Hulk, always offered); a pick the host's save has not unlocked still becomes the
+  pair's other skin. If a Hulk's skin equals player 0's or a lower player's, he keeps it and is **drawn tinted**: the
+  existing picture-only tint (wskin2: player 1 red, player 2 blue, luminance kept, 60%, `fs_px_chartint`, known by his
+  PolySkins' bone lists), now for every duplicate and not only a forced mission's. Chosen as the least risky: it exists,
+  is per player, touches no game state, and needs no new shader. Auto is unchanged (Savage Hulk, or Grey Hulk where
+  player 0 wears Savage Hulk), so it is distinct without a tint.
 
 *Can two different skins coexist?* Yes, and they already do (this section's first paragraphs): each extra skin has its
 own inventory and a render template under its own name id, so nothing collides; a texture swap at draw time was not

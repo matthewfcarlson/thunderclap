@@ -34,8 +34,8 @@
  * "Co-op Skin", the guest's own: it travels as bits 8..11 of its pad's wButtons in the lockstep sets (netplay.c), so
  * every peer has it at the same update; the game never sees those bits), or for the developer's local Hulks the
  * row's value (P1) and the pair's other (P2). A choice is allowed when the host's save has the skin unlocked, or it is
- * the co-op pair (hulk, grey_hulk: always offered in a co-op session; the save is not changed); otherwise, and when it
- * equals a Hulk's already worn, it becomes the pair's other one (docs/multiplayer.md 6.5). In a mission that forces a
+ * the co-op pair (hulk, grey_hulk: always offered in a co-op session; the save is not changed); otherwise it becomes the pair's other one. A choice equal to
+ * another Hulk's skin stays (wskin5, the user 12-01): that Hulk is drawn tinted (below), picture only. In a mission that forces a
  * skin (0x00206320: joefixit or a national Hulk) every extra Hulk wears the forced one, tinted (wskin2, the user's
  * rule in docs/multiplayer.md 6.5): the skinned draws of an extra Hulk who wears player 0's skin, known by their
  * bone matrices (his PolySkins' lists, below), are tagged by gfx.c (DrawPacket::instance = TINT_TAG | k) and the
@@ -361,13 +361,7 @@ static int skin_for(int k) {
     static int all = -1;
     if (all < 0) all = getenv("HULK_SKIN_ALLOW_ALL") && *getenv("HULK_SKIN_ALLOW_ALL") == '1';
     if (!all && !G.comic[k] && r != SK_HULK && r != SK_GREY && !unlocked(r)) r = other_of_pair(m);
-    int taken = r == m;
-    for (int j = 1; j < k; j++) taken |= G.worn[j] - 1 == r;
-    if (taken) {
-        r = other_of_pair(m);
-        for (int j = 1; j < k; j++)
-            if (G.worn[j] - 1 == r) r = r == SK_GREY ? SK_HULK : SK_GREY;
-    }
+    /* (wskin5: equal picks stay: a Hulk in a skin another player wears is drawn tinted, tinted_pose) */
     return r;
 }
 
@@ -417,8 +411,6 @@ static void p0_update(void) {
     int ok = s->state == 2 && slot_template(s) && swap_model(ch, s->key);
     if (ok) {
         G.p0 = G.p0_want;
-        for (int k = 1; k < MAXP; k++)          /* (an extra Hulk in that skin takes another) */
-            if (G.worn[k] == G.p0 && hulk_wasm_coop_player(k)) G.reskin |= 1 << k;
     }
     if (log_on()) fprintf(stderr, "hulk: skins: frame %u: player 0's model %s %s\n", SIM->frame,
                           ok ? "made again as" : "NOT made again as", k_skin[sk]);
@@ -432,7 +424,12 @@ static int tinted_pose(uint32_t pose) {
     if (!pose || hulk_wasm_coop_players() < 2) return 0;
     for (int k = 1; k < MAXP; k++) {
         uint32_t ch = hulk_wasm_coop_player(k);
-        if (ch && rd(ch + CH_POSE) == pose) return G.worn[k] && G.worn[k] == p0_skin() + 1 ? k : 0;
+        if (ch && rd(ch + CH_POSE) == pose) {       /* (wskin5) the same skin as player 0's or a lower player's */
+            if (!G.worn[k]) return 0;
+            int dup = G.worn[k] == p0_skin() + 1;
+            for (int j = 1; j < k; j++) dup |= G.worn[j] == G.worn[k] && hulk_wasm_coop_player(j) != 0;
+            return dup ? k : 0;
+        }
     }
     return 0;
 }
@@ -668,7 +665,7 @@ void hulk_wasm_skins_update(int kind, float dt) {
  * path (0x00203a10) and a save keeps it as it keeps a cheats-screen choice (no new save data). Where a Hulk is in
  * play (a level not forcing a skin, the heaps scaled) he is made again at once, as for a comic's skin (wskin2). The
  * menus are game state that follows the host's pad in a session, so every peer takes the same choice for player 0;
- * an extra co-op Hulk keeps his own Co-op Skin (one in the same skin gives way, section 6.5's rule). */
+ * an extra co-op Hulk keeps his own Co-op Skin (one in the same skin is drawn tinted, wskin5). */
 #define FN_SET_ON 0x00092870u           /* unlockables manager: (id, on) */
 #define FN_IS_ON 0x00092de0u            /* (id) */
 #define FN_SKIN_NAME 0x00203870u        /* level loader: (skin name) -> +0xaa4 */
