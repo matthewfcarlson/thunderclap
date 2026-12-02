@@ -59,6 +59,12 @@ static float rf(uint32_t a) { return *(float*)PTR(a); }
 static uint32_t A(const void* p) { return (uint32_t)(uintptr_t)p; }
 
 int hulk_wasm_heap_scale(void) { return g_heap_pct; }
+/* (wcoopsoak) whether the heaps were scaled for co-op, as game state: a guest that booted faithful (Remastered Off)
+ * still has the original's table in its own image, while the host's memory it restores holds the scaled heaps; skins.c
+ * decided from the image's table, so the guest's spawn of the host's skin picks parted from the host's at the first
+ * spawn (rng, actors, poses tags at the join's first check). The flag is restored with the host's game state */
+static int32_t g_roomy GAME_STATE;
+int hulk_wasm_heaps_roomy(void) { return g_roomy != 0; }
 
 /* the heap scale for a session that may play co-op: the remastered edition or the developer's co-op Hulks */
 #define HEAP_PCT_COOP 200
@@ -71,6 +77,7 @@ void ff_boot_image_loaded(void) {
         if (v >= 100 && v <= 400) pct = v;
     }
     g_heap_pct = pct;
+    g_roomy = pct > 100 && (uint64_t)*(uint32_t*)PTR(HEAP_TABLE + 12 * 0x11 + 4) * (uint32_t)pct / 100 >= 0x400000u;
     if (pct == 100) return;
     for (uint32_t id = 3; id < 19; id++) {
         uint32_t* size = (uint32_t*)PTR(HEAP_TABLE + 12 * id + 4);

@@ -369,7 +369,8 @@ static int skin_for(int k) {
  * original's table, holds 22 KiB spare over play3; a skin takes ~200 KiB). Read from the image's heap table, which a
  * guest takes with the host's memory, so every peer decides alike */
 #define HEAP_TABLE 0x00400520u
-static int heaps_roomy(void) { return rd(HEAP_TABLE + 12 * HEAP_PERSISTENT + 4) >= 0x400000u; }
+int hulk_wasm_heaps_roomy(void);                /* stream.c: game state, restored with the host's (wcoopsoak) */
+static int heaps_roomy(void) { return hulk_wasm_heaps_roomy(); }
 
 /* (wskin2) player 0's model made again from a template of ours, as CCharacter's Setup 0x00042b40 makes it: the
  * CRenderableCharacter under the character's name let go, a new one from the template, given the character's pose
