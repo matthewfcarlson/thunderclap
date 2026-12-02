@@ -81,6 +81,8 @@
                                            * resident); at 400 the slots run out (16 of 70 placements in rooms that were
                                            * not resident, 6 put back). docs/multiplayer.md 19 */
 #define FALL_Y -45.0f                   /* below this: put back (the engine's own limit for the main actor is -50) */
+#define HOLD_MAX 60                     /* updates an extra Hulk is held at the edge of the resident rooms (stream.c puts him back
+                                           * at 45 away) */
 #define RESPAWN_MIN 5.0f                /* seconds down before a respawn */
 #define CALM 5.0f                       /* seconds without damage to the main actor before a respawn */
 #define INV_SECONDS 3.0f                /* invulnerable after a respawn (waudit1; docs/multiplayer.md 8.2) */
@@ -185,6 +187,9 @@ static struct {
     int32_t cam_ok[MAXP];
     float cam[MAXP][16];
     uint32_t focus;                     /* the spawners' turn (each call takes the next Hulk) */
+    /* (wfloor2) the last place each extra Hulk stood in a resident room, and the updates he has been held there */
+    float safe[MAXP][3];
+    int32_t safe_ok[MAXP], hold_n[MAXP];
 } g_co GAME_STATE;
 
 void hulk_wasm_coop_apply(int value) {
@@ -352,6 +357,54 @@ static int player_camera(int k, float out[16], int pos) {
     return 1;
 }
 
+/* (wfloor2) the local view's camera clear of the ground. The picture camera of player k > 0 is the game camera's framing
+ * of the main actor carried to his Hulk and turned to his yaw (player_camera); the game camera avoids the geometry
+ * around the main actor, not around him, so at a cliff foot or under a ledge it ended inside the rock and the guest
+ * saw his Hulk from under the world (the picture of a Hulk "falling through the floor"). The ground query
+ * (CWorldCollisionManager 0x00201f20, the point-down query props use, which writes nothing but its outputs) is asked
+ * at the camera: a camera at or below the ground surface there (looked for from CAM_UP above the higher of the camera
+ * and the Hulk) is brought towards the Hulk's head until it is above it. Picture only: host state, never in the
+ * simulation (view_apply; the audio listener keeps the unmoved camera). HULK_COOP_CAMCLEAR=0 turns it off. */
+#define FN_GROUND_DOWN 0x00201f20u
+#define CAM_UP 25.0f
+#define CAM_MARGIN 0.8f
+#define CAM_MIN_T 0.2f
+static int ground_at(float x, float z, float from_y, float* hit_y) {
+    uint32_t w = rd(WORLD_PTR), mgr = w ? rd(w + 0x24) : 0;
+    if (!mgr) return 0;
+    float from[3] = {x, from_y, z}, hit[3] = {0, 0, 0}, nrm[3] = {0, 0, 0};
+    if (!(ff_call_this(FN_GROUND_DOWN, mgr, 6, A(from), 1u, A(hit), A(nrm), 0u, 0u) & 0xff)) return 0;
+    *hit_y = hit[1];
+    return 1;
+}
+static int cam_blocked(const float c[3], float top) {
+    float gy;
+    return ground_at(c[0], c[2], top, &gy) && gy > c[1] - CAM_MARGIN;
+}
+static void camera_clear(int k, float cam[16]) {
+    static int on = -1;
+    if (on < 0) on = !(getenv("HULK_COOP_CAMCLEAR") && *getenv("HULK_COOP_CAMCLEAR") == '0');
+    float pk[3];
+    if (!on || !g_co.p[k].ch || !actor_pos(g_co.p[k].ch, pk)) return;
+    float head[3] = {pk[0], pk[1] + 2.0f, pk[2]};
+    float c0[3] = {cam[12], cam[13], cam[14]};
+    float top = (c0[1] > head[1] ? c0[1] : head[1]) + CAM_UP;
+    if (!cam_blocked(c0, top)) return;
+    float lo = CAM_MIN_T, hi = 1.0f;
+    for (int i = 0; i < 6; i++) {
+        float t = 0.5f * (lo + hi), c[3] = {head[0] + (c0[0] - head[0]) * t, head[1] + (c0[1] - head[1]) * t,
+                                           head[2] + (c0[2] - head[2]) * t};
+        if (cam_blocked(c, top)) hi = t;
+        else lo = t;
+    }
+    cam[12] = head[0] + (c0[0] - head[0]) * lo, cam[13] = head[1] + (c0[1] - head[1]) * lo,
+    cam[14] = head[2] + (c0[2] - head[2]) * lo;
+    static int logged;
+    if (log_level() && logged++ < 40)
+        hulk_coop_logf("hulk: floor: frame %u: player %d's camera was in the ground at (%.1f, %.1f, %.1f), pulled to %.2f\n",
+                SIM->frame, k, (double)c0[0], (double)c0[1], (double)c0[2], (double)lo);
+}
+
 /* CControllerAgent::vfunc_4 0x000fd0f0 (traversal.c's hook calls this for the original): for an extra player's
  * character the logic view's matrix is his camera's while it runs */
 void ffgo_000fd0f0(uint32_t, uint32_t, void*, void*);
@@ -478,6 +531,7 @@ static int spawn(int k, int respawn) {
         if (log_level()) hulk_coop_logf("hulk: coop: frame %u: player %d invulnerable for %.0f s (counters %u, %u)\n", SIM->frame, k,
                 (double)INV_SECONDS, rd(ch + 0x114), rd(ch + 0x1b1c));
     }
+    g_co.safe_ok[k] = 0, g_co.hold_n[k] = 0;
     return 1;
 }
 
@@ -491,6 +545,7 @@ static void put_back(int k, uint32_t ch, const char* why) {
     float pos[3] = {p0[0] - fx / fl * BEHIND, p0[1] + 1.0f, p0[2] - fz / fl * BEHIND};
     ff_call_this(FN_SET_POS, ch, 1, A(pos));
     wf(ch + CH_VELOCITY, 0), wf(ch + CH_VELOCITY + 4, 0), wf(ch + CH_VELOCITY + 8, 0);
+    g_co.safe_ok[k] = 0, g_co.hold_n[k] = 0;
     if (log_level())
         hulk_coop_logf("hulk: coop: frame %u: player %d put back (%s)\n", SIM->frame, k, why);
 }
@@ -544,6 +599,65 @@ static void update_camera(int k, uint32_t ch, float dt) {
     }
 }
 
+/* (wfloor2) the fall detector (HULK_COOP_LOG >= 1; host state, log only: nothing here reads or writes game state). A
+ * Hulk that descends without a pause for FW_DROP units is reported with his room's stream state (0 out, 1 resident,
+ * 2 wanted not yet resident, 3 resident unwanted), the main actor's height and the character's own ground result
+ * (+0x1a39 grounded, the vectors at +0x1a3c / +0x1a48 / +0x1a60); the descent's end is reported too. */
+#define FW_DROP 25.0f
+static struct {
+    float y[MAXP], from[MAXP];
+    int n[MAXP], armed[MAXP], unres[MAXP];
+    uint32_t ch[MAXP];
+} g_fw;
+static void fw_ground(uint32_t ch, char* out, size_t cap) {
+    snprintf(out, cap, "gr %d v3c (%.1f %.1f %.1f) v48 (%.1f %.1f %.1f) v60 (%.1f %.1f %.1f)", (int)*(uint8_t*)PTR(ch + 0x1a39),
+             (double)rf(ch + 0x1a3c), (double)rf(ch + 0x1a40), (double)rf(ch + 0x1a44), (double)rf(ch + 0x1a48),
+             (double)rf(ch + 0x1a4c), (double)rf(ch + 0x1a50), (double)rf(ch + 0x1a60), (double)rf(ch + 0x1a64),
+             (double)rf(ch + 0x1a68));
+}
+static void floor_watch(int k, uint32_t ch, const float pk[3], const float p0[3], int have0) {
+    if (!log_level()) return;
+    char gr[160];
+    fw_ground(ch, gr, sizeof gr);
+    if (g_fw.ch[k] != ch) {
+        g_fw.ch[k] = ch, g_fw.y[k] = pk[1], g_fw.from[k] = pk[1], g_fw.n[k] = 0, g_fw.armed[k] = 0, g_fw.unres[k] = 0;
+        return;
+    }
+    if (k) {                                    /* an extra Hulk in a room that is not resident has no floor */
+        int room = 0, rs = hulk_wasm_stream_room_state(pk, &room);
+        int bad = rs == 0 || rs == 2;
+        if (bad) {
+            if (g_fw.unres[k]++ == 0 || g_fw.unres[k] == 30)
+                hulk_coop_logf("hulk: floor: frame %u: UNRES player %d in room %d state %d (update %d) at (%.1f, %.1f, %.1f)\n",
+                        SIM->frame, k, room, rs, g_fw.unres[k], (double)pk[0], (double)pk[1], (double)pk[2]);
+        } else if (g_fw.unres[k]) {
+            hulk_coop_logf("hulk: floor: frame %u: UNRES END player %d in room %d state %d after %d updates, y %.1f\n",
+                    SIM->frame, k, room, rs, g_fw.unres[k], (double)pk[1]);
+            g_fw.unres[k] = 0;
+        }
+    }
+    float dy = pk[1] - g_fw.y[k];
+    g_fw.y[k] = pk[1];
+    if (dy < -0.02f && dy > -8.0f) {
+        if (g_fw.n[k]++ == 0) g_fw.from[k] = pk[1] - dy;
+        if (!g_fw.armed[k] && g_fw.from[k] - pk[1] >= FW_DROP) {
+            g_fw.armed[k] = 1;
+            int room = 0, rs = hulk_wasm_stream_room_state(pk, &room);
+            hulk_coop_logf("hulk: floor: frame %u: FALL player %d: %.1f -> %.1f after %d updates at (%.1f, %.1f) room %d state %d, main y %.1f; %s\n",
+                    SIM->frame, k, (double)g_fw.from[k], (double)pk[1], g_fw.n[k], (double)pk[0], (double)pk[2], room, rs,
+                    have0 ? (double)p0[1] : 0.0, gr);
+        }
+    } else {
+        if (g_fw.armed[k]) {
+            int room = 0, rs = hulk_wasm_stream_room_state(pk, &room);
+            hulk_coop_logf("hulk: floor: frame %u: FALL END player %d: %.1f -> %.1f in %d updates (dy %.2f) room %d state %d, main y %.1f; %s\n",
+                    SIM->frame, k, (double)g_fw.from[k], (double)pk[1], g_fw.n[k], (double)dy, room, rs,
+                    have0 ? (double)p0[1] : 0.0, gr);
+        }
+        g_fw.n[k] = 0, g_fw.armed[k] = 0;
+    }
+}
+
 static void players_update(float dt) {
     uint32_t mainch = hulk_wasm_coop_player(0);
     if (!mainch) {
@@ -566,6 +680,7 @@ static void players_update(float dt) {
     float p0[3];
     int have0 = actor_pos(mainch, p0);
     int n = coop_n();
+    if (n > 1 && in_play && have0) floor_watch(0, mainch, p0, p0, have0);
     /* (wcoop3b) a player above the highest one still wanted (slot 2 leaving while slot 1 plays on) is past n: the
        loop below never saw him, and his Hulk stayed in the world */
     for (int k = n; k < MAXP; k++)
@@ -618,6 +733,28 @@ static void players_update(float dt) {
         if ((int32_t)rd(ch + CH_SLOT) != want) *(int32_t*)PTR(ch + CH_SLOT) = want;
         float pk[3];
         if (in_play && have0 && actor_pos(ch, pk)) {
+            floor_watch(k, ch, pk, p0, have0);
+            /* (wfloor2) a room that is not resident has no floor: an extra Hulk who walks, jumps or lands into one
+             * would fall through the world until stream.c puts him back (45 updates), so he is held where he last
+             * stood in a resident room, stopped, until his room is there. Game state only. */
+            {
+                int hroom = 0, hrs = hulk_wasm_stream_room_state(pk, &hroom);
+                if (hrs == 0 || hrs == 2) {
+                    if (g_co.safe_ok[k] && g_co.hold_n[k] < HOLD_MAX) {
+                        float sp[3] = {g_co.safe[k][0], g_co.safe[k][1], g_co.safe[k][2]};
+                        ff_call_this(FN_SET_POS, ch, 1, A(sp));
+                        wf(ch + CH_VELOCITY, 0), wf(ch + CH_VELOCITY + 4, 0), wf(ch + CH_VELOCITY + 8, 0);
+                        if (g_co.hold_n[k]++ == 0 && log_level())
+                            hulk_coop_logf("hulk: coop: frame %u: player %d held at the edge of the resident rooms (room %d state %d)\n",
+                                    SIM->frame, k, hroom, hrs);
+                        pk[0] = sp[0], pk[1] = sp[1], pk[2] = sp[2];
+                    }
+                } else if (hrs > 0) {
+                    memcpy(g_co.safe[k], pk, sizeof pk);
+                    g_co.safe_ok[k] = 1;
+                    g_co.hold_n[k] = 0;
+                }
+            }
             float dx = pk[0] - p0[0], dz = pk[2] - p0[2], leash = leash_units();
             if (pk[1] < FALL_Y) put_back(k, ch, "fell");
             else if (dx * dx + dz * dz > leash * leash) put_back(k, ch, "leash");
@@ -649,6 +786,7 @@ static void view_apply(void) {
     int k = g_view;
     float cam[16];
     if (k <= 0 || k >= coop_n() || !want(k) || !g_co.p[k].ch || g_co.p[k].down || !game_camera() || !player_camera(k, cam, 1)) return;
+    camera_clear(k, cam);
     memcpy(PTR(v + LV_MATRIX), cam, 64);
     *(uint8_t*)PTR(v + LV_STALE) = 0;
 }
