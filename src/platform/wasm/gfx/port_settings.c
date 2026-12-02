@@ -31,6 +31,7 @@ void hulk_wasm_traversal_force_quick(int value);                        /* (wcha
 void hulk_wasm_traversal_force_weapon(int value);
 void hulk_wasm_coop_apply(int value);                                   /* coop.c: Hulks in one instance (wcoop1) */
 void hulk_wasm_comic_skins_apply(int value);                            /* skins.c: comic skins (wskin1) */
+void hulk_wasm_coop_skin_apply(int value);                              /* skins.c: the Hulk Skin row (wskin4) */
 uint32_t hulk_wasm_texture_pack_list(char* buf, uint32_t cap);          /* gfx.c: the installed packs' names */
 void hulk_wasm_quality_apply(int what, int value);                      /* gfx.c: the runner's passes (wr2) */
 void hulk_wasm_text_spacing_apply(int value);
@@ -404,13 +405,16 @@ static port_setting k_settings[] = {
      * theirs (skins.c). Changes the game: per session. Choices show the game's own On/Off strings (fe_options.c). */
     {"comic_skins", "Auto-Apply Comic Skins", PS_SCREEN_GAMEPLAY, PS_ONOFF, 2, {0, 1}, {"Off", "On"}, 0, 1, 1,
      hulk_wasm_comic_skins_apply},
-    /* (wskin1, D248) this player's Hulk in someone else's co-op game (skins.c): 0 the default, 1 + the skin
-     * unlockable's id. Each peer's own (never taken from the host: hulk_settings_line leaves it out); it travels in
+    /* (wskin1, D248; wskin4) this player's Hulk (skins.c): in someone else's co-op game the skin he wears (the host's
+     * goes to player 0 as the church's Skin item does it); outside a session a change gives player 0 that skin the same
+     * way (a skin his save has not unlocked is ignored). 0 Auto (the pair: Savage Hulk, or Grey Hulk where player 0
+     * wears Savage Hulk), 14 Savage Hulk by name (the on bits turned over: it sticks), the other values the skins'
+     * unlockable ids + 1. Each peer's own (never taken from the host: hulk_settings_line leaves it out); it travels in
      * the session's pads. The choices show the game's own cheat names (fe_options.c game_choice_id). */
-    {"coop_skin", "Co-op Skin", PS_SCREEN_GAMEPLAY, PS_CHOICE, 14, {0, 2, 3, 4, 5, 1, 6, 7, 8, 9, 10, 11, 12, 13},
-     {"Hulk", "Grey Hulk", "Joe Fixit", "Abomination", "Savage Banner", "Australia", "Canada", "America", "England",
-      "France", "Germany", "Italy", "Spain", "Japan"},
-     0, 0, 1, 0},
+    {"coop_skin", "Hulk Skin", PS_SCREEN_GAMEPLAY, PS_CHOICE, 15, {0, 14, 2, 3, 4, 5, 1, 6, 7, 8, 9, 10, 11, 12, 13},
+     {"Auto", "Savage Hulk", "Grey Hulk", "Joe Fixit", "Abomination", "Savage Banner", "Australia", "Canada",
+      "America", "England", "France", "Germany", "Italy", "Spain", "Japan"},
+     0, 0, 1, hulk_wasm_coop_skin_apply},
     /* online co-op (wnet1, D246; netplay.c): Host makes a room, Join opens the code keyboard (wjoin1: the Code Input
      * screen in join mode, fe_options.c). Never saved or loaded: a game starts with co-op off. Remastered only. */
     {"coop", "Online Co-op", PS_SCREEN_GAMEPLAY, PS_CHOICE, 3, {0, 1, 2}, {"Off", "Host a Game", "Join a Game"}, 0, 0, 1,
@@ -814,4 +818,9 @@ void hulk_settings_session(const char* line) {
     parse(line);
     fprintf(stderr, "hulk: settings from the co-op host (for this session only)\n");
     apply_all();
+}
+/* (wcoopmenu2) the guest left the session: its own settings again (the file's values, or a test's pinned ones) */
+void hulk_settings_session_end(void) {
+    g_loaded = 0;
+    hulk_settings_load();
 }

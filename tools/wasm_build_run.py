@@ -641,6 +641,12 @@ def test_coop(t, exes, base, spec):
         env0.update(hs_env)
         env0.update(extra)
         env0.update(t.get("env", {}))
+        # (wskin4) HULK_COOP_SKIN_HOST / _GUEST1 / _GUEST2=N: that peer's Co-op Skin row value (HULK_COOP_SKIN)
+        for rk in ("HOST", "GUEST1", "GUEST2"):
+            for nm in ("HULK_COOP_SKIN", "HULK_COOP_SKIN_AT"):
+                v = env0.pop(nm + "_" + rk, None)
+                if v is not None and rk == role.upper():
+                    env0[nm] = v
         # (wsprint1) HULK_COOP_HOST_INPUT=ITEMS: more of the host's own pad script (after its START/A items), for
         # gameplay in a co-op test (a sprint); every other peer keeps its own script
         hin = t.get("env", {}).get("HULK_COOP_HOST_INPUT")

@@ -1203,7 +1203,7 @@ inventory's `hulk` DrawableHierarchy, added with 0x001c5ae0), and (3) the drawab
 while the spawner builds that Hulk swapped for ours (entry hook 0x001c3b20). The pose still comes from the main
 definition's skeleton; every skin's `hulk_skeleton` has the same joints (3,724-byte chunk in all 14 files).
 
-**Choosing (D248).** Gameplay Options gets "Co-op Skin" (remastered only; choices are the game's own cheat names, so no
+**Choosing (D248; the row is "Hulk Skin" since wskin4, below).** Gameplay Options gets "Co-op Skin" (remastered only; choices are the game's own cheat names, so no
 new strings): the skin this player wears in someone else's co-op game. It is each peer's own (left out of the settings
 the host hands a guest) and rides in bits 8..11 of the peer's pad wButtons in every lockstep set (netplay.c; the game
 never reads those bits), so every peer learns slot k's choice at the same frame. The skin Hulk k is made with: a comic's
@@ -1310,6 +1310,40 @@ remastered with the Desktop preset (114301; play3 never opens the church menu, a
 (114292; the same run without the choice, Savage Hulk: 114252); the save made after the choice (A, slot, up to
 Overwrite, A), loaded again: the item shows Italian Flag Shorts and the level wears them, rm bind check 0 unbound with
 `HULK_HUD_RES=2` (114303); faithful: a change turns back (null run); `coop:12000:2` remastered ok, no desync (114302).
+
+**Hulk Skin: Auto, Savage Hulk, and the host's own choice (wskin4, 2026-12-01).** Two player questions: "how do I select
+the normal skin?" and "how do I pick a different skin than my friend?".
+
+*Why "normal" was hard.* The level load wears the first skin that is unlocked **and on** (0x00203a10); unlocked alone
+never wins. What re-dresses a player is Auto-Apply Comic Skins (a comic's skin is unlocked and its "on" bit turned over,
+so it sticks through the save), and the way back was the church's Skin item or the cheats screen, both story-mode places a
+co-op guest never sees (the menus follow the host's pad). The Co-op Skin row's first choice read "Savage Hulk" but was
+the row's default (value 0) too: choosing it from a fresh row changed nothing (a selector fires on a change), it asked for
+the plain Hulk only as "the pair's first" (a guest in a game whose host wears Savage Hulk got Grey Hulk), and the host's
+own Hulk never read the row at all.
+
+*The row now (key `coop_skin`, label "Hulk Skin").* 15 choices: **Auto** (value 0, the default: nothing is asked; the
+game's co-op pair, i.e. what the old default did), **Savage Hulk** (value 14: asked for by name) and the other skins by the
+cheats' own names. Auto is borrowed from the upscaler row's "Auto" string, so there are no new strings and no stored
+setting changes meaning (a stored 0 was the old default and is Auto). Because Auto is the default, "Savage Hulk" is always
+one change away, and:
+- **the host / one player:** choosing a skin turns player 0's on bits over by the church Skin item's path (every skin off,
+  this one on, the level loader's skin name, wskin2's swap at once where a Hulk is in play), so it sticks and is saved
+  with the game. Savage Hulk clears the bits: the plain Hulk again, whatever a comic put on. A skin the save has not
+  unlocked is ignored (the row cannot unlock). Auto changes nothing. Not applied when the row is first read (a saved
+  choice never overrides a church or cheats-screen choice at every launch), in a recording's run, or with the edition off.
+- **in a session:** each peer's choice rides in bits 8..11 of its own pad (slot 0 included, since wskin4: the host's
+  slot too; an absent slot is -1 in the set, so Auto is told from "nobody"). A change is game state read from the shared
+  set, so every peer takes it at the same update, rollback and lockstep alike: the host's change is player 0's church
+  path above; a guest's makes his Hulk again in the new skin (`reskin`; the guest's choice is **never** the host's, and the
+  host's never overrides the guest's). The first set a slot's choice is seen in changes nothing.
+- **the 6.5 rule is unchanged** (the user, 11-10): a guest's choice equal to player 0's, or not unlocked in the host's save
+  and not in the pair, gives way to the pair's other skin. Open question for the user: honor an explicit Savage Hulk
+  equal to the host's as a tinted copy (the forced-skin machinery exists)? Not done.
+
+*Can two different skins coexist?* Yes, and they already do (this section's first paragraphs): each extra skin has its
+own inventory and a render template under its own name id, so nothing collides; a texture swap at draw time was not
+needed. The cost is one `global_<skin>.p3d` (~200 KB, Persistent heap) per extra skin.
 
 ## 21. A 30-frame rollback ring (wroll2, D253, 2026-11-28)
 

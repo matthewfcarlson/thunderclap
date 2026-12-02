@@ -809,8 +809,9 @@ Edition: Off), or `tutorial_skip=0` in `HULK_SAVE_DIR/port_settings.txt`.
 
 ### Skins (wskin1, D248 / D250)
 
-Gameplay Options "Auto-Apply Comic Skins" (remastered, faithful off) and "Co-op Skin" (this player's Hulk in someone
-else's co-op game): src/platform/wasm/gfx/skins.c, docs/multiplayer.md section 20. A comic book whose reward is a skin's
+Gameplay Options "Auto-Apply Comic Skins" (remastered, faithful off) and "Hulk Skin" (key `coop_skin`: Auto, Savage
+Hulk, or a skin; each player's own Hulk, the host's included, wskin4): src/platform/wasm/gfx/skins.c,
+docs/multiplayer.md section 20. A comic book whose reward is a skin's
 code unlocks it through the game's own path and the Hulk who took it wears it (player 0 from the next level load, as the
 cheats screen does, and at once in remastered with scaled heaps: his model made again from a template of ours as
 CCharacter's Setup makes it, wskin2; an extra co-op Hulk at once); a loaded save's skin comics are unlocked, nothing

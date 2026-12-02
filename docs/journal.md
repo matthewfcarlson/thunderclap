@@ -4804,3 +4804,29 @@ queue shots, the player's settings, TAA, 1280x960):
   drawing's) advances the frame time +0x34 and the emitters by it. So an effect's end was set by what each peer drew.
   In a session coop.c now calls slot 7 right after slot 6 outside the render function: the same logs then match on
   every guest of three runs.
+
+## 2026-12-01 wskin4: Hulk Skin row (Auto / Savage Hulk), the host's own choice
+
+- Player reports: "how do I select the normal skin?" and "how do I pick a different skin than my friend?". Per-peer skins
+  (wskin1) already worked for a guest; what was missing was a way back to the plain Hulk and a host-side choice.
+- Diagnosis (HEAD, coop:7000:2, remastered, SKIN_LOG): the heaps are scaled (200%), the guest's skin loads and spawns at
+  the same frame on both peers; a guest asking for a skin the host's save has not unlocked (Joe Fixit) gets Grey Hulk (the
+  6.5 pair fallback, silent), and the default asks for Savage Hulk, which gives way to Grey Hulk because the host wears it.
+  So a guest never got the host's skin in these runs; the fallbacks were what looked like "no choice".
+- 0x00203a10 wears the first skin that is unlocked and ON: being unlocked never wins. What re-dresses a player is Auto-Apply
+  Comic Skins (a comic's skin turns the on bits over and sticks through the save); the way back was the church Skin item
+  or the cheats screen, neither reachable by a co-op guest. The old row's "Savage Hulk" was also its default value, and
+  a selector only fires on a change, so choosing it did nothing.
+- The row (`coop_skin`, label "Hulk Skin"): Auto (value 0, the default, borrowed "Auto" string, = the old default's
+  behaviour), Savage Hulk (value 14) and the 13 other skins. A change by the host (in a session: slot 0's bits 8..11,
+  game state read from the shared set, at the same update on every peer) or by a single player goes through the church
+  item's path (skins.c hulk_wasm_skin_menu_choose), so Savage Hulk clears the on bits and sticks. A guest's change makes
+  his Hulk again in the new skin (`reskin`). The first set a slot's value is seen in applies nothing. An absent slot is -1
+  in the set so Auto can be told from nobody.
+- Two skins coexist already (separate inventories + templates, wskin1): no draw-time swap needed.
+- Test knobs: `--test-env HULK_COOP_SKIN_HOST|GUEST1|GUEST2=N` and `HULK_COOP_SKIN_AT_<ROLE>=F:N` (tools/wasm_build_run.py
+  gives each peer its own HULK_COOP_SKIN / HULK_COOP_SKIN_AT). A pinned `HULK_SETTINGS=remastered=1` has comic_skins=0:
+  add `comic_skins=1` for comic tests. HULK_SETTINGS_AT does not fire in coop runs (gfx.c's frame end hook).
+- Jobs: diagnosis 115449/115450 (HEAD); guest Joe Fixit 115453 (119 state hashes agree); host to Savage Hulk at 6200 after a
+  comic's skin and the guest to Joe Fixit at 7200, both peers' logs identical 115474; play3 to 60,000 against control
+  115450 records identical 115465; Metal shots 115475.

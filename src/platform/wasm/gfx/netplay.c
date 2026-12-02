@@ -259,10 +259,12 @@ static void rb_stats(void) {
  * in every slot. Frames, not GameClock updates: the pause menu and the front end read the pad with no update running
  * (a session keyed by updates froze in the pause menu, its pads no longer moving). Presents are the same count on
  * every peer with the same renderer (the pddi front end, or every peer null): the runners check it at the hello. */
+void hulk_wasm_skin_session_end(void);                  /* skins.c (wskin4) */
 static void session_end(uint32_t f) {
     fprintf(stderr, "hulk: co-op: the session ends at frame %u\n", f);
     rb_stats();
     memset(&G, 0, sizeof G);
+    hulk_wasm_skin_session_end();
     memset(SIM->pads[1], 0, 18), memset(SIM->pads[2], 0, 18);
     hulk_wasm_coop_set_local_view(0);
     ring_stop();
@@ -290,10 +292,10 @@ static void apply_set(const coop_set* s) {
     memcpy(G.pads, s->pads, sizeof G.pads);
     for (int k = 0; k < 3; k++)
         if (!(G.mask >> k & 1)) memset(G.pads[k], 0, sizeof G.pads[k]);
-    for (int k = 1; k < 3; k++) {
+    for (int k = 0; k < 3; k++) {           /* (wskin4: the host's slot too; -1: the slot is not in the set) */
         uint16_t b;
         memcpy(&b, G.pads[k], 2);
-        hulk_wasm_skin_session_request(k, (G.mask >> k & 1) ? (int)((b & SKIN_BITS) >> 8) : 0);
+        hulk_wasm_skin_session_request(k, (G.mask >> k & 1) ? (int)((b & SKIN_BITS) >> 8) : -1);
     }
     pads_to_game();
     SIM->pads_in |= G.mask & 7u;            /* (wnet2: a guest's pad port; coop.c gives him a Hulk) */

@@ -155,7 +155,8 @@ static const char* game_choice_id(int i, int choice) {
                                         "TBS_CHEAT_FLAG_SPAIN", "TBS_CHEAT_FLAG_JAPAN"};
     const char* key = hulk_settings_at(i)->key;
     if (choice < 0) return 0;
-    if (!strcmp(key, "coop_skin") && choice < (int)(sizeof skins / sizeof skins[0])) return skins[choice];
+    if (!strcmp(key, "coop_skin") && choice == 0) return "TBS_PORT_UPSCALER_1";    /* (Auto: the upscaler row's, wskin4) */
+    if (!strcmp(key, "coop_skin") && choice <= (int)(sizeof skins / sizeof skins[0])) return skins[choice - 1];
     if (!strcmp(key, "comic_skins") || !strcmp(key, "breakable") || !strcmp(key, "missile_defense")) return choice ? "TBS_MENU_ITEM_CHOICE_ON" : "TBS_MENU_ITEM_CHOICE_OFF";
     if (!strcmp(key, "hdr_out") && choice == 2) return "TBS_PORT_UPSCALER_1";     /* (Auto: another row's, wedr1) */
     if (!strcmp(key, "weather") && choice == 0) return "TBS_PORT_HDR_0";          /* (Off (Original): hdr's, wrain1) */

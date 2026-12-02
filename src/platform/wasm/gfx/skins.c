@@ -51,7 +51,7 @@
  * and the session's pads, so peers stay in lockstep. With the rows faithful and no co-op nothing here runs.
  *
  * Knobs: HULK_SKIN_LOG=1 (loads, choices, comics); tests only: HULK_COOP_SKIN=N (this peer's Co-op Skin value, as the
- * row's), HULK_COMIC_TEST=F:K:N (at frame F, as if player K had picked up comic N: its comic_book unlockable unlocked
+ * row's), HULK_COOP_SKIN_AT=F:N (from frame F, value N; wskin4), HULK_COMIC_TEST=F:K:N (at frame F, as if player K had picked up comic N: its comic_book unlockable unlocked
  * and the pickup marked; K=-1: no pickup, swept as a loaded save is), HULK_SKIN_ALLOW_ALL=1 (every choice allowed),
  * HULK_SKIN_SAME=1 (every extra Hulk wears player 0's skin, as in a forced mission: the tint's test). */
 #include <stdio.h>
@@ -130,6 +130,8 @@ static struct {
     int32_t p0, p0_want;                /* (wskin2) the skin player 0 wears through our swap / is to wear (index + 1) */
     uint32_t forced_main;               /* the main actor forced_val was found for */
     int32_t forced_val;                 /* the level forces player 0's skin */
+    int32_t req_chg;                    /* (wskin4) bit k: slot k's Co-op Skin changed in a session's set (handled by the next update) */
+    int32_t req_here;                   /* bit k: slot k is in the session's set (its request is a choice, Auto included) */
     int32_t test_done;                  /* HULK_COMIC_TEST has fired (game state, so a rollback before it fires it
                                          * again, as a real pick-up would happen again) */
 } G GAME_STATE;
@@ -303,16 +305,33 @@ static void comic_update(void) {
 /* ------------------------------------------------------------------------------------------- co-op skins */
 int hulk_wasm_coop_players(void);
 uint32_t hulk_net_mask(void);
-int hulk_wasm_skin_local_request(void) {        /* this peer's Co-op Skin (netplay.c sends it): index + 1 */
+/* The Co-op Skin row's values (wskin4): 0 Auto (the pair's: Savage Hulk, or Grey Hulk where Savage Hulk is player 0's),
+ * 14 Savage Hulk (asked for by name), 1..13 the other skins (a skin's index + 0: values are skin indices). */
+#define SKIN_VALUE_HULK 14
+static int skin_of_value(int v) { return v == SKIN_VALUE_HULK ? SK_HULK : v; }
+int hulk_wasm_skin_local_request(void) {        /* this peer's Co-op Skin (netplay.c sends it): index + 1; 0 Auto */
     const char* e = getenv("HULK_COOP_SKIN");
     int v = e && *e ? atoi(e) : hulk_setting("coop_skin");
-    return v >= 0 && v < NSKIN ? v + 1 : 0;
+    const char* at = getenv("HULK_COOP_SKIN_AT");      /* (tests) "F:N": from frame F this peer's row value is N */
+    unsigned f, n;
+    if (at && sscanf(at, "%u:%u", &f, &n) == 2 && SIM->frame >= f) v = (int)n;
+    return v > 0 && v <= SKIN_VALUE_HULK ? skin_of_value(v) + 1 : 0;
 }
-/* netplay.c: slot k's request in this update's set (0: none) */
+/* netplay.c: slot k's request in this update's set (index + 1; 0 Auto), or -1 when the slot is not in the set. A change
+ * is noted for the next update (a guest's Hulk is made again in his new skin; the host's choice goes to player 0 as the
+ * church's Skin item does it, on every peer at the same update). The first set a slot's request is seen in changes nothing
+ * (the row's saved value does not override a church or cheats-screen choice at every join). */
 void hulk_wasm_skin_session_request(int k, int req) {
-    if (k > 0 && k < MAXP) G.req[k] = req >= 0 && req <= NSKIN ? req : 0;
+    if (k < 0 || k >= MAXP) return;
+    int here = req >= 0, v = here && req <= NSKIN ? req : 0;
+    if (here && (G.req_here >> k & 1) && v != G.req[k]) G.req_chg |= 1 << k;
+    G.req_here = here ? G.req_here | 1 << k : G.req_here & ~(1 << k);
+    G.req[k] = v;
 }
+void hulk_wasm_skin_session_end(void) { G.req_here = G.req_chg = 0; memset(G.req, 0, sizeof G.req); }
 
+int ff_replay_active(void);
+void hulk_wasm_skin_menu_choose(int sk);
 static int other_of_pair(int sk) { return sk == SK_HULK ? SK_GREY : SK_HULK; }
 /* the level wears a skin no unlockable chose (0x00206320's force); found once a level (by its main actor), before a
  * comic's skin turns the on bits over */
@@ -544,6 +563,7 @@ int hulk_wasm_skin_spawn_begin(int k) {
     if (k <= 0 || k >= MAXP) return 1;
     int sk = skin_for(k), m = main_skin();
     G.spawning = 0;
+    G.reskin &= ~(1 << k);                      /* (made now: a change of his Co-op Skin before this needs no second making) */
     if (sk == m || !heaps_roomy()) {               /* (original heap sizes: the main actor's skin) */
         G.worn[k] = m + 1;
         return 1;
@@ -596,9 +616,36 @@ static void level_start(void) {
     forced();
 }
 
+/* (wskin4) a session's Co-op Skin changes: a guest's Hulk is made again in his new skin (the spawner asks skin_for
+ * again); the host's goes to player 0 by the church Skin item's path (the cheats screen's: the on bits turned over, so
+ * Savage Hulk sticks), unless it is Auto */
+static void request_update(void) {
+    int c = G.req_chg;
+    G.req_chg = 0;
+    for (int k = 1; k < MAXP; k++)
+        if ((c >> k & 1) && G.worn[k]) G.reskin |= 1 << k;
+    if ((c & 1) && G.req[0] > 0) {
+        if (log_on()) fprintf(stderr, "hulk: skins: frame %u: the host's Co-op Skin: %s\n", SIM->frame, k_skin[G.req[0] - 1]);
+        hulk_wasm_skin_menu_choose(G.req[0] - 1);
+    }
+}
+
+/* The Co-op Skin row's apply (port_settings.c) outside a session: the player's own Hulk, by the church item's path (the
+ * row is "Hulk Skin" there). Never at load (the first call) nor in a recording's run nor with the edition off. */
+void hulk_wasm_coop_skin_apply(int value) {
+    static int last = -1;
+    int was = last;
+    last = value;
+    if (was < 0 || was == value || value <= 0 || !hulk_remastered() || ff_replay_active() || hulk_net_mask() ||
+        hulk_wasm_coop_players() > 1)
+        return;
+    hulk_wasm_skin_menu_choose(skin_of_value(value));
+}
+
 void hulk_wasm_skins_update(int kind, float dt) {
     (void)dt;
     if (kind == 6 || kind == 7) return;
+    if (G.req_chg) request_update();
     int coop = hulk_wasm_coop_players() > 1 || G.p0_want;
     for (int i = 0; i < NSLOT; i++) coop |= G.slot[i].skin != 0;
     if (!comic_on() && !coop) return;           /* (faithful, single player: nothing here runs) */
