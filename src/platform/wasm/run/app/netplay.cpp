@@ -99,6 +99,7 @@ constexpr u32 kAckBits = 256;            // chunks a SNAPACK's window reports
 constexpr u32 kRing = 8192;               // updates kept (sets, inputs, hashes)
 constexpr u32 kPlay = 64;                 // (wroll3) the sets this peer played, by frame: the rollback's record
 constexpr int kMaxGuests = 2;
+constexpr u32 kMaxJoinBytes = 1u << 30;      // (waudit1) the largest join state or package a guest allocates (the game's is ~50-100 MB)
 constexpr size_t kChunk = 1100;           // one datagram's share of the join's state
 constexpr double kJoinGiveUpMs = 150000;    // a guest still "joining" after this long: failed
 constexpr double kPeerTimeoutMs = 10000;  // a silent peer is gone
@@ -516,7 +517,7 @@ bool make_package(const std::string& snap_path, u32 start, const std::string& se
 }
 // guest: unpack into this run's folder
 bool open_package(const std::vector<uint8_t>& in) {
-    if (in.size() < 8) return false;
+    if (in.size() < 8 || get32(in.data() + 4) > kMaxJoinBytes) return false;     // (waudit1: the host's size is not trusted)
     std::vector<uint8_t> raw(get32(in.data() + 4));
     if (!memcmp(in.data(), "HKS1", 4)) {
         double t0 = now_ms();
@@ -782,7 +783,7 @@ void handle(Peer* p, const uint8_t* d, size_t n) {
         Transfer& x = p->xfer;
         u32 id = get32(q), total = get32(q + 4), off = get32(q + 8);
         if (x.id != id) {
-            if (x.done) return;
+            if (x.done || total > kMaxJoinBytes) return;     // (waudit1: a transfer is allocated as the packet says)
             x = Transfer();
             x.id = id, x.total = total, x.nchunks = (u32)((total + kChunk - 1) / kChunk);
             x.data.resize(total);

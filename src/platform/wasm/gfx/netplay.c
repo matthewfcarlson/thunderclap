@@ -585,7 +585,11 @@ void ff_coop_switch(void) {
         fprintf(stderr, "hulk: co-op: snapshot for player %d at frame %u (%u free bytes zeroed): %s\n", slot + 1, f,
                 scrubbed, ok ? "written" : "FAILED");
         gi_net_host_ready(ok, f + 1, g_settings, SIM->pads[0]);
-        if (!ok && G.mask == (1u | 1u << slot)) memset(&G, 0, sizeof G);
+        if (!ok && G.mask == (1u | 1u << slot)) {
+            memset(&G, 0, sizeof G);            /* (waudit1: and what apply_set gave the game: the pads, the skin requests; the pad port stays inserted: harmless) */
+            hulk_wasm_skin_session_end();
+            memset(SIM->pads[1], 0, 18), memset(SIM->pads[2], 0, 18);
+        }
         if (first && ok) {                      /* (wroll3: the session's first keyframe, its state settled) */
             ring_start();
             g_hash_last = f + 1;
@@ -613,6 +617,13 @@ void ff_coop_switch(void) {
                 const char* tv = getenv("HULK_COOP_TEST_VIEW");
                 hulk_wasm_coop_set_local_view(tv && *tv ? atoi(tv) : slot);
             }
+        }
+        if (!ok && slot > 0) {                  /* (waudit1: the snapshot did not read, nothing restored: this game's own save
+                                                   folder and settings back, as leaving by the menu does) */
+            if (g_save_had) setenv("HULK_SAVE_DIR", g_save_prev, 1);
+            else unsetenv("HULK_SAVE_DIR");
+            hulk_settings_session_end();
+            g_own_ok = 0;
         }
         fprintf(stderr, "hulk: co-op: the host's state %s at frame %u\n", ok ? "restored" : "NOT restored", SIM->frame);
         gi_net_guest_ready(ok, SIM->frame + 1);

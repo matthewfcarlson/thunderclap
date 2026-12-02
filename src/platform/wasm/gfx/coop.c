@@ -379,6 +379,7 @@ void hulk_wasm_coop_ctrl_agent(uint32_t ecx, uint32_t edx, void* st, void* rb) {
 #define FN_OWNER_CTX 0x000592a0u
 #define FN_CTX_CHAR 0x00059a30u
 void ffgo_001245b0(uint32_t, uint32_t, void*, void*);
+static uint32_t g_pick[MAXP], g_pick_main, g_pick_calls;       /* (waudit1, host state, log only) */
 void ffh_hulk_app_coop_acquire(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     uint32_t am = actor_mgr(), mainch = am ? rd(am + 0x124) : 0, owner = ARG(1);
     int n = coop_n();
@@ -386,6 +387,7 @@ void ffh_hulk_app_coop_acquire(uint32_t ecx, uint32_t edx, void* st, void* rb) {
         ffgo_001245b0(ecx, edx, st, rb);
         return;
     }
+    g_pick_calls++;
     uint32_t ctx = ff_call_this(FN_OWNER_CTX, owner, 0), self = ctx ? ff_call_this(FN_CTX_CHAR, ctx, 0) : 0;
     uint32_t best = mainch;
     float ps[3], q[3];
@@ -402,12 +404,15 @@ void ffh_hulk_app_coop_acquire(uint32_t ecx, uint32_t edx, void* st, void* rb) {
         }
     }
     if (best == mainch) {
+        if (self && !is_player && !rd(self + 0x328)) g_pick_main++;
         ffgo_001245b0(ecx, edx, st, rb);
         return;
     }
     *(uint32_t*)PTR(am + 0x124) = best;
     ffgo_001245b0(ecx, edx, st, rb);
     *(uint32_t*)PTR(am + 0x124) = mainch;
+    for (int k = 1; k < n; k++)
+        if (best == g_co.p[k].ch) g_pick[k]++;
     if (log_level() && rd(self + 0x328))
         hulk_coop_logf("hulk: coop: frame %u: an enemy (0x%08x) takes player %s's target\n", SIM->frame, self,
                 best == g_co.p[1].ch ? "1" : "2");
@@ -600,9 +605,9 @@ static void players_update(float dt) {
         spread_test(k, ch, p0, have0 && in_play);
         update_camera(k, ch, dt);
         if (log_level() >= 2 && SIM->frame % 30 == 0 && actor_pos(ch, pk))
-            hulk_coop_logf("hulk: coop: frame %u: player %d at (%.1f, %.1f, %.1f) health %.0f yaw %.2f slot %d\n",
+            hulk_coop_logf("hulk: coop: frame %u: player %d at (%.1f, %.1f, %.1f) health %.0f (host %.0f) yaw %.2f slot %d\n",
                     SIM->frame, k, (double)pk[0], (double)pk[1], (double)pk[2], (double)rf(ch + CH_HEALTH),
-                    (double)p->yaw, (int)(int32_t)rd(ch + CH_SLOT));
+                    (double)rf(mainch + CH_HEALTH), (double)p->yaw, (int)(int32_t)rd(ch + CH_SLOT));
     }
 }
 
@@ -858,7 +863,7 @@ void ffh_hulk_app_coop_pose_bone2(uint32_t ecx, uint32_t edx, void* st, void* rb
 /* PolySkin::vfunc_8 (skins.c's hook calls this first): its bone list and its pose */
 void hulk_wasm_coop_pose_skin(uint32_t ps) {
     if (!g_pose_hold || !ps) return;
-    uint32_t bl = rd(ps + 0x58), a = rd(bl + 8), b = rd(bl + 0xc);
+    uint32_t bl = rd(ps + 0x58), a = bl ? rd(bl + 8) : 0, b = bl ? rd(bl + 0xc) : 0;
     if (bl && a && b > a && b - a <= 512 * 64) psave(a, b - a, 1);
     pose_save(rd(ps + 0x60));
 }
@@ -932,7 +937,7 @@ static void hulks_note(void) {
     int n = coop_n();
     if (n >= 2 && log_level() >= 2 && SIM->frame % 600 == 0)
         fprintf(stderr, "hulk: coop rules: frame %u: seen by another Hulk %u, spawns for an extra Hulk %u, throws %u, "
-                "distances to an extra Hulk %u\n", SIM->frame, g_rule_n[0], g_rule_n[1], g_rule_n[2], g_rule_n[3]);
+                "distances to an extra Hulk %u; target picks: calls %u, host %u, guest1 %u, guest2 %u\n", SIM->frame, g_rule_n[0], g_rule_n[1], g_rule_n[2], g_rule_n[3], g_pick_calls, g_pick_main, g_pick[1], g_pick[2]);
     uint32_t v = rd(VIEW_PTR);
     for (int k = 0; k < MAXP; k++) {
         uint32_t ch = k < n ? hulk_wasm_coop_player(k) : 0;
