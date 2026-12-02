@@ -1141,6 +1141,13 @@ int hulk_coop_nearest_hulk(const float* pos, float* out) {
     memcpy(out, g_co.h_pos[best], 12);
     return 1;
 }
+/* (wdesync5) co-op Hulk K's (1..) place at the last update's end, from game state; 0 when he is not in play
+ * (tutorial_skip.c: any Hulk walking into the star ends the mission) */
+int hulk_wasm_coop_extra_hulk_pos(int k, float* out) {
+    if (k < 1 || k >= MAXP || !g_co.h_ok[k]) return 0;
+    memcpy(out, g_co.h_pos[k], 12);
+    return 1;
+}
 /* whether camera K (camera-to-world rows: right, up, forward, place) sees the sphere S (x, y, z, radius): its field of
  * view is the logic view's (+0x5c, the whole angle) with the picture's 4:3, out to 400 units; generous by the radius */
 static int cam_sees(int k, const float* s) {

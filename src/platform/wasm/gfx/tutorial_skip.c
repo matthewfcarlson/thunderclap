@@ -77,6 +77,7 @@ static int log_level(void) {
 
 void hulk_wasm_tutorial_skip_apply(int value) { g_on = value != 0; }
 
+int hulk_wasm_coop_extra_hulk_pos(int k, float* out);     /* coop.c (wdesync5) */
 static uint32_t rd(uint32_t a) { return a ? *(uint32_t*)PTR(a) : 0; }
 static float rf(uint32_t a) { return *(float*)PTR(a); }
 
@@ -187,7 +188,16 @@ static void update(void) {
     g_ts.ticks++;
     if (g_ts.fired || !controlled) return;
     float dx = hp[0] - g_ts.pos[0], dz = hp[2] - g_ts.pos[2], dy = hp[1] + LIFT - g_ts.pos[1];
-    if (dx * dx + dz * dz > REACH * REACH || dy * dy > 9.0f) return;
+    int hit = dx * dx + dz * dz <= REACH * REACH && dy * dy <= 9.0f;
+    /* (wdesync5) a co-op guest's Hulk counts too: his place is cached in game state by coop.c's update (which runs
+     * before this one), so every peer decides alike */
+    for (int k = 1; k < 3 && !hit; k++) {
+        float gp[3];
+        if (!hulk_wasm_coop_extra_hulk_pos(k, gp)) continue;
+        float ex = gp[0] - g_ts.pos[0], ez = gp[2] - g_ts.pos[2], ey = gp[1] + LIFT - g_ts.pos[1];
+        hit = ex * ex + ez * ez <= REACH * REACH && ey * ey <= 9.0f;
+    }
+    if (!hit) return;
     g_ts.fired = 1;
     if (log_level()) fprintf(stderr, "hulk: tutorial skip: c00m0%d skipped (frame %u)\n", t, SIM->frame);
     run_lua(t == 1 ? "gfm_SetMissionProgressSimple(\"c00m01\", \"complete\") gfm_SetAcquireMission(\"c00m02\") "

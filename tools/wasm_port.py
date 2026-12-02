@@ -2013,6 +2013,42 @@ def app_objects(d, wflags):
     return objs, lflags
 
 
+NANX_OP = re.compile(r"^(\s*)(var_[fd]\d+) ([-+*/])= (var_[fd]\d+);$", re.M)
+NANX_SQRT = re.compile(r"^(\s*)(var_[fd]\d+) = wasm_sqrtf?\((var_[fd]\d+)\);$", re.M)
+NANX_HDR = r"""
+/* (wdesync5) HULK_WASM_NANFIX=log|neg|canon: a NaN an arithmetic op generates from non-NaN inputs (x86 sets its sign,
+ * arm64 clears it: the only float difference between the two in a wasm module). log: counted and named by function
+ * (hulk_nan_hit, run/native.c); neg: made x86's (sign set); canon: made positive on every target */
+extern void hulk_nan_hit(const char* fn);
+#define HULK_NANX_FIX(d) do { hulk_nan_hit(__func__); d = HULK_NANX_SET(d); } while (0)
+#define HULK_NANX_OP(d, o, s) do { __typeof__(d) a_ = (d), b_ = (s); d = a_ o b_; \
+    if (UNLIKELY(d != d) && a_ == a_ && b_ == b_) HULK_NANX_FIX(d); } while (0)
+#define HULK_NANX_SQRT(d, f, s) do { __typeof__(d) b_ = (s); d = f(b_); if (UNLIKELY(d != d) && b_ == b_) HULK_NANX_FIX(d); } while (0)
+"""
+NANX_SET = {"log": "(d)", "neg": "(-__builtin_elementwise_abs(d))", "canon": "(__builtin_elementwise_abs(d))"}
+
+
+def nanfix_apply(d):
+    """(wdesync5) the NaN experiment / fix: rewrite the generated C's arithmetic (HULK_WASM_NANFIX=log|neg|canon)."""
+    mode = os.environ.get("HULK_WASM_NANFIX")
+    if not mode:
+        return
+    assert mode in NANX_SET, mode
+    h = os.path.join(d, "game-impl.h")
+    open(h, "a").write(NANX_HDR.replace("HULK_NANX_SET(d)", NANX_SET[mode]))
+    n = 0
+    for f in sorted(os.listdir(d)):
+        if not (f.startswith("game") and f.endswith(".c")):
+            continue
+        t = open(os.path.join(d, f)).read()
+        t, a = NANX_OP.subn(r"\1HULK_NANX_OP(\2, \3, \4);", t)
+        t, b = NANX_SQRT.subn(lambda m: "%sHULK_NANX_SQRT(%s, %s, %s);" % (
+            m.group(1), m.group(2), "wasm_sqrtf" if "sqrtf" in m.group(0) else "wasm_sqrt", m.group(3)), t)
+        open(os.path.join(d, f), "w").write(t)
+        n += a + b
+    print("nanfix %s: %d sites" % (mode, n))
+
+
 def cmd_aot(a):
     """hulk.wasm -> C (wasm2c, module `game`) -> a native executable (build/wasm/hulk-aot) with the runner
     src/platform/wasm/run/native.c. Objects are cached by the C file's content."""
@@ -2027,6 +2063,7 @@ def cmd_aot(a):
                         "-o", os.path.join(d, "game.c")], capture_output=True, text=True)
     if r.returncode:
         raise SystemExit("wasm2c: " + r.stderr[-2000:])
+    nanfix_apply(d)
     share, inc = wabt_share()
     # (wdesync5) -ffp-contract=off: clang's C default on arm64 is `on` (fuse a*b+c inside one expression), x86-64's
     # baseline has no FMA; wasm's float ops are IEEE one at a time, so no peer may fuse (cross-architecture sessions)

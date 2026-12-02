@@ -199,6 +199,25 @@ void W(proc_exit)(wasi* w, u32 code) {
     exit((int)code);
 }
 
+/* (wdesync5) HULK_WASM_NANFIX builds (tools/wasm_port.py nanfix_apply): a NaN an arithmetic op made from non-NaN
+ * inputs, counted by the generated function that made it; the table prints at exit */
+static struct { const char* fn; unsigned long n; } g_nan[256];
+static unsigned long g_nan_total;
+static void nan_report(void) {
+    fprintf(stderr, "hulk: nan: %lu generated\n", g_nan_total);
+    for (int i = 0; i < 256 && g_nan[i].fn; i++) fprintf(stderr, "hulk: nan:   %lu %s\n", g_nan[i].n, g_nan[i].fn);
+}
+void hulk_nan_hit(const char* fn) {
+    if (!g_nan_total++) atexit(nan_report);
+    for (int i = 0; i < 256; i++) {
+        if (!g_nan[i].fn) g_nan[i].fn = fn;
+        if (g_nan[i].fn == fn || !strcmp(g_nan[i].fn, fn)) {
+            g_nan[i].n++;
+            return;
+        }
+    }
+}
+
 /* (wtex1) HULK_SEGV_BT=1: a SIGSEGV / SIGBUS prints the faulting address and the native stack (with the main image's
  * slide, for `atos -o hulk-app -s SLIDE ADDR...`) before wasm2c's own handler reports it: wasm2c turns every fault in
  * the process, a host import's included, into "trap: Out-of-bounds access in linear memory" */
