@@ -838,7 +838,16 @@ void w2c_hulk_plat_pace(struct w2c_hulk*, u32 fields)
 }
 void w2c_hulk_plat_display_rate(struct w2c_hulk*, u32 rate) { interp_set_rate((int)rate); }
 void w2c_hulk_plat_record_live(struct w2c_hulk*, u32) { interp_record_live(); }
-void w2c_hulk_gfx_discontinuity(struct w2c_hulk*) { interp_discontinuity(); }
+static void windowResync();
+// (a restore: gfx.c ff_gfx_restored) the next update is drawn without interpolation, and the module is told the
+// window's real size: the front end's display object (m_windowWidth/Height, the aspect it reports) lives in the
+// snapshot, so a co-op guest's join (the host's window), a rollback across a resize or a playthrough from another
+// window put another window's size back, and the picture was drawn at it in a corner of this one (wwin4)
+void w2c_hulk_gfx_discontinuity(struct w2c_hulk*)
+{
+    interp_discontinuity();
+    windowResync();
+}
 
 // ------------------------------------------------------------------------------------------- the window
 extern "C" const char* hulk_app_build_id(void);     // start.cpp
@@ -856,6 +865,13 @@ static void onResize(int w, int h, void*)
     s_resized = 1;
     s_resizeW = w;
     s_resizeH = h;
+}
+// the window's pixel size as a resize for the module's next pump (it ignores one that is the size it holds)
+static void windowResync()
+{
+    int pw = 0, ph = 0;
+    if (s_window && SDL_GetWindowSizeInPixels((SDL_Window*)s_window, &pw, &ph) && pw > 0 && ph > 0)
+        onResize(pw, ph, 0);
 }
 u32 w2c_hulk_plat_create_window(struct w2c_hulk*, u32 title, u32 w, u32 h, u32 hidden, u32 resizable)
 {
@@ -916,10 +932,8 @@ u32 w2c_hulk_plat_resized(struct w2c_hulk*, u32 w, u32 h)
 {
     if (!s_resized)
         return 0;
-#if defined(__ANDROID__)
     if (!hulk_gfx_sink_up())        // (the display drops a resize before its sink is up: keep it pending)
         return 0;
-#endif
     s_resized = 0;
     memcpy(M(w), &s_resizeW, 4);
     memcpy(M(h), &s_resizeH, 4);
