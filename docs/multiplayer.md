@@ -1807,3 +1807,23 @@ overlay objects hold the values in game state), so a picture-only version needs 
 from the local Hulk's numbers while the shared overlay state stays untouched; swapping the main actor inside the simulation
 would desync. (2) A thrown car or prop hitting the partner: not tested (no scripted throw at a partner exists and the damage
 path of a thrown prop on a character is not traced), so no filter was added.
+
+## 27. Partner damage filter and the guest's HUD (waudit3, 2026-12-02)
+
+- **Thrown props and any other damage between Hulks.** The smart prop's collision with a character (0x001da540) calls the
+  damage wrapper 0x00043ae0 with the prop's instigator (+0x1fc), which reaches the damage entry 0x00043350 (this: the
+  victim; second argument a Target, kind +0xc == 1, unit +8: the attacker). Both are entry-hooked (`coop_dmg`,
+  `coop_dmg2`, coop.c): in a session, a damage whose victim is one Hulk of the session and whose attacker (the word, or a
+  Target's unit) is another Hulk is not applied (log line "a Hulk's damage to his partner ignored"; the session's own
+  respawn and a Hulk hitting himself are untouched). `HULK_COOP_FF=1` turns it off for tests. Outside a session the
+  hooks pass straight through (play3 records identical to the control, job 115619 against 115525). Seen working in
+  play3 co-op (job 115612: two prop hits on the partner ignored). Not shown: a hand-staged thrown-car hit, and the
+  filter has no test that fails without it (the test knob that called 0x00043350 from the module bypassed the hook, so it
+  was dropped).
+- **The guest's own HUD: not landed.** The HUD (HUDOverlay::vfunc_3 0x000d0240 update, vfunc_4 0x000d05f0 draw) follows
+  the main actor (+0x14). A picture-only pass that retargets it to the local Hulk for the draw and puts every written
+  byte back is possible in principle (the health update alone writes 193 bytes in 8 ranges, the whole update 283 in 12,
+  pure3d controller state included), but the spike did not give a clean picture: with the whole update retargeted the
+  health bar rendered broken (jumbled segment at the top of its frame) and the save/restore check found writes outside
+  the ranges (HUD screen-space globals near 0x004dde78, controller blocks beside the ranges). The spike was removed;
+  the guest still sees the host's health, rage and score. Rumble and the audio listener were not touched.

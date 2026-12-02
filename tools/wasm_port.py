@@ -852,7 +852,7 @@ GFX_APP_HOOKS = {0x000df9e0: "ffh_hulk_app_fe_callback", 0x000f8e70: "ffh_hulk_a
                  # co-op Hulks in one instance (src/platform/wasm/gfx/coop.c, wcoop1): the CController's sum of its
                  # ports, the sim controllers' update, the sim controller list, an enemy's choice of target
                  0x000ae130: "ffh_hulk_app_coop_accum", 0x000b3d80: "ffh_hulk_app_coop_simctl",
-                 0x000b3d20: "ffh_hulk_app_coop_simget", 0x001245b0: "ffh_hulk_app_coop_acquire",
+                 0x000b3d20: "ffh_hulk_app_coop_simget", 0x001245b0: "ffh_hulk_app_coop_acquire", 0x00043350: "ffh_hulk_app_coop_dmg", 0x00043ae0: "ffh_hulk_app_coop_dmg2",
                  # (wdesync3) World::Render's culled branch (a Render::Object out of the picture: its fade jumps to
                  # its target), put off in a session and applied by the game camera's frustum after the drawing
                  0x001c4b20: "ffh_hulk_app_coop_cull",

@@ -1223,6 +1223,54 @@ void ffh_hulk_app_coop_throw(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     ffgo_001841a0(ecx, edx, st, rb);
     memcpy(PTR(v + LV_MATRIX), keep, 64);
 }
+
+/* ------------------------------------------------------------------------------------------------ partners (waudit3)
+ * Hulks on one team do not hurt each other. Punches, blasts and the charge are already safe (team tests); a thrown prop is
+ * not known to be: the smart prop's collision with a character (0x001da540) calls 0x00043ae0 with the prop's instigator
+ * (+0x1fc) first, which reaches the damage entry 0x00043350 (this: the victim; its second argument a Target: kind +0xc
+ * == 1, unit +8: the attacker). In a session a damage whose victim is one Hulk of the session and whose attacker (the
+ * word itself, or a Target's unit) is another is not applied. HULK_COOP_FF=1 turns the filter off (tests: a hit that
+ * should hurt); (tests count the 'damage to his partner ignored' log lines). */
+static int ff_on(void) {
+    static int on = -1;
+    if (on < 0) on = !(getenv("HULK_COOP_FF") && atoi(getenv("HULK_COOP_FF")) == 1);
+    return on;
+}
+static int addr_ok(uint32_t a) { return a >= XBE_BASE && a < ARENA_HI - 64; }
+static int is_hulk(uint32_t a) {
+    int n = coop_n();
+    if (!a || n < 2) return 0;
+    if (a == hulk_wasm_coop_player(0)) return 1;
+    for (int k = 1; k < n; k++)
+        if (a == g_co.p[k].ch && !g_co.p[k].down) return 1;
+    return 0;
+}
+static uint32_t attacker_hulk(uint32_t w) {
+    if (!addr_ok(w)) return 0;
+    if (is_hulk(w)) return w;
+    if (rd(w + 0xc) == 1 && is_hulk(rd(w + 8))) return rd(w + 8);
+    return 0;
+}
+static uint32_t g_ff_blocked;
+static int partner_hit(uint32_t victim, uint32_t attacker) {
+    if (!ff_on() || coop_n() < 2 || !is_hulk(victim)) return 0;
+    uint32_t a = attacker_hulk(attacker);
+    if (!a || a == victim) return 0;
+    if (++g_ff_blocked <= 5 || (log_level() >= 2 && g_ff_blocked % 100 == 0))
+        hulk_coop_logf("hulk: coop: frame %u: a Hulk's damage to his partner ignored (%u so far; victim 0x%08x, attacker 0x%08x)\n",
+                SIM->frame, g_ff_blocked, victim, a);
+    return 1;
+}
+void ffgo_00043350(uint32_t, uint32_t, void*, void*);
+void ffgo_00043ae0(uint32_t, uint32_t, void*, void*);
+void ffh_hulk_app_coop_dmg(uint32_t ecx, uint32_t edx, void* st, void* rb) {      /* 0x00043350 (victim, amount, Target*, ...) */
+    if (partner_hit(ecx, ARG(1))) { RET(0); return; }
+    ffgo_00043350(ecx, edx, st, rb);
+}
+void ffh_hulk_app_coop_dmg2(uint32_t ecx, uint32_t edx, void* st, void* rb) {     /* 0x00043ae0 (victim, instigator, ...) */
+    if (partner_hit(ecx, ARG(0))) { RET(0); return; }
+    ffgo_00043ae0(ecx, edx, st, rb);
+}
 void hulk_wasm_coop_update(int kind, float dt) {
     if (coop_n() < 2) {                                         /* (the last guest left: his Hulk goes too) */
         for (int k = 1; k < MAXP; k++)
