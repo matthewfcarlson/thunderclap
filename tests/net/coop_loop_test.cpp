@@ -197,11 +197,31 @@ int main(int argc, char** argv) {
                 fprintf(stderr, "coop_loop %d: awake\n", peer);
             }
         }
+        if (cmd == 4) {                 // (wlife1) Leave Game: back to this peer's own game; HULK_LOOP_REJOIN=1 joins again at once
+            st.active = 0;
+            for (int i = 0; i < 64; i++) kf_u[i] = ~0u;
+            published = st.frame;
+            fprintf(stderr, "coop_loop %d: left the session at frame %u\n", peer, st.frame);
+            const char* j = getenv("HULK_COOP_JOIN");
+            if (getenv("HULK_LOOP_REJOIN") && j && j[0] == '@') {
+                FILE* cf = fopen(j + 1, "r");
+                char code[64] = "";
+                if (cf) { if (!fgets(code, sizeof code, cf)) code[0] = 0; fclose(cf); }
+                code[strcspn(code, "\r\n")] = 0;
+                strcpy((char*)g_mem + A_PATH, code);
+                w2c_hulk_net_menu(nullptr, 2, A_PATH);
+                fprintf(stderr, "coop_loop %d: rejoining %s\n", peer, code);
+            }
+        }
         if (kf_now) save(), kf_now = false;
         if (ms && !resim) usleep((useconds_t)ms * 1000);
     }
+    // (wlife1) the state compared is the digest of a frame 64 before the end, which every confirmed set has settled:
+    // the last frames are played with predictions (and a peer may have left), whose state differs between peers
+    // by design until the sets arrive
+    uint64_t fin = dig_u[(frames - 64) % 128] == frames - 64 ? dig[(frames - 64) % 128] : st.h;
     printf("coop_loop %d: frame %u mask %u state %016llx (%u frames in a session, %u hashes sent)\n", peer, st.frame,
-           st.mask, (unsigned long long)st.h, set_frames, hashes);
+           st.mask, (unsigned long long)fin, set_frames, hashes);
     fprintf(stderr, "coop_loop %d: %u rollbacks, %u frames simulated again\n", peer, rollbacks, resim_frames);
     fflush(stdout);
     hulk_coop_quit();

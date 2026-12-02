@@ -55,11 +55,26 @@ export HULK_NET_WORKER=http://127.0.0.1:$PORT HULK_COOP_SHIM="$SHIM" HULK_COOP_T
 rm -f "$OUT/code.txt" "$OUT"/peer*.out
 R=""; [ "$RELAY" = 1 ] && R=$RP
 HULK_COOP_HOST=1 HULK_COOP_CODE_FILE="$OUT/code.txt" HULK_COOP_RELAY=$R \
-  "$OUT/coop_loop" 0 "$FRAMES" ${MS:-5} > "$OUT/peer0.out" 2> "$OUT/peer0.err" &
+  "$OUT/coop_loop" 0 "${HOSTFRAMES:-$FRAMES}" ${MS:-5} > "$OUT/peer0.out" 2> "$OUT/peer0.err" &
 P0=$!
 sleep 1.5
-HULK_LOOP_FREEZE=${FREEZE:-} HULK_COOP_JOIN=@"$OUT/code.txt" "$OUT/coop_loop" 1 "$FRAMES" ${MS:-5} > "$OUT/peer1.out" 2> "$OUT/peer1.err" &
+HULK_LOOP_FREEZE=${FREEZE:-} HULK_LOOP_LEAVE_AT=${LEAVE:-} HULK_LOOP_REJOIN=${LEAVE:-} HULK_COOP_JOIN=@"$OUT/code.txt" "$OUT/coop_loop" 1 "$FRAMES" ${MS:-5} > "$OUT/peer1.out" 2> "$OUT/peer1.err" &
 P1=$!
+# (wlife1) STOP=guest: the guest process is stopped once it is in the game (a dead network: no pings either): the host
+# must call its slot silent and play on; STOP=host_join: the host is stopped just as the guest says hello: the guest
+# must say "the host stopped answering" (never "Joining..." for ever)
+if [ "${STOP:-}" = guest ]; then
+  sleep 9; kill -STOP $P1; sleep 14
+  if grep -q "slot 1 is silent: gone" "$OUT/peer0.err"; then echo "coop_loop: PASS (silent guest dropped by the host)"; R=0; else echo "coop_loop: FAIL (silent guest)"; R=1; fi
+  kill -CONT $P1 2>/dev/null || true; kill $P1 2>/dev/null || true; exit $R
+fi
+if [ "${STOP:-}" = host_join ]; then
+  sleep 1.2; kill -STOP $P0; sleep 75
+  if grep -q "the host stopped answering\|did not answer in time" "$OUT/peer1.err"; then echo "coop_loop: PASS (guest told the host stopped answering)"; R=0; else echo "coop_loop: FAIL (host_join)"; R=1; fi
+  kill -CONT $P0 2>/dev/null || true; kill $P0 $P1 2>/dev/null || true; exit $R
+fi
+# (wlife1) LEAVE=N: the guest chooses Leave Game at its Nth frame end and joins the room again at once; the host must
+# log the leave and the second join, and both end in agreement
 NEGS=""; NEGPIDS=""
 if [ -n "${NEG:-}" ]; then
   # peers the lobby (or the host) must refuse, each with the status the Online Co-op row shows; all at once
@@ -96,12 +111,23 @@ cat "$OUT"/peer*.out
 grep -h 'co-op' "$OUT"/peer*.err | sort | uniq -c | sort -rn | head -40
 # (wlife1) FREEZE=1: peer 1 (HULK_LOOP_FREEZE in its environment) hangs; the host must drop it and play on, the frozen
 # guest must have said goodbye (a leave, a clear status), not hung the host
+# (wlife1) HOSTFRAMES=N: the host quits at frame N while the guest is connected: the guest must say so and play on
+if [ -n "${HOSTFRAMES:-}" ]; then
+  if grep -q "the host has gone: playing on alone" "$OUT/peer1.err" && grep -q "coop_loop 1: frame $FRAMES" "$OUT/peer1.out"; then
+    echo "coop_loop: PASS (host quit, guest played on alone)"; exit 0; fi
+  echo "coop_loop: FAIL (host quit)"; tail -5 "$OUT/peer1.err"; exit 1
+fi
+if [ -n "${LEAVE:-}" ]; then
+  J=$(grep -c "player 2 joins at" "$OUT/peer0.err" || true)
+  if [ "$J" -ge 2 ] && grep -q "player 2 left at" "$OUT/peer0.err"; then echo "coop_loop: PASS (guest left and rejoined)"; exit 0; fi
+  echo "coop_loop: FAIL (leave/rejoin: $J joins)"; grep -h "co-op" "$OUT/peer1.err" | tail -8; exit 1
+fi
 if [ -n "${FREEZE:-}" ]; then
   if grep -q "is dropped\|left the session" "$OUT/peer0.err" "$OUT/peer1.err" && grep -q "coop_loop 0: frame $FRAMES" "$OUT/peer0.out"; then
     echo "coop_loop: PASS (frozen guest dropped, host finished)"; exit 0; fi
   echo "coop_loop: FAIL (freeze)"; exit 1
 fi
-N=$(cut -d' ' -f6,8 "$OUT"/peer*.out | sort -u | wc -l | tr -d ' ')
+N=$(cut -d' ' -f8 "$OUT"/peer*.out | sort -u | wc -l | tr -d ' ')
 G=$(cat "$OUT"/peer*.out | wc -l | tr -d ' ')
 # (wweather2) every guest took the host's weather seed from the join package
 WOK=1

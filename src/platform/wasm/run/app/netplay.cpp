@@ -2080,6 +2080,14 @@ static u32 net_frame(u32 local18, u32 update, int* leave) {
 }
 
 u32 w2c_hulk_net_frame(struct w2c_hulk*, u32 local18, u32 update) {
+    // (wlife1, tests) HULK_COOP_HANG=FRAME:MS: a guest's game hangs for MS at frame FRAME while it is in a session
+    // (the pump thread keeps answering pings, as for a game stuck in a loop): the watchdogs must end it
+    static const char* hang = getenv("HULK_COOP_HANG");
+    if (hang && S && S->role == R_GUEST && S->session && update == (u32)atoi(hang)) {
+        const char* c = strchr(hang, ':');
+        SAY("test: this guest's game hangs at frame %u (HULK_COOP_HANG)", update);
+        std::this_thread::sleep_for(std::chrono::milliseconds(c ? atoi(c + 1) : 60000));
+    }
     int leave = 0;
     u32 r = net_frame(local18, update, &leave);
     if (leave) {
