@@ -422,7 +422,10 @@ Peer* new_peer(int slot, int gen) {
 }
 
 // ------------------------------------------------------------------------------------------------ the join's state
-std::string build_id() { return HULK_BUILD_ID; }
+std::string build_id() {
+    static const char* t = getenv("HULK_NET_BUILD");     // (wlife1, tests) pose as another build of the app
+    return t && *t ? t : HULK_BUILD_ID;
+}
 uint64_t g_xbe_hash;
 std::string xbe_path() {
     const char* p = getenv("HULK_XBE");

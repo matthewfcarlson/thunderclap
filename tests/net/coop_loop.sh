@@ -88,11 +88,15 @@ if [ -n "${NEG:-}" ]; then
   neg replay HULK_NET_TEST=replay
   neg baddisc HULK_NET_TEST=baddisc
   if [ "$PEERS" = 2 ]; then neg badpeer HULK_NET_TEST=badpeer; fi     # (it needs a free slot)
+  if [ "$PEERS" = 2 ]; then sleep 10; neg build HULK_NET_BUILD=some-other-build; fi   # (wlife1: after badpeer gave the slot back)
 fi
 if [ "$PEERS" -ge 3 ]; then
   sleep ${SECOND:-3}
   HULK_COOP_JOIN=@"$OUT/code.txt" "$OUT/coop_loop" 2 "$FRAMES" ${MS:-5} > "$OUT/peer2.out" 2> "$OUT/peer2.err" &
   P2=$!
+  if [ -n "${NEG:-}" ]; then      # (wlife1) a fourth player: the room (host and two guests) is full
+    sleep 4; neg full
+  fi
   wait $P2 || true
 fi
 wait $P1 || true
@@ -102,7 +106,7 @@ NEGOK=1
 for n in $NEGS; do
   case $n in
     badkey) want="refused this app" ;; stale) want="clock is wrong" ;; replay) want="repeated request" ;;
-    baddisc) want="could not confirm the game disc" ;; badpeer) want="not a player of this room" ;;
+    baddisc) want="could not confirm the game disc" ;; build) want="another build of the app" ;; full) want="the room is full" ;; badpeer) want="not a player of this room" ;;
   esac
   if grep -q "co-op: .*$want" "$OUT/neg-$n.err"; then echo "refused as expected ($n): $(grep -h "$want" "$OUT/neg-$n.err" | head -1)"
   else echo "NOT refused as expected ($n): wanted '$want'"; NEGOK=0; fi
