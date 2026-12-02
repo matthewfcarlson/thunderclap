@@ -44,7 +44,9 @@ C_RENAME = {"malloc": "hulk_gfx_malloc", "calloc": "hulk_gfx_calloc", "realloc":
 # a snapshot carries them. Every mutable global goes to one data section, which src/platform/wasm/gfx/gfx.c hands
 # the snapshot (__start_/__stop_hulk_pddi_state) with its own resource table. Left out: the frame pacer's host times.
 STATE_SECTION = "hulk_pddi_state"
-HOST_STATICS = ("platformFramePace",)
+# (wwin4) and the run's own test knobs (HULK_GFX_SHOT*: the folder and the frames to shoot): a co-op guest's join put the
+# host's into it, so its shots went to the host's folder under the host's names
+HOST_STATICS = ("platformFramePace", "s_shotDir", "s_shots", "s_shotCount", "s_gameShots", "s_gameShotCount")
 
 
 def state_section(ir):

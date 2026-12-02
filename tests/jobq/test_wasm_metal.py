@@ -23,6 +23,35 @@ def tga(path, w, h, fill):
         f.write(bytes([0, 0, 2]) + bytes(9) + struct.pack("<HHBB", w, h, 32, 0x20) + bytes(fill) * (w * h))
 
 
+def tga_rect(path, w, h, rect):
+    """A black w x h shot with a bright rectangle (x0, y0, x1, y1)."""
+    x0, y0, x1, y1 = rect
+    px = bytearray(w * h * 4)
+    for y in range(y0, y1):
+        px[(y * w + x0) * 4:(y * w + x1) * 4] = bytes((90, 120, 200, 255)) * (x1 - x0)
+    with open(path, "wb") as f:
+        f.write(bytes([0, 0, 2]) + bytes(9) + struct.pack("<HHBB", w, h, 32, 0x20) + bytes(px))
+
+
+class Fill(unittest.TestCase):
+    """(wwin4) the co-op shot check: the picture fills the window, not a corner of it (the guest of a join took the
+    host's window size from the snapshot and drew its 4:3 picture at that size in the upper-left)."""
+
+    def check(self, w, h, rect):
+        p = os.path.join(TMP, "fill.tga")
+        tga_rect(p, w, h, rect)
+        return wbr.fills_window(wbr.tga_fill(p))
+
+    def test_fill(self):
+        self.assertTrue(self.check(192, 108, (24, 0, 168, 108)))        # 4:3 in a 16:9 window: pillarboxed, centred
+        self.assertTrue(self.check(192, 108, (0, 0, 192, 108)))         # 16:9 aspect: the whole window
+        self.assertTrue(self.check(160, 120, (0, 0, 160, 120)))
+        self.assertFalse(self.check(192, 108, (0, 0, 64, 48)))          # the bug: 640x480 in a 1920x1080 window
+        self.assertFalse(self.check(192, 108, (0, 0, 128, 96)))
+        self.assertFalse(self.check(192, 108, (24, 0, 168, 60)))        # not centred / not tall
+        self.assertFalse(wbr.fills_window(wbr.tga_fill(os.path.join(TMP, "none.tga"))))
+
+
 class Parse(unittest.TestCase):
     def test_metal_specs(self):
         t = wbj.parse_tests(["metal:4100:4000,1500,1500", "x=metal-input:900", "metal-ab:3000"],

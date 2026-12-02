@@ -281,6 +281,30 @@ def read_tga(p):
     return (d[:18 + d[0]], w, h, px) if len(px) == w * h * 4 else None
 
 
+def tga_fill(p, thresh=8):
+    """(wwin4) where a screenshot's picture is: (W, H, (x0, y0, x1, y1)) of the pixels brighter than THRESH in any
+    channel, or None for no readable TGA / an all-black one."""
+    t = read_tga(p)
+    if not t:
+        return None
+    _, w, h, px = t
+    m = bytes(map(max, px[0::4], px[1::4], px[2::4]))       # (BGRA: the brightest colour channel of each pixel)
+    rows = [y for y in range(h) if max(m[y * w:(y + 1) * w]) > thresh]
+    cols = [x for x in range(w) if max(m[x::w]) > thresh]
+    return (w, h, (cols[0], rows[0], cols[-1] + 1, rows[-1] + 1)) if rows and cols else None
+
+
+def fills_window(f, tol=0.04):
+    """The picture of a shot fills its window as the display's aspect allows: centred, and as large as the window
+    lets it be (a bar or two around it, never a picture in a corner). f: tga_fill's result."""
+    if not f:
+        return False
+    w, h, (x0, y0, x1, y1) = f
+    centred = abs((x0 + x1) - w) <= tol * w * 2 and abs((y0 + y1) - h) <= tol * h * 2
+    big = (x1 - x0) >= (1 - tol) * w or (y1 - y0) >= (1 - tol) * h
+    return centred and big
+
+
 def tga_diff(a, b, out_tga):
     """Per-channel |a - b| over RGB: {mean, max, share of pixels off by more than 8}; writes the difference x4."""
     A, B = read_tga(a), read_tga(b)
@@ -650,6 +674,11 @@ def test_coop(t, exes, base, spec):
         if t.get("env", {}).get("HULK_GFX_SHOT_DIR") == "shots":      # (wskin4) each peer's own shots folder
             env0["HULK_GFX_SHOT_DIR"] = os.path.join(out, "shots")
             os.makedirs(env0["HULK_GFX_SHOT_DIR"], exist_ok=True)
+        # (wwin4) HULK_GFX_WINDOW_HOST / _GUEST1 / _GUEST2=WxH: that peer's window (HULK_GFX_WINDOW)
+        for rk in ("HOST", "GUEST1", "GUEST2"):
+            v = env0.pop("HULK_GFX_WINDOW_" + rk, None)
+            if v is not None and rk == role.upper():
+                env0["HULK_GFX_WINDOW"] = v
         # (wsprint1) HULK_COOP_HOST_INPUT=ITEMS: more of the host's own pad script (after its START/A items), for
         # gameplay in a co-op test (a sprint); every other peer keeps its own script
         hin = t.get("env", {}).get("HULK_COOP_HOST_INPUT")
@@ -840,6 +869,17 @@ def test_coop(t, exes, base, spec):
                         if len(common) < 10 else "differing hashes" if diff else "DESYNC" if r["desync"]
                         else "game events differ" if hev2 != gev2 else "Hulk not spawned")
         ok = ok and good
+    if t.get("env", {}).get("HULK_COOP_SHOT_FILL") == "1":
+        # (wwin4) HULK_COOP_SHOT_FILL=1 (with HULK_GFX_RENDERER=metal, HULK_GFX_SHOT_DIR=shots and HULK_GFX_SHOT_GAME /
+        # HULK_GFX_SHOT): each peer's own shots must show the picture filling its own window, whatever the other
+        # peer's window is (a join restores the host's display object, window size included)
+        for role in [k for k in res if not k.startswith("neg-")]:
+            sd = os.path.join(base, role, "shots")
+            shots = sorted(f for f in (os.listdir(sd) if os.path.isdir(sd) else []) if f.endswith(".tga"))
+            fl = {f: tga_fill(os.path.join(sd, f)) for f in shots}
+            res[role]["fill"] = {f: (v[0], v[1], list(v[2])) if v else None for f, v in fl.items()}
+            res[role]["fills_window"] = bool(fl) and all(fills_window(v) for v in fl.values())
+            ok = ok and res[role]["fills_window"]
     if leave_at and "host" in res:
         gone = [l for l in hev if "player %s removed" % res.get("guest2", {}).get("slot") in l]
         res["host"]["leaver_removed"] = gone[:1]
