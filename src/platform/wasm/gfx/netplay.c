@@ -88,8 +88,12 @@ static struct {
 static int snapstat_at(uint32_t f);
 /* this peer's */
 static int g_cmd;               /* the runner's command at the last frame end: 1 snapshot (host), 2 restore (guest),
-                                   3 a HULK_SNAPSTAT_AT snapshot */
+                                   3 a HULK_SNAPSTAT_AT snapshot, 4 the guest left by its menu (wcoopmenu2) */
 static char g_path[1024], g_save[1024], g_settings[2048];
+/* (wcoopmenu2) a guest's own state, written to <join snapshot>.own just before the host's is restored over it, and put
+ * back when it leaves by its menu: its front end as it was, its settings and its save folder (host state, not game state) */
+static int g_own_ok, g_save_had;
+static char g_save_prev[1024];
 
 /* wcoop1's view: slot 0..2's pad in the session's last set (null: no session, or the slot is empty) */
 const uint8_t* hulk_net_pad(int slot) {
@@ -423,7 +427,7 @@ int ff_coop_frame_end(void) {
         g_cmd = gi_net_frame(local, f);
         g_published = f;
     }
-    if (g_cmd != 2) {
+    if (g_cmd != 2 && g_cmd != 4) {
         int r = gi_net_step(f, (gameplay() ? 1u : 0u) | (resim ? 2u : 0u), &s, info);
         if (r == 1) {
             if (s.hash_every) g_every = s.hash_every;
@@ -439,7 +443,7 @@ int ff_coop_frame_end(void) {
     }
     if (G.active && g_ring_on && !g_rb && f % RING_EVERY == 0) g_kf = 1;
     if (!g_cmd && snapstat_at(f)) g_cmd = 3;
-    return g_cmd == 1 || g_cmd == 2 || g_cmd == 3 || g_kf || g_rb;
+    return g_cmd == 1 || g_cmd == 2 || g_cmd == 3 || g_cmd == 4 || g_kf || g_rb;
 }
 
 /* the rollback, at the frame-end switch (every fiber suspended): the newest keyframe at or before G-1 back in place,
@@ -592,6 +596,12 @@ void ff_coop_switch(void) {
         int slot = gi_net_guest_snap(g_path, sizeof g_path, g_save, sizeof g_save, g_settings, sizeof g_settings);
         int ok = slot > 0;
         if (ok) {
+            char own[1100];
+            snprintf(own, sizeof own, "%s.own", g_path);
+            g_own_ok = ff_snap_write(own);
+            const char* sd = getenv("HULK_SAVE_DIR");
+            g_save_had = sd != 0;
+            snprintf(g_save_prev, sizeof g_save_prev, "%s", sd ? sd : "");
             setenv("HULK_SAVE_DIR", g_save, 1);         /* (xapi.c and the settings read it at every use) */
             hulk_settings_session(g_settings);
             ff_gfx_foreign_restore();
@@ -619,6 +629,25 @@ void ff_coop_switch(void) {
             memset(g_dig, 0, sizeof g_dig);
             g_kf = 1;
         }
+    }
+    if (cmd == 4) {                             /* guest: it left by its menu (the runner has left the room) */
+        session_end(f);
+        int ok = 0;
+        if (g_own_ok) {
+            char own[1100];
+            snprintf(own, sizeof own, "%s.own", g_path);
+            if (g_save_had) setenv("HULK_SAVE_DIR", g_save_prev, 1);
+            else unsetenv("HULK_SAVE_DIR");
+            ff_gfx_foreign_restore();
+            ok = ff_snap_read(own);
+            if (ok && ff_audio_restored) ff_audio_restored();
+            g_own_ok = 0;
+        }
+        if (ok) hulk_settings_session_end();
+        fprintf(stderr, "hulk: co-op: left the game: %s at frame %u (save folder %s)\n",
+                ok ? "back in this player's own game, its settings and save" : "no own state to go back to (playing on alone)",
+                SIM->frame, getenv("HULK_SAVE_DIR") ? getenv("HULK_SAVE_DIR") : "(default)");
+        g_rb = g_kf = 0;
     }
     if (g_rb) rollback();
     else if (g_kf) ff_ring_save();

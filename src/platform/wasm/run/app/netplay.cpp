@@ -86,7 +86,7 @@ using namespace coopnet;
 extern "C" uint8_t* hulk_run_memory(void);    // run/native.c
 extern "C" uint32_t hulk_app_weather_seed(void);                  // run/app/weather.cpp (wweather2)
 extern "C" void hulk_app_weather_session_seed(uint32_t seed);
-extern "C" int hulk_coopmenu_pad(uint8_t* pad18, int in_game);   // run/app/coopmenu.cpp (wcoopmenu1)
+extern "C" int hulk_coopmenu_pad(uint8_t* pad18, int in_game, const char* code, int players);   // run/app/coopmenu.cpp (wcoopmenu1)
 static uint8_t* M(u32 a) { return a ? hulk_run_memory() + a : nullptr; }
 
 namespace {
@@ -1996,7 +1996,19 @@ static u32 net_frame(u32 local18, u32 update, int* leave) {
     memcpy(S->local.b, M(local18), 18);
     // (wcoopmenu1) a guest's own START opens its co-op menu (coopmenu.cpp), which holds this pad neutral while it is
     // open; Leave Game is the Online Co-op row's Off (below, once the lock is free)
-    *leave = hulk_coopmenu_pad(S->local.b, S->role == R_GUEST && S->session && !S->stopping);
+    char typed[16] = "";                    // (the room as the menus show it, "ABC-DEFG"; how many play: the newest set's mask)
+    int players = 0;
+    if (S->role == R_GUEST && S->session) {
+        char d[ROOM_DIGITS_LEN + 1];
+        if (S->code.size() == ROOM_DIGITS_LEN && room_code_typed(S->code.c_str(), d)) {
+            memmove(d + 4, d + 3, strlen(d + 3) + 1);
+            d[3] = '-';
+            snprintf(typed, sizeof typed, "%s", d);
+        }
+        const SetRec& cur = S->played[S->f_now % kPlay];
+        for (int k = 0; k < 3; k++) players += cur.u == S->f_now && (cur.mask >> k & 1);
+    }
+    *leave = hulk_coopmenu_pad(S->local.b, S->role == R_GUEST && S->session && !S->stopping, typed, players);
     // (wroll3) a later guest's snapshot holds only settled frames: until every frame played is confirmed, none is
     // predicted (host_joining) and the join waits
     // (wdesync1, tests: HULK_COOP_JOIN_AT=F holds a join until frame F, so a test joins at a chosen frame whatever

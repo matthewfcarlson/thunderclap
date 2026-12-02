@@ -917,8 +917,14 @@ closes, so the A that chose Resume is not a punch) the pad this guest publishes 
 (netplay.cpp) before the pad goes into `S->local`, so nothing it presses reaches either game, no DESYNC, the host's game
 is not paused and its own START still opens the pause menu for everyone. The guest's Hulk stands still meanwhile (the
 host's game goes on). The skin request in wButtons' bits 8..11 is kept. Leave Game is the row's Off for a guest
-(`stop()`: the slot says goodbye, "player N left at frame F" on the host, the slot is free for a later guest; the guest
-plays on alone in its copy of the host's game, as when the host leaves, and its own pause menu then works). Only in a
+(`stop()`: the slot says goodbye, "player N left at frame F" on the host, the slot is free for a later guest), and then
+the guest goes back to its own game (wcoopmenu2): just before the host's snapshot is restored over it, the guest writes
+its own state to `join.snap.own` (gfx/netplay.c, command 2), and `w2c_hulk_net_frame` returns command 4 on a menu leave,
+so at that frame end the module puts it back (`ff_snap_read`, as for the join; gfx foreign restore, audio restored), the
+`HULK_SAVE_DIR` it had before the join (the join's save folder was a throwaway) and its own settings
+(`hulk_settings_session_end`: the host's session values dropped). A guest joins from its front end, so that is where it
+lands (the code screen it joined from; frames continue from the frame it joined at). The host leaving or a desync still
+leaves the guest playing on alone in the host's world. Without an own snapshot (its write failed) a leave plays on alone. Only in a
 session: a guest still joining, a host and a solo player never see it. `HULK_COOPMENU_SHOW=N` draws state N with no
 session (tests, Metal shots: 1 the menu, 3 Leave Game chosen, 7 the confirmation); `coop:N:2` with
 `--test-env HULK_COOP_TEST_MENU=1` scripts guest 1's START, Resume, START, down, A, A.

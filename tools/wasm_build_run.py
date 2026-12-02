@@ -738,9 +738,9 @@ def test_coop(t, exes, base, spec):
                                  extra["HULK_INPUT"][len(START_SCRIPT):])
             if k == 1 and t.get("env", {}).get("HULK_COOP_TEST_MENU") == "1":
                 # (wcoopmenu1) guest 1 opens its co-op menu with START and resumes (A), opens it again, chooses Leave
-                # Game (down, A) and confirms (A); the guest's pad is neutral while it is open
+                # Game (down, A) and confirms (down to Leave, A); the guest's pad is neutral while it is open
                 extra["HULK_INPUT"] = START_SCRIPT + (",4000-4005:10,4040-4045:0/1,4100-4105:10,4140-4145:2,"
-                                                      "4180-4185:0/1,4220-4225:0/1")
+                                                      "4180-4185:0/1,4200-4205:2,4220-4225:0/1")
             if k == 2:
                 second_launch(procs)
             procs[role] = launch(role, extra, leave_at if k == 2 and leave_at else t["frames"])
@@ -811,10 +811,14 @@ def test_coop(t, exes, base, spec):
                          "leave_chosen": "co-op menu: leave?" in gtxt, "left": "the guest's menu: Leave Game" in gtxt,
                          "session_ended": "the session ends at frame" in gtxt,
                          "host_goodbye": "said goodbye" in htxt, "host_left": re.findall(r"player \d+ left at frame \d+", htxt),
-                         "host_desync": "DESYNC" in htxt}
+                         "host_desync": "DESYNC" in htxt,
+                         # (wcoopmenu2) back in its own game: the line, its own save folder (not the join's), and the
+                         # frames went on to the end (rc 0 is HULK_FRAMES reached)
+                         "back": re.findall(r"left the game: back in this player's own game.*?at frame (\d+) \(save folder ([^)]*)\)", gtxt)}
             m = r["menu"]
             if not (m["opened"] == 2 and m["leave_chosen"] and m["left"] and m["session_ended"] and m["host_goodbye"]
-                    and m["host_left"] and not m["host_desync"]):
+                    and m["host_left"] and not m["host_desync"]
+                    and m["back"] and "hulk-coop-" not in m["back"][-1][1] and r.get("rc") == 0):
                 ok = False
                 r["why"] = "the guest's menu did not run as scripted: %s" % json.dumps(m)
         good = len(common) >= 10 and not diff and not r["desync"] and r["joined_frame"] is not None \
