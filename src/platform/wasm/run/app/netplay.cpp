@@ -86,6 +86,7 @@ using namespace coopnet;
 extern "C" uint8_t* hulk_run_memory(void);    // run/native.c
 extern "C" uint32_t hulk_app_weather_seed(void);                  // run/app/weather.cpp (wweather2)
 extern "C" void hulk_app_weather_session_seed(uint32_t seed);
+extern "C" int hulk_coopmenu_pad(uint8_t* pad18, int in_game);   // run/app/coopmenu.cpp (wcoopmenu1)
 static uint8_t* M(u32 a) { return a ? hulk_run_memory() + a : nullptr; }
 
 namespace {
@@ -1988,11 +1989,14 @@ int step(u32 f, u32 how, SetRec& o, u32* info) {
 
 // ------------------------------------------------------------------------------------------------ the imports
 // (netplay.c's coop_set: mask, flags, hash_every, spare (u32 each), then 3 x 20 bytes of pads)
-u32 w2c_hulk_net_frame(struct w2c_hulk*, u32 local18, u32 update) {
+static u32 net_frame(u32 local18, u32 update, int* leave) {
     init_once();
     std::lock_guard<std::mutex> lk(S->mu);
     if (!S->started) return 0;
     memcpy(S->local.b, M(local18), 18);
+    // (wcoopmenu1) a guest's own START opens its co-op menu (coopmenu.cpp), which holds this pad neutral while it is
+    // open; Leave Game is the Online Co-op row's Off (below, once the lock is free)
+    *leave = hulk_coopmenu_pad(S->local.b, S->role == R_GUEST && S->session && !S->stopping);
     // (wroll3) a later guest's snapshot holds only settled frames: until every frame played is confirmed, none is
     // predicted (host_joining) and the join waits
     // (wdesync1, tests: HULK_COOP_JOIN_AT=F holds a join until frame F, so a test joins at a chosen frame whatever
@@ -2011,6 +2015,16 @@ u32 w2c_hulk_net_frame(struct w2c_hulk*, u32 local18, u32 update) {
     }
     if (S->role == R_GUEST && S->guest_ready_restore && !S->guest_restored) return 2;
     return 0;
+}
+
+u32 w2c_hulk_net_frame(struct w2c_hulk*, u32 local18, u32 update) {
+    int leave = 0;
+    u32 r = net_frame(local18, update, &leave);
+    if (leave) {
+        SAY("the guest's menu: Leave Game");
+        stop();
+    }
+    return r;
 }
 
 u32 w2c_hulk_net_host_snap(struct w2c_hulk*, u32 path, u32 cap) {

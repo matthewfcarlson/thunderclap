@@ -727,6 +727,11 @@ def test_coop(t, exes, base, spec):
                     # Mode's Join Online Game (wjoin2: two downs past the greyed Continue Game with no save, A)
                     extra = dict(HULK_COOP_TYPE="@" + code, HULK_INPUT="300-305:10,450-455:2,520-525:2,590-595:0/1" +
                                  extra["HULK_INPUT"][len(START_SCRIPT):])
+            if k == 1 and t.get("env", {}).get("HULK_COOP_TEST_MENU") == "1":
+                # (wcoopmenu1) guest 1 opens its co-op menu with START and resumes (A), opens it again, chooses Leave
+                # Game (down, A) and confirms (A); the guest's pad is neutral while it is open
+                extra["HULK_INPUT"] = START_SCRIPT + (",4000-4005:10,4040-4045:0/1,4100-4105:10,4140-4145:2,"
+                                                      "4180-4185:0/1,4220-4225:0/1")
             if k == 2:
                 second_launch(procs)
             procs[role] = launch(role, extra, leave_at if k == 2 and leave_at else t["frames"])
@@ -788,6 +793,21 @@ def test_coop(t, exes, base, spec):
         r["game_events"] = {"host": len(hev2), "same": hev2 == gev2, "sample": gev2[:4], "hulk_spawned": spawned}
         r.update(compared=len(common), first=common[0] if common else None, last=common[-1] if common else None,
                  differing=diff[:5])
+        if t.get("env", {}).get("HULK_COOP_TEST_MENU") == "1" and role == "guest1":
+            # (wcoopmenu1) the menu opened twice and closed, Leave Game ended the guest's session and the host saw
+            # the slot go: it left at a frame, with no DESYNC on either side
+            gtxt = open(os.path.join(base, role, "stdout.txt"), errors="replace").read()
+            htxt = open(os.path.join(base, "host", "stdout.txt"), errors="replace").read()
+            r["menu"] = {"opened": gtxt.count("co-op menu: open, Resume chosen"),
+                         "leave_chosen": "co-op menu: leave?" in gtxt, "left": "the guest's menu: Leave Game" in gtxt,
+                         "session_ended": "the session ends at frame" in gtxt,
+                         "host_goodbye": "said goodbye" in htxt, "host_left": re.findall(r"player \d+ left at frame \d+", htxt),
+                         "host_desync": "DESYNC" in htxt}
+            m = r["menu"]
+            if not (m["opened"] == 2 and m["leave_chosen"] and m["left"] and m["session_ended"] and m["host_goodbye"]
+                    and m["host_left"] and not m["host_desync"]):
+                ok = False
+                r["why"] = "the guest's menu did not run as scripted: %s" % json.dumps(m)
         good = len(common) >= 10 and not diff and not r["desync"] and r["joined_frame"] is not None \
             and hev2 == gev2 and spawned
         if not good:

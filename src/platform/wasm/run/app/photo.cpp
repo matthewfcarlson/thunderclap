@@ -22,6 +22,7 @@
 #include <time.h>
 
 #include <algorithm>
+#include <atomic>
 #include <string>
 #include <thread>
 #include <vector>
@@ -40,6 +41,7 @@ extern "C" const char* hulk_app_default_dir(void);      // start.cpp
 
 namespace {
 
+std::atomic<uint32_t> s_coopMenu;   // the guest's co-op menu (coopmenu.cpp, wcoopmenu1): bit 0 open, 1 Leave Game chosen, 2 confirming
 uint32_t s_w[4];                // the module's words (camera.c hulk_wasm_photo_present)
 int s_px, s_py, s_pw, s_ph;     // the present's rectangle when the last photo was asked for
 
@@ -137,8 +139,25 @@ class PhotoPass final : public rm::Pass {
             return;
         }
         std::vector<std::vector<Run>> lines;
-        bool top = false;
-        if (on && help) {
+        bool top = false, centre = false;
+        static const uint32_t forced = getenv("HULK_COOPMENU_SHOW") ? (uint32_t)atoi(getenv("HULK_COOPMENU_SHOW")) : 0;
+        uint32_t menu = s_coopMenu.load() | forced;
+        if (menu & 1) {             // (a guest's co-op menu: photo mode is never on in a session, so the slot is free)
+            centre = true;
+            if (menu & 4) {
+                lines.push_back({{"LEAVE THE GAME?", kYellow}});
+                lines.push_back({});
+                lines.push_back({{"A: LEAVE   B: STAY", kWhite}});
+            } else {
+                lines.push_back({{"CO-OP GAME", kYellow}});
+                lines.push_back({});
+                lines.push_back({{menu & 2 ? "RESUME" : "<RESUME>", menu & 2 ? kGrey : kYellow}});
+                lines.push_back({{menu & 2 ? "<LEAVE GAME>" : "LEAVE GAME", menu & 2 ? kYellow : kGrey}});
+                lines.push_back({});
+                lines.push_back({{"D-PAD: CHOOSE   A: SELECT   B: BACK", kWhite}});
+                lines.push_back({{"THE HOST CONTROLS THE GAME MENUS", kGrey}});
+            }
+        } else if (on && help) {
             lines.push_back({{"PHOTO MODE   ", kYellow},
                              {"L STICK MOVE  R STICK LOOK  LT/RT DOWN/UP  LB/RB SLOW/FAST", kWhite}});
             lines.push_back({{"D-PAD CHOOSE/CHANGE  A TAKE PHOTO  X RESET CAMERA  Y HIDE HELP  B BACK", kWhite}});
@@ -156,7 +175,7 @@ class PhotoPass final : public rm::Pass {
             show(nullptr);
             return;
         }
-        draw(lines, *p, top);
+        draw(lines, *p, top, centre);
     }
 
   private:
@@ -193,7 +212,7 @@ class PhotoPass final : public rm::Pass {
         return l;
     }
 
-    void draw(const std::vector<std::vector<Run>>& lines, const SinkPresent& p, bool top)
+    void draw(const std::vector<std::vector<Run>>& lines, const SinkPresent& p, bool top, bool centre = false)
     {
         int widest = 0;
         for (const auto& l : lines)
@@ -213,8 +232,10 @@ class PhotoPass final : public rm::Pass {
             for (const Run& r : l)
                 for (char c : r.text)
                     key = key * 131 + (uint8_t)c + r.argb;
-        key ^= (uint32_t)(w * 7 + h * 13 + k + (top ? 1000 : 0));
+        key ^= (uint32_t)(w * 7 + h * 13 + k + (top ? 1000 : 0) + (centre ? 2000 : 0));
         int x = p.x + (top ? p.w - w - 8 * k : (p.w - w) / 2), y = p.y + (top ? 8 * k : p.h - h - 6 * k);
+        if (centre)
+            y = p.y + (p.h - h) / 2;
         if (key == m_key && x == m_x && y == m_y && m_shownNow)
             return;
         m_key = key, m_x = x, m_y = y;
@@ -307,6 +328,9 @@ bool rm::photoLens(rm::PhotoLens& o)
     o.grain = grain() ? 1.0f : 0.0f;
     return true;
 }
+
+// the guest's co-op menu (coopmenu.cpp)
+extern "C" void hulk_app_coopmenu_state(uint32_t state) { s_coopMenu = state; }
 
 // camera.c's words (app.cpp, gfx_quality what 0x130 + i)
 extern "C" void hulk_app_photo_word(uint32_t i, uint32_t v)

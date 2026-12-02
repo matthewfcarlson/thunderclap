@@ -908,6 +908,21 @@ is logged as `DESYNC`.
 alone without delay, and a later guest starts a new session. When the host leaves, a guest plays on alone (nothing it
 saves is kept).
 
+**The guest's menu (wcoopmenu1, remastered, gamepad only).** In a session every peer's menus follow the host's pad, so a
+guest has no menu of its own and used to have no way out but the host's Online Co-op row. A guest's own START now
+opens a small menu instead (run/app/coopmenu.cpp, drawn by photo.cpp's text box in the sink's fourth overlay slot):
+Resume, and Leave Game, which asks once more (A leaves, B stays); d-pad or left stick to choose, A to select, B or START
+to go back. It is picture and input only, no game state: while it is open (and until every button is up after it
+closes, so the A that chose Resume is not a punch) the pad this guest publishes is neutral, kept in `w2c_hulk_net_frame`
+(netplay.cpp) before the pad goes into `S->local`, so nothing it presses reaches either game, no DESYNC, the host's game
+is not paused and its own START still opens the pause menu for everyone. The guest's Hulk stands still meanwhile (the
+host's game goes on). The skin request in wButtons' bits 8..11 is kept. Leave Game is the row's Off for a guest
+(`stop()`: the slot says goodbye, "player N left at frame F" on the host, the slot is free for a later guest; the guest
+plays on alone in its copy of the host's game, as when the host leaves, and its own pause menu then works). Only in a
+session: a guest still joining, a host and a solo player never see it. `HULK_COOPMENU_SHOW=N` draws state N with no
+session (tests, Metal shots: 1 the menu, 3 Leave Game chosen, 7 the confirmation); `coop:N:2` with
+`--test-env HULK_COOP_TEST_MENU=1` scripts guest 1's START, Resume, START, down, A, A.
+
 **Menu (remastered only, never saved).** Gameplay Options' "Online Co-op" row: Off, Host a Game, Join a Game. The
 join code is typed on the game's own code keyboard (wjoin1): Story Mode's "Join Online Game" (wjoin2; after Load Game,
 before Quit Game; or Join a Game on the row, in the front end) opens the Code Input screen in join mode, the screen
