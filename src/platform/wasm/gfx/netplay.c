@@ -672,15 +672,26 @@ void hulk_wasm_net_apply(int value) {
     if (ff_replay_active()) return;
     g_join_hint = 0;
     if (value == 2) {
+        char st[160];
+        uint32_t kind = gi_net_status(st, sizeof st);
+        if (kind == 1 || kind == 2 || kind == 4) return;     /* (wjoin4: hosting or in a game: the row shows the room's code) */
         g_join_hint = !hulk_wasm_join_keyboard();
         return;
     }
     gi_net_menu((uint32_t)value, "");
 }
-/* a code typed on the keyboard in join mode (fe_options.c): 1 when it names a room (the join is under way), 0 not */
+/* a code typed on the keyboard in join mode (fe_options.c): 1 when it names a room (the join is under way), 0 not a
+ * code, and when this peer already has a room the runner would refuse (w2c_hulk_net_menu: "already hosting"), which
+ * left the screen saying "Joining..." with nothing under way (wjoin4): -1 hosting a room, -2 a join is under way,
+ * -3 in a game */
 int hulk_wasm_net_join(const char* typed) {
     char digits[ROOM_DIGITS_LEN + 1];
     if (ff_replay_active() || !room_code_digits(typed, digits)) return 0;
+    char st[160];
+    uint32_t kind = gi_net_status(st, sizeof st);     /* (ST_*: 1 making, 2 hosting, 3 joining, 4 in a game) */
+    if (kind == 1 || kind == 2) return -1;
+    if (kind == 3) return -2;
+    if (kind == 4) return -3;
     g_join_hint = 0;
     gi_net_menu(2, digits);
     return 1;

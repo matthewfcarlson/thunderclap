@@ -99,6 +99,7 @@ constexpr u32 kRing = 8192;               // updates kept (sets, inputs, hashes)
 constexpr u32 kPlay = 64;                 // (wroll3) the sets this peer played, by frame: the rollback's record
 constexpr int kMaxGuests = 2;
 constexpr size_t kChunk = 1100;           // one datagram's share of the join's state
+constexpr double kJoinGiveUpMs = 150000;    // a guest still "joining" after this long: failed
 constexpr double kPeerTimeoutMs = 10000;  // a silent peer is gone
 enum : uint8_t { T_HELLO = 1, T_WELCOME, T_SNAP, T_SNAPACK, T_INPUT, T_SET, T_HASH, T_DESYNC, T_PING, T_PONG, T_BYE,
                    T_SYNC,                // (protocol 4: this peer's frame and its frame advantage, every 15 ms)
@@ -231,6 +232,7 @@ struct State {
     bool started = false, quitting = false;
     std::atomic<bool> stopping{false}, signal_done{true};
     int status = 0;                        // ST_*: what the menu's status line says
+    double join_started = 0;               // a guest's join began (wjoin4: the pump gives up on it after kJoinGiveUpMs)
     std::string why;                       // ST_FAILED: why
     std::string worker, code, token, settings_json;
     std::vector<uint8_t> app_key;          // the lobby's app key (empty: unsigned requests)
@@ -1059,6 +1061,12 @@ void pump_main() {
         if (S->quitting) break;
         drain();
         double now = now_ms();
+        if (S->role == R_GUEST && S->status == ST_JOINING && !S->session && now - S->join_started > kJoinGiveUpMs) {
+            fail("the join took too long: no answer from the host");     // (wjoin4: never "Joining..." for ever)
+            for (int k = 0; k <= kMaxGuests; k++)
+                if (S->peers[k]) S->peers[k]->st = P_GONE;
+            leave_room_async();
+        }
         while (!S->delayed.empty() && S->delayed.top().due <= now) {    // (jitter reorders them)
             raw_send(S->delayed.top().p, S->delayed.top().d);
             S->delayed.pop();
@@ -1451,7 +1459,7 @@ void signal_guest(std::string code) {
             if (S->quitting || S->stopping || p->st == P_GONE) break;
             if (p->st != P_CONNECTING && p->done_posted) break;   // (connected: the Worker's part is done)
             if (now_ms() > give_up || p->ice_failed) {
-                fail("could not reach the host (%s)", p->ice_failed ? "no network path" : "timed out");
+                fail(p->ice_failed ? "no network path to the host (firewall?)" : "the host did not answer in time");
                 p->st = P_GONE;
                 break;
             }
@@ -1617,6 +1625,7 @@ bool begin(Role role, std::string code) {
         return false;
     }
     S->status = role == R_HOST ? ST_WORKING : ST_JOINING;
+    S->join_started = now_ms();
     S->turn.clear(), S->turn_str.clear(), S->stun_host.clear();
     S->signal_done = false;
     S->signal_thread = std::thread([role, code] {

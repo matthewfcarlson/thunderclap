@@ -335,8 +335,10 @@ static void on_change(uint32_t ecx, uint32_t edx, void* st, void* rb) {
  * the text last set is game state too (a guest takes the host's with its state). */
 GAME_STATE static char g_coop_label[96];
 static void join_status(const char* text);         /* (wjoin1, below) */
+static void story_join_item(const char* text);     /* (wjoin4, below) */
 void hulk_wasm_net_label(const char* text) {
     join_status(text);
+    story_join_item(text);
     if (!strncmp(text, g_coop_label, sizeof g_coop_label - 1) || g_busy) return;
     snprintf(g_coop_label, sizeof g_coop_label, "%s", text);
     int i = hulk_settings_find("coop");
@@ -677,6 +679,30 @@ static void join_status(const char* text) {
     t[0] = (char)toupper((unsigned char)t[0]);
     if (g_join) join_prompt(t[0] ? t : join_locked() ? k_join_locked : k_join_prompt);
 }
+/* (wjoin4) Story Mode's Join Online Game (FEmain_center_item4) has nothing to join while this peer hosts a room or is in
+ * a game: its text becomes "Room ABC-DEFG" (the code the host reads out; the status text "Co-op: room ABC-DEFG, ..." of
+ * hulk_wasm_net_status has it), and the item's own name again when the status goes. Front-end picture only: the text
+ * is set on the button when the screen has it (a rebuilt screen is found again), the choice itself opens the join
+ * screen, where the prompt says the same (join_status). */
+#define TEXT_BUTTON_TD 0x0049f4a4u
+static void story_join_item(const char* text) {
+    static char shown[48];
+    static uint32_t last_btn;
+    char want[48];
+    const char* r = !strncmp(text, "Co-op: room ", 12) ? text + 12 : 0;
+    const char* e = r ? strchr(r, ',') : 0;
+    if (e && e - r < 16) snprintf(want, sizeof want, "Room %.*s", (int)(e - r), r);
+    else snprintf(want, sizeof want, "TBS_PORT_JOIN_ONLINE");
+    if (!strcmp(want, "TBS_PORT_JOIN_ONLINE") && !shown[0] && !last_btn) return;     /* (nothing ever changed it) */
+    uint32_t b = fe_find("FEmain_center_item4", TEXT_BUTTON_TD);
+    if (!b) return;
+    if (b == last_btn && !strcmp(want, shown)) return;
+    last_btn = b;
+    snprintf(shown, sizeof shown, "%s", want);
+    ff_call_this(0x000f8500u, b + 0x18, 3, (uint32_t)(uintptr_t)shown, ff_call(0x000fc1b0u, 0), 1);
+    uint32_t* vft = (uint32_t*)PTR(*(uint32_t*)PTR(b));
+    ff_call_this(vft[3], b, 0);
+}
 /* the Online Co-op row's Join a Game (netplay.c): 0 when there is no keyboard (the pause menu) */
 int hulk_wasm_join_keyboard(void) {
     if (!fe_find(CODE_WIDGET, TEXT_INPUT_TD)) return 0;
@@ -701,10 +727,15 @@ static void on_code_input(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     uint32_t w = argc == 1 && argv ? fe_find((const char*)PTR(rd32(argv)), TEXT_INPUT_TD) : 0;
     const char* text = w && rd32(w + TI_TEXT) ? (const char*)PTR(rd32(w + TI_TEXT)) : "";
     int locked = join_locked();
-    int ok = !locked && hulk_wasm_net_join(text);
+    int r = locked ? 0 : hulk_wasm_net_join(text);
+    int ok = r > 0;
     fprintf(stderr, "hulk: frame %u: co-op: join code \"%s\" %s\n", SIM->frame, text,
-            ok ? "entered" : locked ? "refused (not remastered)" : "is no room code");
-    join_prompt(ok ? "Joining..." : locked ? k_join_locked : "That is no room code: check it and try again");
+            ok ? "entered" : locked ? "refused (not remastered)" : r < 0 ? "refused (a room is open)" : "is no room code");
+    if (ok) g_join_status[0] = 0;               /* (wjoin4: the next status shows even when it repeats the last one's text) */
+    join_prompt(ok ? "Joining..." : locked ? k_join_locked : r == -1 ? "You are hosting: turn Online Co-op off first"
+                : r == -2 ? "Already joining a room: wait for it"
+                : r == -3 ? "You are in a game: turn Online Co-op off first"
+                : "That is no room code: check it and try again");
     RET(0);
 }
 /* (tests) HULK_COOP_TYPE=CODE: the widget's boxes get the code and the widget takes an A press, as a player's last
