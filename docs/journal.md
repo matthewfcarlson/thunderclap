@@ -4858,3 +4858,23 @@ queue shots, the player's settings, TAA, 1280x960):
 - Checks: coop:9000:2 with the guest on Savage Hulk, same as the host: 115509 ok (state hashes agree); Metal host shot
   (115510, after wvis2): both Hulks visible, the guest's tinted tan-red beside the host's green; play3 to 60,000 against a
   HEAD control (115511): records identical (115512).
+
+## 2026-12-02 wwin4: the picture in a corner after a co-op join (ROG Ally X, Game Mode)
+
+- Report (photo): guest on a 1920x1080 Linux handheld, the pause menu drawn as a 4:3 picture about a third of the
+  screen wide in the upper-left, the rest black, after a join whose host (a Mac) then dropped the guest.
+- Cause: the front end's display object (bgfxDisplay: m_windowWidth/Height, which presentRect and the display aspect
+  read) is in the arena, so the join snapshot (and any restore: a rollback across a resize, a playthrough from another
+  window) puts the host's window size back. The picture is then placed and drawn for the host's window inside the
+  guest's real swapchain: the host's 4:3 rectangle at 0,0. Nothing told the module the real size again (resize events
+  only come when SDL's pixel size changes). g_match / Display aspect, render_res and the upscaler were not involved.
+- Fix (run/app/app.cpp): a restore (`gfx_discontinuity`, called by ff_gfx_restored) queues the window's real pixel size as
+  a resize for the module's next pump (it ignores one equal to what it holds). A resize that arrives before the sink is
+  up (a fullscreen window's first configure under gamescope) now stays pending on every platform, as on Android, instead
+  of being dropped by the display.
+- Test: `--test-env HULK_GFX_WINDOW_HOST=800x600 HULK_GFX_WINDOW_GUEST1=1920x1080 HULK_COOP_SHOT_FILL=1` with
+  HULK_GFX_RENDERER=metal, HULK_GFX_SHOT_DIR=shots, HULK_GFX_SHOT_GAME=3200,3500 on coop:3700:2 (tools/wasm_build_run.py;
+  tests/jobq/test_wasm_metal.py Fill): every peer's shots must show the picture centred and as large as its window allows.
+  Before: the guest's shots are 1920x1080 with the picture at 0,0..800,600 (job 115635); after: 281,0..1638,1018 in a
+  1920x1018 window (115636). The same run showed HULK_GFX_SHOT_DIR / _SHOT_GAME (statics of the front end) also
+  restored from the host, so a guest's shots went to the host's folder: tools/wasm_gfx.py HOST_STATICS keeps them out.
