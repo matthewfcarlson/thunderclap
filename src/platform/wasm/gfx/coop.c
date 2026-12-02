@@ -1,1036 +1,444 @@
-/* Co-op Hulks in one instance (wcoop1, D246; port_settings.c `dev_coop_local`, developer mode; docs/multiplayer.md
- * §17 "What was built"; HULK_WASM_GFX=1 builds only).
- *
- * With dev_coop_local = N (2 or 3) the game runs N Hulks: the main actor (P0, pad port 0) and N-1 more (P1, P2) the
- * game's own actor spawner makes from the Hulk template, each driven by its own pad port (1, 2). In an online session
- * (wnet2) the Hulks follow the players: Hulk k exists while slot k is in the session's set (netplay.c hulk_net_mask:
- * game state, the same on every peer at every update), so a guest's Hulk is made after he joins and removed (the
- * game's KillActorByName 0x0002b830) when he leaves; a host alone has none. dev_coop_local stays the developer knob. Every instance of a
- * session simulates every Hulk; which one this instance's picture follows (the local view) is host state that never
- * reaches the simulation. No network here: lane wnet1 puts a remote player's pad in SIM->pads[k] (input.c serves it
- * as XInput port k) and calls hulk_wasm_coop_set_local_view(k).
- *
- * Input. The game reads all four pad ports through one CController (0x000ae4b0 makes four CPhysicalControllers, one
- * per port; 0x000ae130 sums them into its sample blocks), one CSimController (0x000b3b80) that turns those samples into
- * button/stick state each update (0x000b3bc0, called by 0x000b3d80 from UpdateSimulation), and a list of one sim
- * controller (0x000b3d20, `i < 1`) that CControllerAgent::vfunc_4 0x000fd0f0 indexes with the character's controller
- * slot (+0x20a8) to copy the state into his input block. In co-op (entry hooks, tools/wasm_port.py GFX_APP_HOOKS):
- *   0x000ae130  the main CController sums only port 0; for each extra player k a CController of ours (game-state
- *               memory, the game's vftable) holding only the physical controller of port k is summed by the original
- *   0x000b3d80  after the original, each extra CSimController (built by the game's constructor 0x000b3b80 over ours)
- *               is updated as the original updates its own
- *   0x000b3d20  index k (1..N-1) answers player k's sim controller
- * Sticks are camera-relative (0x000fd0f0 reads the camera's matrix, the logic view 0x004e231c +0x1c). Each extra
- * player has a simulated camera of his own: a yaw that the right stick turns and that eases behind him as he runs
- * (game state, from his input block and velocity); while his controller agent runs, the logic view's matrix is that
- * camera's (the game camera's orientation turned about the vertical to his yaw), and put back right after.
- *
- * Spawning: in play (the main actor holds controller slot 0, the game camera is up, no letterbox) for SETTLE updates,
- * each missing player is made at the main actor's side by the actor spawner 0x0002b970 (as am_CreateActorAtPosition:
- * the "hulk" template, team "player", named coop_p1 / coop_p2), then given controller slot k. When the main actor's
- * slot goes to -1 (a cutscene, a script taking control) the extras' slots do too, and come back with it. A player who
- * strays more than LEASH units from the main actor, falls below the world or stands where the rooms cannot be kept
- * resident (stream.c) is put back beside him. Extra Hulks are never expendable (+0x1d78), or the game removes one who
- * is out of resident rooms and 238 units from the main actor (0x0002a960).
- *
- * Down and respawn (first version of docs/multiplayer.md §8.2): an extra player whose life state leaves 0 (the
- * engine's death: he is removed 1.5 s later by 0x0002ae80) is down; he is made again behind the main actor once he has
- * been down RESPAWN_MIN seconds and the main actor has taken no damage for CALM seconds, or after RESPAWN_MAX seconds
- * whatever happens. The main actor's death is the original's (the mission fails as in single player).
- *
- * Enemies: an AI actor choosing a target (AcquireTargetCondition::vfunc_6 0x001245b0) takes the nearest living Hulk
- * instead of the main actor (see ffh_hulk_app_coop_acquire). The rest of the AI's single-player notions (attack tokens,
- * scripts' known-player positions) still mean the main actor.
- *
- * The local view (picture only): from the render function 0x001c3e10's entry (camera.c's hook) to World::Render's end
- * (draw_distance.c's), with the local view on player k > 0, the logic view's matrix is player k's camera (the game
- * camera's framing of the main actor, turned to k's yaw and moved to k); the view's 0x7c bytes are put back exactly as
- * the update left them then (before the next GameClock::Update and its checkpoint), and again at the frame's end and
- * before the next update, so the
- * simulation, the checkpoint records and the snapshots see the game camera only. With co-op on the save and restore
- * happen whatever the local view. Checked: two runs with local views 0 and 1 give byte-identical checkpoint records
- * (6,000 frames, the second Hulk running); the game hash differs (render bookkeeping, as for Draw Distance). (wdesync2:
- * that check had the Hulks near each other; see hulk_wasm_coop_render_begin for what a far one showed.)
- *
- * Game state (players, cameras, timers, our controller objects) lives in hulk_game_state; everything is computed from
- * game state and the update's dt, so the same pads give the same game on every instance and HULK_ROLLTEST holds.
- * With N = 1 every hook passes straight through.
- *
- * Knobs: HULK_COOP_VIEW=k (the local view at start), HULK_COOP_LOG=1 (spawns, downs, respawns, leashes; 2: every 30
- * updates each player's place). Measurements only (wstream1): HULK_COOP_FROM=F (the developer's Hulks from frame F,
- * e.g. inside a replay of play3), HULK_COOP_SPREAD=D[:EVERY] (the extras put D units out every EVERY updates),
- * HULK_COOP_LEASH=U. */
-#include <math.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include "../host/hulk_host.h"
-#include "../host/sim.h"
+commit 430305c9cb506370c55064be10d077586d9e5c33
+Author: Matthew Carlson <matthewfcarlson@users.noreply.github.com>
+Date:   Tue Dec 1 23:02:37 2026 -0600
 
-#define GAME_STATE __attribute__((section("hulk_game_state")))
+    wasm co-op: the minimap turns with the local camera, centres on the local Hulk and shows a tinted blip per partner (wmap1)
+    
+    Entry hook on the map's draw 0x000c8850 (gfx/minimap.c): in a session the logic view's forward row, the map centre and the
+    Hulk icon are this peer's own and each other player gets a pink / purple / orange icon (a second generic-combiner stage,
+    minimap_pkt.cpp), all put back when the draw returns. Picture only; faithful runs never take it.
+    Tests: Metal co-op shots 115492 (guest view), 115495 (host view), 115494 (control, HULK_MAP_OFF); play3 to 60,000 against
+    control 115496: records identical (115503).
+    
+    Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+    Claude-Session: https://claude.ai/code/session_01DvFenTT9iu2VmdWfMzGfcq
 
-#define MAXP 3                          /* the user's limit (D246): the host's Hulk and two guests */
-#define SETTLE 30                       /* updates in play before the extras are made */
-#define SIDE 2.5f                       /* units to the main actor's side per player at a spawn */
-#define BEHIND 5.0f                     /* units behind the main actor at a respawn */
-#define LEASH 300.0f                    /* farther from the main actor than this: put back beside him (wstream1; 80 at
-                                           * first, 200 after the user's 11-24 note). Downtown night (128 rooms, room
-                                           * sets of 5..19 of the 20 room slots): within 300 units an extra Hulk stands
-                                           * in the main actor's own resident set or in rooms stream.c can add (95% of
-                                           * placements, 99.9% at 250; teleport runs at 250 and 300: every target room
-                                           * resident); at 400 the slots run out (16 of 70 placements in rooms that were
-                                           * not resident, 6 put back). docs/multiplayer.md 19 */
-#define FALL_Y -45.0f                   /* below this: put back (the engine's own limit for the main actor is -50) */
-#define RESPAWN_MIN 5.0f                /* seconds down before a respawn */
-#define CALM 5.0f                       /* seconds without damage to the main actor before a respawn */
-#define RESPAWN_MAX 30.0f               /* respawn after this many seconds down whatever happens */
-#define TURN_RATE 2.6f                  /* radians/s of camera yaw at full right stick */
-#define FOLLOW 1.6f                     /* 1/s: the camera eases behind a running player */
-#define FOLLOW_SPEED 3.0f               /* units/s: below this the camera does not follow */
-
-/* the game */
-#define WORLD_PTR 0x004dd700u           /* +0x20 the actor manager (+0x124 the main actor), +0x08 the camera manager */
-#define VIEW_PTR 0x004e231cu            /* the logic view (0x7c bytes): +0x1c camera-to-world, +0x5c field of view */
-#define VIEW_SIZE 0x7c
-#define LV_MATRIX 0x1c
-#define LV_STALE 0x6c
-#define LV_FOV 0x5c
-#define FN_SPAWN 0x0002b970u            /* CActorManager: (template, x, y, z, angle, team, anim, flag, name, ground) */
-#define FN_FIND 0x00024280u             /* CActorManager: (name hash lo, hi) -> the actor */
-#define FN_HASH 0x0027b020u             /* name -> 64-bit hash (cdecl) */
-#define FN_SET_POS 0x0003f400u          /* CCharacter: (vec3*) */
-#define FN_NODE_POS 0x00059a50u         /* a scene node's position */
-#define FN_SIMCTL_CTOR 0x000b3b80u      /* CSimController(source) */
-#define FN_SIMCTL_UPDATE 0x000b3bc0u    /* CSimController update (arg) */
-#define FN_SIMCTL_RESET 0x000b3b50u     /* CSimController reset (1) */
-#define FN_KILL_BY_NAME 0x0002b830u     /* CActorManager: KillActorByName (name): removes the actor (am_KillActorByName) */
-#define CH_VELOCITY 0x80
-#define CH_HEALTH 0x1b0c
-#define CH_SLOT 0x20a8
-#define CH_NEVER_EXPENDABLE 0x1d78
-#define CH_LIFE 0x20b0
-#define CH_INPUT 0x1f58
-#define IN_STICK1 (0x9c + 0x38)         /* the right stick: state, held, x, y, magnitude, angle */
-#define CC_SIZE 0x138                   /* CController: +0x10 count, +0x14 items */
-#define SC_SIZE 0x224                   /* CSimController */
-#define FLAG_4E222C 0x004e222cu         /* input held off after a menu (0x000ae130 clears it) */
-
-static int g_n = 1;                     /* the setting: Hulks in the session (1: off) */
-uint32_t hulk_net_mask(void);           /* netplay.c: the online session's players (bit k: slot k), 0 without one */
-void hulk_coop_logf(const char* fmt, ...) __attribute__((format(printf, 1, 2)));   /* netplay.c: printed once settled (wroll3) */
-/* (wnet2) Hulk k is wanted: the developer setting's, or slot k is in the online session */
-static int want(int k) { return k == 0 || k < g_n || (hulk_net_mask() >> k & 1); }
-/* the Hulks the hooks look at: 1 + the highest wanted extra (1: every hook passes straight through) */
-static int coop_from(void) {             /* HULK_COOP_FROM=F: the developer's Hulks from frame F (tests in a replay) */
-    static int f = -1;
-    if (f < 0) f = getenv("HULK_COOP_FROM") ? atoi(getenv("HULK_COOP_FROM")) : 0;
-    return f;
-}
-static int coop_n(void) {
-    uint32_t m = hulk_net_mask() & ((1u << MAXP) - 1);
-    int n = (int)SIM->frame >= coop_from() ? g_n : 1;
-    for (int k = 1; k < MAXP; k++)
-        if (m >> k & 1 && k + 1 > n) n = k + 1;
-    return n;
-}
-int hulk_wasm_stream_room_state(const float pos[3], int* room);
-int hulk_wasm_stream_put_back(int k);   /* stream.c (wstream1): player k's room could not be kept resident */
-/* the leash (HULK_COOP_LEASH=U overrides it: measurements only) */
-static float leash_units(void) {
-    static float l = -1;
-    if (l < 0) {
-        const char* e = getenv("HULK_COOP_LEASH");
-        l = e && atof(e) > 10 ? (float)atof(e) : LEASH;
-    }
-    return l;
-}
-static int g_view;                      /* the local view (host state, never game state) */
-static int log_level(void) {
-    static int l = -1;
-    if (l < 0) l = getenv("HULK_COOP_LOG") ? atoi(getenv("HULK_COOP_LOG")) : 0;
-    return l;
-}
-
-typedef struct {
-    uint32_t ch;                        /* his character (0: none) */
-    int32_t down;                       /* 1: down (dead or removed), waiting to respawn */
-    float down_t;                       /* the clock when he went down */
-    float yaw;                          /* his camera's yaw (radians; atan2 of the forward row's x, z) */
-    int32_t spawned;                    /* made at least once in this level */
-} player;
-
-static struct {
-    uint32_t main;                      /* the main actor the extras were made for */
-    int32_t settle;
-    float clock;                        /* game seconds (UpdateSimulation's dt) */
-    float main_health, calm_t;          /* the main actor's health at the last update, the clock of his last damage */
-    player p[MAXP];
-    int32_t ready;                      /* our controller objects are built */
-    uint8_t cc[MAXP][CC_SIZE] __attribute__((aligned(8)));     /* CControllers holding one port each */
-    uint32_t items[MAXP][1];
-    uint8_t sc[MAXP][SC_SIZE] __attribute__((aligned(8)));     /* their CSimControllers */
-    /* the local view's picture camera */
-    int32_t view_on;
-    uint32_t view_obj;
-    uint8_t view_base[VIEW_SIZE];
-    /* (wdesync3) every Hulk's place and camera at the end of the last update, for the multi-Hulk rules below (game
-     * state: what the simulation decides by them must be the same on every peer) */
-    int32_t h_ok[MAXP];
-    float h_pos[MAXP][3];
-    int32_t cam_ok[MAXP];
-    float cam[MAXP][16];
-    uint32_t focus;                     /* the spawners' turn (each call takes the next Hulk) */
-} g_co GAME_STATE;
-
-void hulk_wasm_coop_apply(int value) {
-    g_n = value >= 2 && value <= MAXP ? value : 1;
-    if (g_n > 1) SIM->pads_in |= (1u << g_n) - 1;              /* gamepads in ports 1..N-1 */
-    static int once;
-    if (!once) {
-        once = 1;
-        const char* v = getenv("HULK_COOP_VIEW");
-        if (v && *v) g_view = atoi(v);
-    }
-}
-int hulk_wasm_coop_players(void) { return coop_n(); }
-/* wnet1: which Hulk this instance's camera follows (0: the host's, the main actor) */
-void hulk_wasm_coop_set_local_view(int k) { g_view = k; }
-int hulk_wasm_coop_local_view(void) { return g_view; }
-/* player k's character (0: none), for the HUD and the net layer */
-uint32_t hulk_wasm_coop_player(int k) {
-    if (k == 0) {
-        uint32_t w = *(uint32_t*)PTR(WORLD_PTR), am = w ? *(uint32_t*)PTR(w + 0x20) : 0;
-        return am ? *(uint32_t*)PTR(am + 0x124) : 0;
-    }
-    return k > 0 && k < coop_n() && want(k) && !g_co.p[k].down ? g_co.p[k].ch : 0;
-}
-
-static uint32_t rd(uint32_t a) { return a ? *(uint32_t*)PTR(a) : 0; }
-static float rf(uint32_t a) { return *(float*)PTR(a); }
-static void wf(uint32_t a, float v) { *(float*)PTR(a) = v; }
-static uint32_t actor_mgr(void) {
-    uint32_t w = rd(WORLD_PTR);
-    return w ? rd(w + 0x20) : 0;
-}
-static uint32_t A(const void* p) { return (uint32_t)(uintptr_t)p; }
-
-static int actor_pos(uint32_t ch, float out[3]) {
-    uint32_t node = rd(ch + 0x10);
-    uint32_t p[3] = {0, 0, 0};
-    if (!node || !(ff_call_this(FN_NODE_POS, node, 1, A(p)) & 0xff)) return 0;
-    memcpy(out, p, sizeof p);
-    return 1;
-}
-static uint32_t find_actor(const char* name) {
-    uint32_t am = actor_mgr();
-    if (!am) return 0;
-    uint32_t st[1] = {A(name)};
-    uint64_t rb[2] = {0, 0};
-    ff_dispatch(FN_HASH, 0, 0, st, rb);
-    return ff_call_this(FN_FIND, am, 2, (uint32_t)rb[0], (uint32_t)(rb[0] >> 32));
-}
-static const char* name_of(int k) { return k == 1 ? "coop_p1" : "coop_p2"; }
-
-/* in play: the game camera (the camera manager's flags, none of 0x5e) and no letterbox (tutorial_skip.c's test) */
-static int game_camera(void) {
-    uint32_t view = rd(VIEW_PTR), w = rd(WORLD_PTR), cmgr = w ? rd(w + 8) : 0, lb = view ? rd(view + 0x14) : 0;
-    int letterbox = lb && rf(lb + 0x28) != rf(0x003f32e0u) && rf(lb + 0x18) != rf(0x003f32e0u);
-    return view && cmgr && (rd(cmgr + 4) & 0x5e) == 0 && !letterbox;
-}
-static float wrap(float a) {
-    while (a > 3.14159265f) a -= 6.28318531f;
-    while (a < -3.14159265f) a += 6.28318531f;
-    return a;
-}
-
-/* ---------------------------------------------------------------------------------------------- input */
-void ffgo_000ae130(uint32_t, uint32_t, void*, void*);
-void ffgo_000b3d80(uint32_t, uint32_t, void*, void*);
-void ffgo_000b3d20(uint32_t, uint32_t, void*, void*);
-
-static int ours_cc(uint32_t c) {
-    for (int k = 1; k < MAXP; k++)
-        if (c == A(g_co.cc[k])) return 1;
-    return 0;
-}
-/* CController sum (0x000ae130): the main one sums port 0 only, ours each sum their own port */
-void ffh_hulk_app_coop_accum(uint32_t ecx, uint32_t edx, void* st, void* rb) {
-    int n = coop_n();
-    if (n < 2 || ours_cc(ecx) || rd(ecx + 0x10) != 4) {
-        ffgo_000ae130(ecx, edx, st, rb);
-        return;
-    }
-    uint8_t flag0 = *(uint8_t*)PTR(FLAG_4E222C);
-    *(uint32_t*)PTR(ecx + 0x10) = 1;
-    ffgo_000ae130(ecx, edx, st, rb);
-    *(uint32_t*)PTR(ecx + 0x10) = 4;
-    uint8_t flag1 = *(uint8_t*)PTR(FLAG_4E222C);
-    uint32_t items = rd(ecx + 0x14);
-    for (int k = 1; k < n; k++) {
-        uint32_t c = A(g_co.cc[k]);
-        if (!rd(c)) {                                           /* built once: the game's vftable, one item */
-            memcpy(PTR(c), PTR(ecx), CC_SIZE);
-            *(uint32_t*)PTR(c + 0x04) = 1;                      /* (a reference: never released) */
-            *(uint32_t*)PTR(c + 0x10) = 1;
-            *(uint32_t*)PTR(c + 0x14) = A(g_co.items[k]);
-        }
-        g_co.items[k][0] = items ? rd(items + 4u * (uint32_t)k) : 0;
-        *(uint8_t*)PTR(FLAG_4E222C) = flag0;
-        uint64_t r[2];
-        ffgo_000ae130(c, 0, st, r);
-        /* the physical controllers of ports 1..3 carry the flag that sums them into the C/D blocks (0xac, 0xf0), which
-         * a sim controller reads as its second sample; player k's are his first: move them to A/B (0x18, 0x5c) */
-        uint32_t any = 0;
-        for (uint32_t w = 0; w < 0x44; w += 4) any |= rd(c + 0xac + w) | rd(c + 0xf0 + w);
-        if (any) {                                              /* (one item: A/B are empty then) */
-            memcpy(PTR(c + 0x18), PTR(c + 0xac), 0x44);
-            memcpy(PTR(c + 0x5c), PTR(c + 0xf0), 0x44);
-            memset(PTR(c + 0xac), 0, 0x44);
-            memset(PTR(c + 0xf0), 0, 0x44);
-        }
-    }
-    *(uint8_t*)PTR(FLAG_4E222C) = flag1;
-}
-
-/* the sim controllers' update (0x000b3d80, UpdateSimulation): ours after the original's */
-void ffh_hulk_app_coop_simctl(uint32_t ecx, uint32_t edx, void* st, void* rb) {
-    ffgo_000b3d80(ecx, edx, st, rb);
-    int n = coop_n();
-    if (n < 2 || !ecx) return;
-    uint32_t arg = ARG(0);
-    for (int k = 1; k < n; k++) {
-        uint32_t c = A(g_co.cc[k]), s = A(g_co.sc[k]);
-        if (!rd(c)) continue;                                   /* (the CController sum has not run yet) */
-        if (!rd(s)) {
-            ff_call_this(FN_SIMCTL_CTOR, s, 1, c);
-            ff_call_this(rd(rd(s)), s, 0);                      /* AddRef, as 0x000b3c90 does: kept */
-        }
-        if (*(uint8_t*)PTR(ecx + 8))
-            ff_call_this(FN_SIMCTL_UPDATE, s, 1, arg);
-        else
-            ff_call_this(FN_SIMCTL_RESET, s, 1, 1u);
-    }
-}
-
-/* the sim controller list (0x000b3d20): index k answers player k's */
-void ffh_hulk_app_coop_simget(uint32_t ecx, uint32_t edx, void* st, void* rb) {
-    int32_t i = (int32_t)ARG(0);
-    int n = coop_n();
-    if (n >= 2 && i >= 1 && i < n && rd(A(g_co.sc[i]))) {
-        RET(A(g_co.sc[i]));
-        return;
-    }
-    ffgo_000b3d20(ecx, edx, st, rb);
-}
-
-/* player k's camera matrix: the logic view's (the game camera's) turned about the vertical to k's yaw and, when POS,
- * moved to frame k as the game camera frames the main actor */
-static int player_camera(int k, float out[16], int pos) {
-    uint32_t v = rd(VIEW_PTR), ch = g_co.p[k].ch, mainch = hulk_wasm_coop_player(0);
-    if (!v || !ch) return 0;
-    const float* m = (const float*)PTR(v + LV_MATRIX);
-    float d = g_co.p[k].yaw - atan2f(m[8], m[10]), c = cosf(d), s = sinf(d);
-    memcpy(out, m, 64);
-    for (int r = 0; r < 3; r++) {
-        float x = m[4 * r], z = m[4 * r + 2];
-        out[4 * r] = x * c + z * s;
-        out[4 * r + 2] = -x * s + z * c;
-    }
-    if (pos) {
-        float pk[3], p0[3];
-        if (!actor_pos(ch, pk) || !mainch || !actor_pos(mainch, p0)) return 0;
-        float ox = m[12] - p0[0], oy = m[13] - p0[1], oz = m[14] - p0[2];
-        out[12] = pk[0] + ox * c + oz * s;
-        out[13] = pk[1] + oy;
-        out[14] = pk[2] - ox * s + oz * c;
-    }
-    return 1;
-}
-
-/* CControllerAgent::vfunc_4 0x000fd0f0 (traversal.c's hook calls this for the original): for an extra player's
- * character the logic view's matrix is his camera's while it runs */
-void ffgo_000fd0f0(uint32_t, uint32_t, void*, void*);
-void hulk_wasm_coop_ctrl_agent(uint32_t ecx, uint32_t edx, void* st, void* rb) {
-    int k = 0, n = coop_n();
-    if (n >= 2) {
-        uint32_t obj = rd(ecx + 0x58);
-        uint32_t ch = obj ? ff_call_this(rd(rd(obj) + 6 * 4), obj, 0) : 0;
-        for (int j = 1; j < n; j++)
-            if (ch && ch == g_co.p[j].ch && !g_co.p[j].down) k = j;
-    }
-    float cam[16], keep[16];
-    uint32_t v = rd(VIEW_PTR);
-    if (!k || !v || !player_camera(k, cam, 0)) {
-        ffgo_000fd0f0(ecx, edx, st, rb);
-        return;
-    }
-    memcpy(keep, PTR(v + LV_MATRIX), 64);
-    memcpy(PTR(v + LV_MATRIX), cam, 64);
-    ffgo_000fd0f0(ecx, edx, st, rb);
-    memcpy(PTR(v + LV_MATRIX), keep, 64);
-}
-
-/* ---------------------------------------------------------------------------------------------- enemies */
-/* AcquireTargetCondition::vfunc_6 0x001245b0: an AI actor with no target on another team than the main actor's takes
- * the main actor's target object (+0x12c). In co-op it takes the nearest living Hulk's: the main actor slot of the
- * actor manager holds that Hulk while the original runs (it reads no other main-actor state), then the main actor
- * again. Once an enemy has a target the original keeps it (the condition's other branches), so this is the
- * engagement's choice with the game's own hysteresis. */
-#define FN_OWNER_CTX 0x000592a0u
-#define FN_CTX_CHAR 0x00059a30u
-void ffgo_001245b0(uint32_t, uint32_t, void*, void*);
-void ffh_hulk_app_coop_acquire(uint32_t ecx, uint32_t edx, void* st, void* rb) {
-    uint32_t am = actor_mgr(), mainch = am ? rd(am + 0x124) : 0, owner = ARG(1);
-    int n = coop_n();
-    if (n < 2 || !mainch || !owner) {
-        ffgo_001245b0(ecx, edx, st, rb);
-        return;
-    }
-    uint32_t ctx = ff_call_this(FN_OWNER_CTX, owner, 0), self = ctx ? ff_call_this(FN_CTX_CHAR, ctx, 0) : 0;
-    uint32_t best = mainch;
-    float ps[3], q[3];
-    int is_player = self == mainch;
-    for (int k = 1; k < n; k++)
-        if (self && self == g_co.p[k].ch) is_player = 1;
-    if (self && !is_player && !rd(self + 0x328) && actor_pos(self, ps)) {
-        float bd = 1e30f;
-        for (int k = 0; k < n; k++) {
-            uint32_t ch = k ? (g_co.p[k].down ? 0 : g_co.p[k].ch) : mainch;
-            if (!ch || rd(ch + CH_LIFE) != 0 || !actor_pos(ch, q)) continue;
-            float dx = q[0] - ps[0], dy = q[1] - ps[1], dz = q[2] - ps[2], d = dx * dx + dy * dy + dz * dz;
-            if (d < bd) bd = d, best = ch;
-        }
-    }
-    if (best == mainch) {
-        ffgo_001245b0(ecx, edx, st, rb);
-        return;
-    }
-    *(uint32_t*)PTR(am + 0x124) = best;
-    ffgo_001245b0(ecx, edx, st, rb);
-    *(uint32_t*)PTR(am + 0x124) = mainch;
-    if (log_level() && rd(self + 0x328))
-        hulk_coop_logf("hulk: coop: frame %u: an enemy (0x%08x) takes player %s's target\n", SIM->frame, self,
-                best == g_co.p[1].ch ? "1" : "2");
-}
-
-/* ---------------------------------------------------------------------------------------------- the players */
-int hulk_wasm_skin_spawn_begin(int k);   /* skins.c (wskin1, D248): 1 when Hulk k's skin is ready, 0 to wait */
-void hulk_wasm_skin_spawn_end(void);
-int hulk_wasm_skin_reskin(int k);         /* skins.c: a comic gave Hulk k a skin: make him again */
-static int spawn(int k, int respawn) {
-    uint32_t am = actor_mgr(), mainch = hulk_wasm_coop_player(0);
-    float p0[3];
-    uint32_t v = rd(VIEW_PTR);
-    if (!am || !mainch || !v || !actor_pos(mainch, p0)) return 0;
-    const float* m = (const float*)PTR(v + LV_MATRIX);
-    float rx = m[0], rz = m[2], fx = m[8], fz = m[10];
-    float rl = sqrtf(rx * rx + rz * rz), fl = sqrtf(fx * fx + fz * fz);
-    if (!(rl > 1e-3f) || !(fl > 1e-3f)) return 0;
-    rx /= rl, rz /= rl, fx /= fl, fz /= fl;
-    float pos[3];
-    if (respawn) {
-        float side = k == 1 ? -1.5f : 1.5f;
-        pos[0] = p0[0] - fx * BEHIND + rx * side, pos[1] = p0[1] + 1.0f, pos[2] = p0[2] - fz * BEHIND + rz * side;
-    } else {
-        float side = (k == 1 ? -1.0f : 1.0f) * SIDE;
-        pos[0] = p0[0] + rx * side, pos[1] = p0[1] + 1.0f, pos[2] = p0[2] + rz * side;
-    }
-    float yaw = atan2f(fx, fz), deg = yaw * 57.2957795f;
-    uint32_t angle;
-    memcpy(&angle, &deg, 4);
-    uint32_t x, y, z;
-    memcpy(&x, &pos[0], 4), memcpy(&y, &pos[1], 4), memcpy(&z, &pos[2], 4);
-    if (!hulk_wasm_skin_spawn_begin(k)) return 0;   /* (his own skin still loading: the next update tries again) */
-    uint32_t ok = ff_call_this(FN_SPAWN, am, 10, A("hulk"), x, y, z, angle, A("player"), A("none"), 0u, A(name_of(k)),
-                               1u) & 0xff;
-    hulk_wasm_skin_spawn_end();
-    uint32_t ch = ok ? find_actor(name_of(k)) : 0;
-    if (log_level())
-        hulk_coop_logf("hulk: coop: frame %u: %s player %d at (%.1f, %.1f, %.1f): %s (0x%08x)\n", SIM->frame,
-                respawn ? "respawn" : "spawn", k, (double)pos[0], (double)pos[1], (double)pos[2],
-                ch ? "ok" : "FAILED", ch);
-    if (!ch) return 0;
-    *(int32_t*)PTR(ch + CH_SLOT) = k;
-    /* never expendable (am_SetNeverExpendable 0x00026ab0's byte): each update 0x0002a960 removes an actor whose room is
-     * not resident and who is more than sqrt(56700) = 238 units from the main actor, unless the actor has this byte
-     * (wstream1); a Hulk out of resident rooms is coop.c's business (fell, stream, leash) */
-    *(uint8_t*)PTR(ch + CH_NEVER_EXPENDABLE) = 1;
-    g_co.p[k].ch = ch;
-    g_co.p[k].down = 0;
-    g_co.p[k].yaw = yaw;
-    g_co.p[k].spawned = 1;
-    return 1;
-}
-
-static void put_back(int k, uint32_t ch, const char* why) {
-    uint32_t mainch = hulk_wasm_coop_player(0), v = rd(VIEW_PTR);
-    float p0[3];
-    if (!mainch || !v || !actor_pos(mainch, p0)) return;
-    const float* m = (const float*)PTR(v + LV_MATRIX);
-    float fx = m[8], fz = m[10], fl = sqrtf(fx * fx + fz * fz);
-    if (!(fl > 1e-3f)) return;
-    float pos[3] = {p0[0] - fx / fl * BEHIND, p0[1] + 1.0f, p0[2] - fz / fl * BEHIND};
-    ff_call_this(FN_SET_POS, ch, 1, A(pos));
-    wf(ch + CH_VELOCITY, 0), wf(ch + CH_VELOCITY + 4, 0), wf(ch + CH_VELOCITY + 8, 0);
-    if (log_level())
-        hulk_coop_logf("hulk: coop: frame %u: player %d put back (%s)\n", SIM->frame, k, why);
-}
-
-/* HULK_COOP_SPREAD=D[:EVERY] (measurements only): every EVERY updates (300) player k is put D units from the main
- * actor, each player in another direction, turning a little each time (streaming and memory under load) */
-static void spread_test(int k, uint32_t ch, const float p0[3], int ok) {
-    static float d = -1;
-    static int every = 300;
-    if (d < 0) {
-        const char* e = getenv("HULK_COOP_SPREAD");
-        d = e ? (float)atof(e) : 0;
-        const char* c = e ? strchr(e, ':') : 0;
-        if (c && atoi(c + 1) > 0) every = atoi(c + 1);
-    }
-    if (!(d > 0) || !ok || SIM->frame % (uint32_t)every) return;
-    float a = (float)k * 2.0943951f + (float)(SIM->frame / (uint32_t)every) * 0.7f;
-    float pos[3] = {p0[0] + d * sinf(a), p0[1] + 3.0f, p0[2] + d * cosf(a)};
-    ff_call_this(FN_SET_POS, ch, 1, A(pos));
-    wf(ch + CH_VELOCITY, 0), wf(ch + CH_VELOCITY + 4, 0), wf(ch + CH_VELOCITY + 8, 0);
-    if (log_level()) {
-        int room = 0, rs = hulk_wasm_stream_room_state(pos, &room);
-        hulk_coop_logf("hulk: coop: frame %u: player %d spread to (%.1f, %.1f, %.1f): room %d state %d\n", SIM->frame, k,
-                (double)pos[0], (double)pos[1], (double)pos[2], room, rs);
-    }
-}
-
-/* (wnet2) Hulk k's player has left the session: the game removes his actor (as a script's am_KillActorByName) */
-static void remove_player(int k) {
-    player* p = &g_co.p[k];
-    if (p->ch && find_actor(name_of(k)) == p->ch) {
-        uint32_t am = actor_mgr();
-        if (am) ff_call_this(FN_KILL_BY_NAME, am, 1, A(name_of(k)));
-        if (log_level()) hulk_coop_logf("hulk: coop: frame %u: player %d removed (left the session)\n", SIM->frame, k);
-    }
-    p->ch = 0, p->down = 0, p->spawned = 0;
-}
-
-static void update_camera(int k, uint32_t ch, float dt) {
-    player* p = &g_co.p[k];
-    uint32_t in = ch + CH_INPUT + IN_STICK1;
-    float sx = rf(in + 8);
-    if (sx > 0.2f || sx < -0.2f) p->yaw = wrap(p->yaw + sx * TURN_RATE * dt);
-    else {
-        float vx = rf(ch + CH_VELOCITY), vz = rf(ch + CH_VELOCITY + 8), sp = sqrtf(vx * vx + vz * vz);
-        if (sp > FOLLOW_SPEED) {
-            float d = wrap(atan2f(vx, vz) - p->yaw), a = dt * FOLLOW;
-            if (a > 1) a = 1;
-            if (d < 2.6f && d > -2.6f) p->yaw = wrap(p->yaw + d * a);   /* (not towards the camera: running at it) */
-        }
-    }
-}
-
-static void players_update(float dt) {
-    uint32_t mainch = hulk_wasm_coop_player(0);
-    if (!mainch) {
-        g_co.settle = 0;
-        return;
-    }
-    if (mainch != g_co.main) {                                  /* a new level (or the first): the extras are gone */
-        g_co.main = mainch;
-        g_co.settle = 0;
-        for (int k = 1; k < MAXP; k++) g_co.p[k].ch = 0, g_co.p[k].down = 0, g_co.p[k].spawned = 0;
-        g_co.main_health = rf(mainch + CH_HEALTH);
-        g_co.calm_t = g_co.clock;
-    }
-    float h = rf(mainch + CH_HEALTH);
-    if (h < g_co.main_health) g_co.calm_t = g_co.clock;
-    g_co.main_health = h;
-    int32_t slot0 = (int32_t)rd(mainch + CH_SLOT);
-    int in_play = slot0 == 0 && game_camera() && rd(mainch + CH_LIFE) == 0;
-    g_co.settle = in_play ? g_co.settle + 1 : 0;
-    float p0[3];
-    int have0 = actor_pos(mainch, p0);
-    int n = coop_n();
-    /* (wcoop3b) a player above the highest one still wanted (slot 2 leaving while slot 1 plays on) is past n: the
-       loop below never saw him, and his Hulk stayed in the world */
-    for (int k = n; k < MAXP; k++)
-        if (g_co.p[k].ch || g_co.p[k].spawned) remove_player(k);
-    for (int k = 1; k < n; k++) {
-        player* p = &g_co.p[k];
-        if (!want(k)) {                                         /* (wnet2) his player left the session: no Hulk */
-            remove_player(k);
-            continue;
-        }
-        if (p->ch && !p->down) {
-            uint32_t found = find_actor(name_of(k));
-            if (found != p->ch || rd(p->ch + CH_LIFE) != 0) {   /* dead, removed */
-                p->down = 1;
-                p->down_t = g_co.clock;
-                if (log_level()) {
-                    float q[3] = {0, 0, 0};
-                    int room = 0, rs = found == p->ch && actor_pos(p->ch, q) ? hulk_wasm_stream_room_state(q, &room) : -2;
-                    hulk_coop_logf("hulk: coop: frame %u: player %d down (%s, life %d; room %d state %d at %.1f %.1f %.1f)\n",
-                            SIM->frame, k, found != p->ch ? "removed" : "dead",
-                            found == p->ch ? (int)rd(p->ch + CH_LIFE) : -1, room, rs, (double)q[0], (double)q[1], (double)q[2]);
-                }
-                if (found != p->ch) p->ch = 0;
-            }
-        }
-        if (p->down && p->ch && find_actor(name_of(k)) != p->ch) p->ch = 0;     /* (removed while down) */
-        if (!p->ch || p->down) {
-            if (g_co.settle < SETTLE || p->ch) continue;        /* (a dying body still in the world: wait) */
-            if (!p->spawned) spawn(k, 0);
-            else if (p->down) {
-                float t = g_co.clock - p->down_t;
-                if ((t >= RESPAWN_MIN && g_co.clock - g_co.calm_t >= CALM) || t >= RESPAWN_MAX) spawn(k, 1);
-            } else
-                spawn(k, 1);
-            continue;
-        }
-        uint32_t ch = p->ch;
-        if (hulk_wasm_skin_reskin(k)) {                         /* (wskin1) a comic's skin: made again with it */
-            remove_player(k);
-            continue;
-        }
-        int32_t want = slot0 >= 0 ? k : -1;                     /* a cutscene takes every Hulk's control */
-        if ((int32_t)rd(ch + CH_SLOT) != want) *(int32_t*)PTR(ch + CH_SLOT) = want;
-        float pk[3];
-        if (in_play && have0 && actor_pos(ch, pk)) {
-            float dx = pk[0] - p0[0], dz = pk[2] - p0[2], leash = leash_units();
-            if (pk[1] < FALL_Y) put_back(k, ch, "fell");
-            else if (dx * dx + dz * dz > leash * leash) put_back(k, ch, "leash");
-            else if (hulk_wasm_stream_put_back(k)) put_back(k, ch, "stream");
-        }
-        spread_test(k, ch, p0, have0 && in_play);
-        update_camera(k, ch, dt);
-        if (log_level() >= 2 && SIM->frame % 30 == 0 && actor_pos(ch, pk))
-            hulk_coop_logf("hulk: coop: frame %u: player %d at (%.1f, %.1f, %.1f) health %.0f yaw %.2f slot %d\n",
-                    SIM->frame, k, (double)pk[0], (double)pk[1], (double)pk[2], (double)rf(ch + CH_HEALTH),
-                    (double)p->yaw, (int)(int32_t)rd(ch + CH_SLOT));
-    }
-}
-
-/* ---------------------------------------------------------------------------------------------- the local view */
-/* put the logic view back as the update left it (the frame's end, and before the next update) */
-void hulk_wasm_coop_view_restore(void) {
-    if (!g_co.view_on) return;
-    g_co.view_on = 0;
-    uint32_t v = rd(VIEW_PTR);
-    if (v && v == g_co.view_obj) memcpy(PTR(v), g_co.view_base, VIEW_SIZE);
-}
-static void view_apply(void) {
-    uint32_t v = rd(VIEW_PTR);
-    if (!v) return;
-    memcpy(g_co.view_base, PTR(v), VIEW_SIZE);                  /* (whatever the view: the same bytes come back) */
-    g_co.view_obj = v;
-    g_co.view_on = 1;
-    int k = g_view;
-    float cam[16];
-    if (k <= 0 || k >= coop_n() || !want(k) || !g_co.p[k].ch || g_co.p[k].down || !game_camera() || !player_camera(k, cam, 1)) return;
-    memcpy(PTR(v + LV_MATRIX), cam, 64);
-    *(uint8_t*)PTR(v + LV_STALE) = 0;
-}
-
-/* (wmap1) the minimap (gfx/minimap.c; picture only, host state): the session's Hulks for the map's draw. Returns the
- * Hulks in the session (0 outside one) and fills ch[k] (his character, 0: none or down), *local (the Hulk this
- * instance's picture follows: g_view when he is up and the game camera is active, else 0, the main actor) and fwd, the
- * forward row of that Hulk's camera as the picture shows it (the logic view's own for the main actor). */
-int hulk_wasm_coop_map_info(uint32_t ch[MAXP], int* local, float fwd[3]) {
-    int n = coop_n();
-    if (n < 2) return 0;
-    for (int k = 0; k < MAXP; k++) ch[k] = k < n ? hulk_wasm_coop_player(k) : 0;
-    uint32_t v = rd(VIEW_PTR);
-    int k = g_view;
-    *local = 0;
-    if (v) memcpy(fwd, PTR(v + LV_MATRIX + 32), 12);
-    if (k > 0 && k < n && want(k) && g_co.p[k].ch && !g_co.p[k].down && game_camera()) {
-        float cam[16];
-        if (player_camera(k, cam, 0)) {
-            *local = k;
-            memcpy(fwd, cam + 8, 12);
-        }
-    }
-    return n;
-}
-
-/* (waudio1) the listener of this instance's Spatial Audio (gfx/audio.c): 1 and the game camera's and the local view's
- * camera-to-world matrices while the picture follows another player's Hulk, whether or not the local camera is in the
- * logic view right now (read only; host state) */
-int hulk_wasm_coop_listen_xform(float game[16], float local[16]) {
-    int k = g_view;
-    uint32_t v = rd(VIEW_PTR);
-    if (!v || k <= 0 || k >= coop_n() || !want(k) || !g_co.p[k].ch || g_co.p[k].down || !game_camera()) return 0;
-    if (g_co.view_on && v == g_co.view_obj && memcmp(g_co.view_base + LV_MATRIX, PTR(v + LV_MATRIX), 64)) {
-        memcpy(game, g_co.view_base + LV_MATRIX, 64);           /* (view_apply put the local camera in) */
-        memcpy(local, PTR(v + LV_MATRIX), 64);
-        return 1;
-    }
-    memcpy(game, PTR(v + LV_MATRIX), 64);
-    return player_camera(k, local, 1);
-}
-
-/* The render function's entry (camera.c's hook on 0x001c3e10) to World::Render's end (draw_distance.c's): the local
- * view is in the logic view only while the world is drawn (wdesync2); the rest of the render function advances the
- * particle generators by the view. It used to go in at the update's end, but CGame's tick (0x00087630) runs the sound and effects
- * managers' update (0x001eb2a0 -> 0x001f22f0) after UpdateSimulation, which reads the logic view and draws from the
- * gameplay RNG (0x4e5ad0) and pure3d's particle generators (0x554be4) by what it sees: with each peer's picture on its
- * own Hulk, a host sprinting off parted the peers' particle generators (coop:9000:2, "desync" at 4440) and then their
- * gameplay RNG (3 peers, ~4,500-7,000). What the render function itself leaves in game state is put right below
- * (wdesync3: the particle generators, the view's frustum, World::Render's culled branch); still view-dependent: the
- * poses evaluated while drawing (docs/multiplayer.md "Local view"). HULK_COOP_RNG_LOG=1 logs a frame whose drawing moved the gameplay RNG while
- * a local view was in (=2: the particle generators too, which the world's drawing moves by itself). */
-static uint8_t g_rng_seen[8 + 40];
-static int rng_log(void) {
-    static int l = -1;
-    if (l < 0) l = getenv("HULK_COOP_RNG_LOG") ? atoi(getenv("HULK_COOP_RNG_LOG")) : 0;
-    return l;
-}
-void hulk_wasm_coop_render_begin(void) {
-    if (coop_n() < 2) return;
-    view_apply();
-    if (rng_log()) memcpy(g_rng_seen, PTR(0x004e5ad0u), 8), memcpy(g_rng_seen + 8, PTR(0x00554be4u), 40);
-}
-void hulk_wasm_coop_render_end(void) {
-    int l = g_co.view_on ? rng_log() : 0;
-    if (l && memcmp(g_rng_seen, PTR(0x004e5ad0u), 8))
-        fprintf(stderr, "hulk: coop-view: frame %u: the world's drawing moved the gameplay RNG (local view %d)\n",
-                SIM->frame, g_view);
-    else if (l >= 2 && memcmp(g_rng_seen + 8, PTR(0x00554be4u), 40))
-        fprintf(stderr, "hulk: coop-view: frame %u: the world's drawing moved the particle generators (local view %d)\n",
-                SIM->frame, g_view);
-    hulk_wasm_coop_view_restore();
-}
-/* (wdesync3) In a session nothing a peer's own picture does may stay in the simulation's state. Two things the
- * render function leaves behind are put right here (camera.c calls these around it, draw_distance.c at World::Render's
- * end); docs/multiplayer.md "Local view".
- *
- * The logic view's frustum: the CameraState at the view's +0 (built by 0x001c1f30 from the view's matrix, field of
- * view and planes +0x5c..+0x68 whenever the view's built byte +0x6c is 0) is the one the simulation culls by too (the
- * visibility test 0x001c4010 of the props' streaming 0x001e6390, the vehicles' update 0x00084c40 and the AI; the
- * vehicle spawner's road check 0x0007c5b0 reads its planes directly, never asking whether they are built). The render
- * function builds it from the picture's camera (a guest's local view, traversal.c's pull-back, camera.c's own), and
- * the view's bytes coming back leave it so. Once the view is back, the frustum is built again from the view's own
- * bytes, on every peer (the same bytes give the same frustum), as the original's render leaves it built from the game
- * camera. */
-void hulk_wasm_coop_ctx_rebuild(void) {
-    if (!hulk_net_mask()) return;
-    uint32_t v = rd(VIEW_PTR);
-    if (!v || !rd(v)) return;
-    ff_call_this(0x001c1f30u, rd(v), 5, v + LV_MATRIX, rd(v + 0x5c), rd(v + 0x60), rd(v + 0x64), rd(v + 0x68));
-}
-/* pure3d's particle generators (0x554be4, 40 bytes: the six in a row): each peer draws the particle systems its own
- * picture sees, and drawing one steps the generators, so with each guest's picture on his own Hulk the peers'
- * generators parted (coop-sprint:12000:3: "PARTICLE" at 3,840 on every run). While the render function runs the
- * generators hold this peer's own state (host state, carried on from frame to frame: what is drawn may differ), and
- * the shared one, which only the simulation steps, comes back after it. */
-#define PRNG_ADDR 0x00554be4u
-#define PRNG_BYTES 40
-static uint8_t g_prng_mine[PRNG_BYTES], g_prng_shared[PRNG_BYTES];
-static int g_prng_in, g_prng_have;
-void hulk_wasm_coop_prng_begin(void) {
-    if (!hulk_net_mask()) return;
-    memcpy(g_prng_shared, PTR(PRNG_ADDR), PRNG_BYTES);
-    if (!g_prng_have) memcpy(g_prng_mine, g_prng_shared, PRNG_BYTES), g_prng_have = 1;
-    memcpy(PTR(PRNG_ADDR), g_prng_mine, PRNG_BYTES);
-    g_prng_in = 1;
-}
-void hulk_wasm_coop_prng_end(void) {
-    if (!g_prng_in) return;
-    g_prng_in = 0;
-    memcpy(g_prng_mine, PTR(PRNG_ADDR), PRNG_BYTES);
-    memcpy(PTR(PRNG_ADDR), g_prng_shared, PRNG_BYTES);
-}
-/* World::Render's culled branch 0x001c4b20 (an active Render::Object out of the picture: its fade blend at +0x80 jumps
- * to its target +0x84, the rate +0x88 goes to 0, +0xac counts) is game state the props' streaming 0x001e6390 reads: a
- * prop whose fade has run out is deinstanced. Taken by each peer's own picture, peers instanced and freed other props
- * (the Prop heap's chunks parted ~50 frames into a far-apart sprint; coop-sprint:12000:3, MISPREDICT=5, desynced at
- * 5,460 on mac2). So in a session the branch is put off while World::Render runs (the entry hook below, tools/
- * wasm_port.py GFX_APP_HOOKS) and, once the view and its frustum are back, every active object on World::Render's list
- * (its +0x138, count +0x538, active byte +0xa8) whose sphere (0x001c4b50) the game camera's frustum (the view's own
- * test 0x001c4010) does not see takes it, on every peer alike. The picture is drawn by its own camera as before. */
-static int g_cull_defer;
-void ffgo_001c4b20(uint32_t, uint32_t, void*, void*);
-void ffh_hulk_app_coop_cull(uint32_t ecx, uint32_t edx, void* st, void* rb) {
-    if (g_cull_defer) return;
-    ffgo_001c4b20(ecx, edx, st, rb);
-}
-void hulk_wasm_coop_cull_begin(void) { g_cull_defer = hulk_net_mask() != 0; }
-void hulk_wasm_coop_pose_restore(int end);
-static uint32_t g_pose_hold;
-void hulk_wasm_coop_cull_end(uint32_t mgr) {
-    hulk_wasm_coop_pose_restore(0);             /* (wdesync4: the drawing's poses back first; the culling's own stay) */
-    if (!g_cull_defer) return;
-    uint32_t hold = g_pose_hold;
-    g_pose_hold = 0;
-    g_cull_defer = 0;
-    uint32_t v = rd(VIEW_PTR), n = rd(mgr + 0x538);
-    if (!v || n > 0x100) {
-        g_pose_hold = hold;
-        return;
-    }
-    static float sph[4];
-    for (uint32_t i = 0; i < n; i++) {
-        uint32_t m = rd(mgr + 0x138 + 4 * i);
-        if (!m || !*(uint8_t*)PTR(m + 0xa8)) continue;
-        memset(sph, 0, sizeof sph);
-        ff_call_this(0x001c4b50u, m, 1, A(sph));
-        if (!(ff_call_this(0x001c4010u, v, 1, A(sph)) & 0xff)) ff_call_this(0x001c4b20u, m, 0);
-    }
-    g_pose_hold = hold;
-}
-/* (wdesync4) Poses. A pure3d::Pose (+0x0c bones; +0x10 n*16 and +0x14 n*64 the local pose in two forms, +0x18 n*16
- * (optional) and +0x1c n*64 the world pose; +0x20/+0x22/+0x23 dirty flags, +0x24 a count of evaluations) is evaluated
- * by 0x00284820 (its inlined twins 0x00284860 / 0x002848b0 read a bone after it): each of its four steps runs only when
- * its flag is set, so an evaluation is a pure function of the local pose, but drawing evaluates what each peer's own
- * picture draws (PolySkin::vfunc_8 0x002b7900, the composite drawables, the shadow skins) and the simulation reads the
- * world pose later (the culling sphere 0x001c4b50 of the deferred culled branch, attachments, physics). With each
- * guest's picture on his own Hulk the peers' poses (Persistent heap) parted. The actors' poses (CCharacter +0x120) are
- * already clean when drawn (the simulation evaluates them: a far-apart sprint's drawing found none of them dirty), so
- * the drawing changes their count and each PolySkin's bone list (+0x58: 64-byte matrices from +8 to +0xc, filled from
- * the pose by its display); the poses it does evaluate (0..17 a frame) are props' and other drawables'. PolySkin's
- * +0x6c / +0x70 (slot 6 called with (0, 1) before the pose) were null on every PolySkin drawn there. So in a session,
- * while the render function runs, every pose an evaluation touches and every bone list a PolySkin's display fills is
- * saved first and put back after the drawing (World::Render's end, before the deferred culling, whose own evaluations
- * stay; the render function's end): the drawing leaves no pose state behind, on every peer alike (frame-end snapshots
- * of a far-apart 3-peer sprint: every pose's words and arrays agree; before, the counts and the bone lists differed).
- * Still each peer's own: the shadow skins' caches and volumes (ShadowSkinImpl::vfunc_6 0x002b6f30 -> 0x002b57d0, the
- * Persistent heap's ShadowMesh vertices) and the Rendering heap's display lists, written only by the drawing.
- * Host state: the saves live only during one render function. */
-#define POSE_SAVES 512
-#define POSE_POOL (4u << 20)
-static struct { uint32_t addr, n, at; } g_psave[POSE_SAVES];
-static uint8_t* g_ppool;
-static uint32_t g_pn, g_pused, g_pose_full;
-static void psave(uint32_t addr, uint32_t n) {
-    if (!addr || !n || n > (1u << 20)) return;
-    for (uint32_t i = 0; i < g_pn; i++)
-        if (g_psave[i].addr == addr) return;
-    if (!g_ppool) g_ppool = malloc(POSE_POOL);
-    if (!g_ppool || g_pn == POSE_SAVES || g_pused + n > POSE_POOL) {
-        g_pose_full++;
-        return;
-    }
-    g_psave[g_pn].addr = addr, g_psave[g_pn].n = n, g_psave[g_pn].at = g_pused;
-    memcpy(g_ppool + g_pused, PTR(addr), n);
-    g_pused += (n + 3) & ~3u, g_pn++;
-}
-static void pose_save(uint32_t pose) {
-    uint32_t n = pose ? rd(pose + 0xc) : 0;
-    if (!n || n > 512) return;
-    psave(pose + 0x20, 8);
-    psave(rd(pose + 0x10), n * 16);
-    psave(rd(pose + 0x14), n * 64);
-    psave(rd(pose + 0x18), n * 16);
-    psave(rd(pose + 0x1c), n * 64);
-}
-void hulk_wasm_coop_pose_begin(void) { g_pose_hold = hulk_net_mask() != 0, g_pn = g_pused = 0; }
-/* the drawing's pose state back (World::Render's end; the render function's end, which also stops the saving) */
-void hulk_wasm_coop_pose_restore(int end) {
-    for (uint32_t i = g_pn; i-- > 0;) memcpy(PTR(g_psave[i].addr), g_ppool + g_psave[i].at, g_psave[i].n);
-    if (g_pose_full && log_level() >= 1) fprintf(stderr, "hulk: coop: frame %u: %u pose saves did not fit\n",
-                                                 SIM->frame, g_pose_full);
-    g_pn = g_pused = g_pose_full = 0;
-    if (end) g_pose_hold = 0;
-}
-void ffgo_00284820(uint32_t, uint32_t, void*, void*);
-void ffgo_00284860(uint32_t, uint32_t, void*, void*);
-void ffgo_002848b0(uint32_t, uint32_t, void*, void*);
-void ffh_hulk_app_coop_pose(uint32_t ecx, uint32_t edx, void* st, void* rb) {
-    if (g_pose_hold) pose_save(ecx);
-    ffgo_00284820(ecx, edx, st, rb);
-}
-void ffh_hulk_app_coop_pose_bone(uint32_t ecx, uint32_t edx, void* st, void* rb) {
-    if (g_pose_hold) pose_save(ecx);
-    ffgo_00284860(ecx, edx, st, rb);
-}
-void ffh_hulk_app_coop_pose_bone2(uint32_t ecx, uint32_t edx, void* st, void* rb) {
-    if (g_pose_hold) pose_save(ecx);
-    ffgo_002848b0(ecx, edx, st, rb);
-}
-/* PolySkin::vfunc_8 (skins.c's hook calls this first): its bone list and its pose */
-void hulk_wasm_coop_pose_skin(uint32_t ps) {
-    if (!g_pose_hold || !ps) return;
-    uint32_t bl = rd(ps + 0x58), a = rd(bl + 8), b = rd(bl + 0xc);
-    if (bl && a && b > a && b - a <= 512 * 64) psave(a, b - a);
-    pose_save(rd(ps + 0x60));
-}
-/* (wdesync4) two more parts of a session's digest (netplay.c, at GameClock::Update's entry with the replay probe's
- * tags; sessions only, so replays and faithful runs are unchanged): the props, CSPManager's instanced smart props (the
- * World's +0x0c: +0x1e620 a list of 128, +0x1e820 its count; each prop's address, vftable, state +0x40, hit points
- * +0x108 and place, its scene node +0xa0 -> +0x10 matrix +0x40), and the poses, every Hulk's bone matrices (CCharacter
- * +0x120's local +0x14 and world +0x1c, 64 bytes a bone). A prop instanced on one peer only or a pose drawn into one
- * peer's state shows here at once, before it reaches the actors. */
-static uint32_t dig_words(uint32_t h, const void* p, uint32_t n) {
-    const uint32_t* w = (const uint32_t*)p;
-    for (uint32_t i = 0; i < n / 4; i++) h = (h ^ w[i]) * 0x01000193u;
-    return h;
-}
-void hulk_wasm_coop_digest_extra(uint32_t out[2]) {
-    uint32_t w = rd(WORLD_PTR), spm = w ? rd(w + 0x0c) : 0, h = 0x811c9dc5u;
-    uint32_t n = spm ? rd(spm + 0x1e820) : 0;
-    if (n > 128) n = 128;
-    h = dig_words(h, &n, 4);
-    for (uint32_t i = 0; i < n; i++) {
-        uint32_t pr = rd(spm + 0x1e620 + 4 * i), v[4] = {pr, rd(pr), pr ? rd(pr + 0x40) : 0, pr ? rd(pr + 0x108) : 0};
-        h = dig_words(h, v, sizeof v);
-        uint32_t pi = pr ? rd(pr + 0xa0) : 0, m0 = pi ? rd(pi + 0x10) : 0;
-        if (m0 >= XBE_BASE) h = dig_words(h, PTR(m0 + 0x40), 12);
-    }
-    out[0] = h;
-    h = 0x811c9dc5u;
-    for (int k = 0; k < MAXP; k++) {
-        uint32_t ch = hulk_wasm_coop_player(k), pose = ch ? rd(ch + 0x120) : 0, b = pose ? rd(pose + 0xc) : 0;
-        h = dig_words(h, &b, 4);
-        if (!b || b > 512) continue;
-        if (rd(pose + 0x14)) h = dig_words(h, PTR(rd(pose + 0x14)), b * 64);
-        if (rd(pose + 0x1c)) h = dig_words(h, PTR(rd(pose + 0x1c)), b * 64);
-    }
-    out[1] = h;
-}
-/* (wdesync4) Particle systems. An effect's particle controller (pure3d::ParticleController) only gathers time in the
- * simulation (slot 6 0x002a6fd0: +0x4c += dt x rate, from the effect manager's update through CompositeDrawable /
- * ParticleSystem slot 6); its emitters and its frame time advance by that time only when it is drawn (slot 7
- * 0x002a7150: frame time +0x34, every emitter's update, +0x4c back to 0). Yet the simulation decides by them when an
- * effect is over (CompositeDrawable slot 7 -> ParticleSystem slot 7 -> the controller's slot 22 0x002a71d0: frame time at
- * its end and no live particles) and frees it: with each peer drawing what its own picture sees, the peers freed effects
- * a frame or more apart and the Effect heap (5) parted (a far-apart 3-peer sprint, lockstep: 3,200-5,500). So in a
- * session the controller advances (its own slot 7) right after gathering its time in the simulation, on every peer
- * alike, from the shared particle generators; the drawing then finds nothing gathered. */
-void ffgo_002a6fd0(uint32_t, uint32_t, void*, void*);
-int hulk_wasm_rendering(void);                 /* camera.c */
-void ffh_hulk_app_coop_particles(uint32_t ecx, uint32_t edx, void* st, void* rb) {
-    ffgo_002a6fd0(ecx, edx, st, rb);
-    if (!ecx || !hulk_net_mask() || hulk_wasm_rendering()) return;
-    uint32_t vt = rd(ecx), adv = vt ? rd(vt + 7 * 4) : 0;
-    if (adv) ff_call_this(adv, ecx, 0);
-}
-void hulk_wasm_coop_pre_update(void) { hulk_wasm_coop_view_restore(); }
-/* ------------------------------------------------------------------------------- the multi-Hulk rules (wdesync3)
- * The simulation's culling and its spawning and despawning asked about one Hulk (the main actor) and one camera (the
- * game camera, the host's). With co-op Hulks (an online session or the developer's local ones) every Hulk counts, by
- * each one's place and camera at the end of the last update (hulks_note; game state, so every peer decides alike):
- *   - an object counts as seen when any Hulk's camera sees it (the view's visibility test 0x001c4010: the props'
- *     streaming, the vehicles' update, the AI, the deferred culled branch above);
- *   - the ambient and actor despawn distances (vehicles 0x0007efc0, pedestrians 0x00080900, cows 0x0007ee10, expendable
- *     actors 0x0002a960) and the props' streaming distance (0x001e6390, wdesync4) are to the nearest Hulk
- *     (hulk_coop_nearest_hulk, called by those blocks' wasm builds: include/compat/hulk_coop.h);
- *   - the spawners (vehicles 0x0007e680, cows 0x0007e740, pedestrians 0x00080820) take the Hulks in turn: while one runs
- *     for Hulk k the actor manager's main actor is his and the logic view (with its frustum) his camera;
- *   - a throw (PropThrowAction::vfunc_4 0x001841a0) aims by the thrower's own camera.
- * Picture-only state (what each peer draws) stays each peer's own. One Hulk: every rule passes straight through. */
-static uint32_t g_rule_n[5];              /* (HULK_COOP_LOG=2: host-state counts) seen by another Hulk, spawns for
-                                           an extra Hulk, throws by one, despawn checks moved to another Hulk */
-static void hulks_note(void) {
-    int n = coop_n();
-    if (n >= 2 && log_level() >= 2 && SIM->frame % 600 == 0)
-        fprintf(stderr, "hulk: coop rules: frame %u: seen by another Hulk %u, spawns for an extra Hulk %u, throws %u, "
-                "distances to an extra Hulk %u\n", SIM->frame, g_rule_n[0], g_rule_n[1], g_rule_n[2], g_rule_n[3]);
-    uint32_t v = rd(VIEW_PTR);
-    for (int k = 0; k < MAXP; k++) {
-        uint32_t ch = k < n ? hulk_wasm_coop_player(k) : 0;
-        g_co.h_ok[k] = ch && n >= 2 && actor_pos(ch, g_co.h_pos[k]);
-        if (k == 0) {
-            g_co.cam_ok[0] = g_co.h_ok[0] && v;
-            if (v) memcpy(g_co.cam[0], PTR(v + LV_MATRIX), 64);
-        } else {
-            g_co.cam_ok[k] = g_co.h_ok[k] && v && game_camera() && player_camera(k, g_co.cam[k], 1);
-        }
-    }
-}
-/* the Hulk nearest (horizontally) to POS: his place in OUT, 1; 0 without co-op Hulks (the block keeps its main actor) */
-int hulk_coop_nearest_hulk(const float* pos, float* out) {
-    int best = -1;
-    float bd = 0;
-    for (int k = 0; k < MAXP; k++) {
-        if (!g_co.h_ok[k]) continue;
-        float dx = g_co.h_pos[k][0] - pos[0], dz = g_co.h_pos[k][2] - pos[2], d = dx * dx + dz * dz;
-        if (best < 0 || d < bd) best = k, bd = d;
-    }
-    if (best < 0) return 0;
-    if (best > 0) g_rule_n[3]++;
-    memcpy(out, g_co.h_pos[best], 12);
-    return 1;
-}
-/* whether camera K (camera-to-world rows: right, up, forward, place) sees the sphere S (x, y, z, radius): its field of
- * view is the logic view's (+0x5c, the whole angle) with the picture's 4:3, out to 400 units; generous by the radius */
-static int cam_sees(int k, const float* s) {
-    const float* m = g_co.cam[k];
-    uint32_t v = rd(VIEW_PTR);
-    float fov = v ? rf(v + LV_FOV) : 1.2f;
-    if (!(fov > 0.1f && fov < 3.0f)) fov = 1.2f;
-    float d[3] = {s[0] - m[12], s[1] - m[13], s[2] - m[14]}, r = s[3] > 0 ? s[3] : 0;
-    float x = d[0] * m[0] + d[1] * m[1] + d[2] * m[2];
-    float y = d[0] * m[4] + d[1] * m[5] + d[2] * m[6];
-    float z = d[0] * m[8] + d[1] * m[9] + d[2] * m[10];
-    float tx = tanf(fov * 0.5f), ty = tx * 0.75f;
-    if (z + r < 0.1f || z - r > 400.0f) return 0;
-    return fabsf(x) - r * 1.25f <= z * tx && fabsf(y) - r * 1.25f <= z * ty;
-}
-void ffgo_001c4010(uint32_t, uint32_t, void*, void*);
-void ffh_hulk_app_coop_vis(uint32_t ecx, uint32_t edx, void* st, void* rb) {
-    uint32_t sp = ARG(0);
-    ffgo_001c4010(ecx, edx, st, rb);
-    if ((*(uint32_t*)rb & 0xff) || g_co.view_on || coop_n() < 2 || !sp) return;
-    for (int k = 1; k < MAXP; k++)
-        if (g_co.cam_ok[k] && cam_sees(k, (const float*)PTR(sp))) {
-            g_rule_n[0]++;
-            RET(1);
-            return;
-        }
-}
-/* a spawner's call for the next Hulk in turn */
-static void focus_call(void (*orig)(uint32_t, uint32_t, void*, void*), uint32_t ecx, uint32_t edx, void* st, void* rb) {
-    int n = coop_n(), k = n >= 2 ? (int)(g_co.focus++ % (uint32_t)n) : 0;
-    uint32_t am = actor_mgr(), v = rd(VIEW_PTR), ch = k ? hulk_wasm_coop_player(k) : 0;
-    if (!k || !ch || !am || !v || !g_co.cam_ok[k] || g_co.view_on) {
-        orig(ecx, edx, st, rb);
-        return;
-    }
-    uint8_t keep[VIEW_SIZE];
-    uint32_t mainch = rd(am + 0x124);
-    memcpy(keep, PTR(v), VIEW_SIZE);
-    memcpy(PTR(v + LV_MATRIX), g_co.cam[k], 64);
-    if (rd(v)) ff_call_this(0x001c1f30u, rd(v), 5, v + LV_MATRIX, rd(v + 0x5c), rd(v + 0x60), rd(v + 0x64), rd(v + 0x68));
-    *(uint32_t*)PTR(am + 0x124) = ch;
-    g_rule_n[1]++;
-    orig(ecx, edx, st, rb);
-    *(uint32_t*)PTR(am + 0x124) = mainch;
-    memcpy(PTR(v), keep, VIEW_SIZE);
-    if (rd(v)) ff_call_this(0x001c1f30u, rd(v), 5, v + LV_MATRIX, rd(v + 0x5c), rd(v + 0x60), rd(v + 0x64), rd(v + 0x68));
-}
-void ffgo_0007e680(uint32_t, uint32_t, void*, void*);
-void ffgo_0007e740(uint32_t, uint32_t, void*, void*);
-void ffgo_00080820(uint32_t, uint32_t, void*, void*);
-void ffh_hulk_app_coop_spawn_cars(uint32_t ecx, uint32_t edx, void* st, void* rb) { focus_call(ffgo_0007e680, ecx, edx, st, rb); }
-void ffh_hulk_app_coop_spawn_cows(uint32_t ecx, uint32_t edx, void* st, void* rb) { focus_call(ffgo_0007e740, ecx, edx, st, rb); }
-void ffh_hulk_app_coop_spawn_peds(uint32_t ecx, uint32_t edx, void* st, void* rb) { focus_call(ffgo_00080820, ecx, edx, st, rb); }
-/* a throw by an extra Hulk aims along his own camera (the original adds the logic view's forward row, +0x3c) */
-void ffgo_001841a0(uint32_t, uint32_t, void*, void*);
-void ffh_hulk_app_coop_throw(uint32_t ecx, uint32_t edx, void* st, void* rb) {
-    int k = 0, n = coop_n();
-    uint32_t v = rd(VIEW_PTR);
-    if (n >= 2 && v && !g_co.view_on) {
-        uint32_t ctx = rd(ecx + 0x20) ? ff_call_this(FN_OWNER_CTX, rd(ecx + 0x20), 0) : 0;
-        uint32_t ch = ctx ? ff_call_this(FN_CTX_CHAR, ctx, 0) : 0;
-        for (int j = 1; j < n; j++)
-            if (ch && ch == g_co.p[j].ch && !g_co.p[j].down && g_co.cam_ok[j]) k = j;
-    }
-    if (!k) {
-        ffgo_001841a0(ecx, edx, st, rb);
-        return;
-    }
-    float keep[16];
-    g_rule_n[2]++;
-    memcpy(keep, PTR(v + LV_MATRIX), 64);
-    memcpy(PTR(v + LV_MATRIX), g_co.cam[k], 48);                /* (his orientation; the place stays) */
-    ffgo_001841a0(ecx, edx, st, rb);
-    memcpy(PTR(v + LV_MATRIX), keep, 64);
-}
-void hulk_wasm_coop_update(int kind, float dt) {
-    if (coop_n() < 2) {                                         /* (the last guest left: his Hulk goes too) */
-        for (int k = 1; k < MAXP; k++)
-            if (g_co.p[k].ch && kind != 6 && kind != 7) remove_player(k);
-        hulks_note();
-        return;
-    }
-    int advance = kind != 6 && kind != 7;
-    if (advance && dt > 0 && dt < 1) g_co.clock += dt;
-    if (advance) players_update(dt > 0 && dt < 1 ? dt : 0);
-    hulks_note();
-}
+diff --git a/docs/journal.md b/docs/journal.md
+index 6dc04cb71..5ec64f1a0 100644
+--- a/docs/journal.md
++++ b/docs/journal.md
+@@ -4837,3 +4837,15 @@ queue shots, the player's settings, TAA, 1280x960):
+   invisible on the host, before and after this change. That is the invisible-Hulk bug the wvis lane has (coop.c wvis2:
+   the bone lists put back at World::Render's end, before pure3d flushes its display lists); the player's Linux guest sees
+   the same. Verify the skins with that fix in: shots of both peers' own Hulks.
++
++## 2026-12-01 wmap1: the minimap in co-op (own camera, own centre, a coloured blip per partner)
++
++- The map (0x000c8850) reads the logic view's forward row and the "hulk" mark's centre: the main actor's on every peer.
++  Entry hook gfx/minimap.c swaps in the local player's camera, centre and icon for the draw and adds a tinted id-0 shot
++  per other Hulk, restoring game memory at its end; the tint is a second generic-combiner stage (subtract the current colour
++  from the texture factor) on the icon's `c4.0.2a4.0.2r1` quad, applied at prepare_pipeline (the key is resolved there, not
++  at submit). The generic combiner reads its stages from frag[6+2i], not from the key string.
++- A tint set by the id-0 heading call leaked onto id 1's icon (the shot order is ... 2, 0, 1): cleared at the next icon's
++  position call. `HULK_COOP_FROM` + `developer=1,dev_coop_local=2` gives a Metal city scene with two Hulks and a minimap;
++  without `developer=1` the pinned `dev_coop_local` stays 1.
++- Jobs: view 1 115492, host view 115495, control (HULK_MAP_OFF) 115494, play3 to 60,000 vs control 115503 identical.
+diff --git a/docs/multiplayer.md b/docs/multiplayer.md
+index 4cca9ea58..6783c00a5 100644
+--- a/docs/multiplayer.md
++++ b/docs/multiplayer.md
+@@ -827,7 +827,7 @@ same update on every instance because it depends only on game state.
+ - **Skins and tints (6.5):** per-player skins done in section 20 (wskin1); the tint of a forced skin's extra copies
+   too (wskin2: the runner draws an extra Hulk who wears player 0's skin with a tint of his own, knowing his draws by
+   their bone matrices).
+-- **One-player notions left:** the HUD, minimap, rumble and audio listener follow the main actor (P0) on every instance;
++- **One-player notions left:** the HUD, rumble and audio listener follow the main actor (P0) on every instance (the minimap is each peer's own since section 25);
+   attack tokens and the scripts' known-player positions mean the main actor; traversal.c's charge sprint follows one
+   character (two players sprinting at once share its state).
+ - **Heap:** each extra Hulk is a full CCharacter and its components on the game heap; the cost on a full city level is
+@@ -1712,3 +1712,35 @@ minutes of converging. Nothing of it is game state: not in the snapshot's game r
+ `ff_probe_digest`. Test knobs: `HULK_WEATHER_SHOT=S,...` (a shot at the first present whose game clock reaches S: the
+ same frame on every peer) and `HULK_COOP_TEST_VIEW=k` (a guest's picture follows Hulk k). coop_loop.sh checks that
+ every guest of the toy takes the host's seed.
++
++## 25. The minimap in co-op (wmap1, 2026-12-01)
++
++Two reports from a guest: the minimap turned with the host's camera, and the other player had no blip. The HUD's map
++(`CHudMap`, drawn by `Marker::FUN_000c8850` 0x000c8850 from `HUDOverlay`'s render) reads the logic view's forward row
++(the game camera, the main actor's), is centred by 0x000c9810 on the "hulk" mark (0x000c9720 stores the centre in +0x38 /
+++0x3c) and draws one Hulk icon, the shots' id 0 (the shot table is at +0x258: 128 entries of 0x40 bytes, the icon's map
++point at +0x10, its heading at +0x18). All of it is the main actor's, so every peer's map followed the host.
++
++`gfx/minimap.c` (an entry hook on 0x000c8850, picture only, host state): while the original draws, in a session
++(`hulk_wasm_coop_map_info`, coop.c: the Hulks up, the local one, his camera's forward row) the logic view's forward row is
++this peer's own camera, the map's centre is his Hulk (0x000c9720), the id-0 icon is his (position by 0x000c9460, heading
++as 0x000c9810 builds it: facing 0x00035550 turned by 0x0022bab0(4.712389)), and each other Hulk gets one more id-0 shot in
++a free slot. Everything is put back byte for byte when the draw returns (game memory is the original's at every other
++moment, so snapshots, hashes and rollbacks see nothing). The extra icons are tinted (player 0 pink, 1 purple, 2 orange; a
++peer's own icon keeps the game's green): a site hook on the heading matrix call (0x0022cd50, once per id-0 icon, in shot
++order) names the icon about to be drawn, a second on 0x00293d00 (the position call before every icon) takes the tint off
++again so the icons drawn after id 0 (the shot order ends 2, 0, 1) stay green or red. `gfx.c` passes each packet drawn
++while the map is, at prepare and at submit, through `minimap_pkt.cpp`: the icon is an unlit quad (combiner
++`c4.0.2a4.0.2r1`: texture x diffuse, a green ring round a black glyph), and the packet gets a second stage in the generic
++combiner (frag[8] / frag[9]: D3D op 10, subtract, the texture factor minus the current colour, `forceGeneric`; the
++factor in frag[3]): fill and glyph come out as the tint, the ring as its saturated form, the rim black. A partner at the
++map's edge sits on the rim, as the game's own off-map icons do. Faithful runs and a session of one never take the hook's
++path. `HULK_MAP_LOG=1|2` (every 300th frame: the draw's players; 2 the icons' packets), `HULK_MAP_OFF=1` (the original's map).
++
++Tests (Metal, play3 replay with `HULK_SETTINGS=remastered=1,developer=1,dev_coop_local=2 HULK_COOP_FROM=38000`, shots at
++38,500..44,000; the guest's camera stays where it spawned while the host's follows the recording, so the maps differ):
++view 1 with the change (job 115492), view 0 (115495), view 1 with `HULK_MAP_OFF=1` as the control (115494). The control
++rotates with the host and is centred on him; with the change the view-1 map turns with the guest's camera and is centred
++on the grey Hulk, a pink blip is the host, and the host's own view shows a purple blip for player 1. play3 to 60,000
++against a control build (115496): records identical (115503). Not seen on an online session: the new game's tutorial has
++no minimap (`coop:9000:2` with Metal peers, 115497, drew none, and failed on "Hulk not spawned", unrelated to the map).
+diff --git a/src/platform/wasm/gfx/coop.c b/src/platform/wasm/gfx/coop.c
+index a6e925939..6a7d9bce4 100644
+--- a/src/platform/wasm/gfx/coop.c
++++ b/src/platform/wasm/gfx/coop.c
+@@ -627,6 +627,28 @@ static void view_apply(void) {
+     *(uint8_t*)PTR(v + LV_STALE) = 0;
+ }
+ 
++/* (wmap1) the minimap (gfx/minimap.c; picture only, host state): the session's Hulks for the map's draw. Returns the
++ * Hulks in the session (0 outside one) and fills ch[k] (his character, 0: none or down), *local (the Hulk this
++ * instance's picture follows: g_view when he is up and the game camera is active, else 0, the main actor) and fwd, the
++ * forward row of that Hulk's camera as the picture shows it (the logic view's own for the main actor). */
++int hulk_wasm_coop_map_info(uint32_t ch[MAXP], int* local, float fwd[3]) {
++    int n = coop_n();
++    if (n < 2) return 0;
++    for (int k = 0; k < MAXP; k++) ch[k] = k < n ? hulk_wasm_coop_player(k) : 0;
++    uint32_t v = rd(VIEW_PTR);
++    int k = g_view;
++    *local = 0;
++    if (v) memcpy(fwd, PTR(v + LV_MATRIX + 32), 12);
++    if (k > 0 && k < n && want(k) && g_co.p[k].ch && !g_co.p[k].down && game_camera()) {
++        float cam[16];
++        if (player_camera(k, cam, 0)) {
++            *local = k;
++            memcpy(fwd, cam + 8, 12);
++        }
++    }
++    return n;
++}
++
+ /* (waudio1) the listener of this instance's Spatial Audio (gfx/audio.c): 1 and the game camera's and the local view's
+  * camera-to-world matrices while the picture follows another player's Hulk, whether or not the local camera is in the
+  * logic view right now (read only; host state) */
+diff --git a/src/platform/wasm/gfx/gfx.c b/src/platform/wasm/gfx/gfx.c
+index 2e508b702..98b57e4b6 100644
+--- a/src/platform/wasm/gfx/gfx.c
++++ b/src/platform/wasm/gfx/gfx.c
+@@ -444,11 +444,18 @@ uint32_t hulk_gfx_sink_create_query(void) {
+ /* (wroll3) frames played again after a rollback (ring.c ff_ring_resim) reach the runner with no pass, draw, effect,
+  * copy, present or frame: the picture stays on the last frame shown until the frontier's. Resources (textures,
+  * buffers, targets, queries) and the pipeline answers still go: they are the front end's state */
++/* minimap.c / minimap_pkt.cpp (wmap1): while the minimap is drawn, each draw packet goes through the tint of its icon */
++extern int hulk_gfx_map_scope;
++extern uint32_t hulk_gfx_map_tint;
++void hulk_wasm_map_packet(void* p, uint32_t tint, int submit);
+ void hulk_gfx_sink_set_pass(const void* p) { if (!ff_ring_resim()) gi_set_pass(p); }
+ void hulk_gfx_sink_copy_frame(uint32_t pass, const void* dst) { if (!ff_ring_resim()) gi_copy_frame(pass, dst); }
+ uint32_t hulk_gfx_sink_draw_resources(void) { return gi_draw_resources(); }
+ uint32_t hulk_gfx_sink_has_vertex_program(uint32_t vp) { return gi_has_vertex_program(vp); }
+-uint32_t hulk_gfx_sink_prepare_pipeline(void* p) { return gi_prepare_pipeline(p); }
++uint32_t hulk_gfx_sink_prepare_pipeline(void* p) {
++    if (hulk_gfx_map_scope && hulk_gfx_map_tint) hulk_wasm_map_packet(p, hulk_gfx_map_tint, 0);   /* (the key before its program) */
++    return gi_prepare_pipeline(p);
++}
+ /* hud_prompt.c (Brief Move Prompts, wprompt1): while set, the draws the game's front end submits stay in the module
+  * (the front end did all its work; only the picture lacks them) */
+ extern int hulk_gfx_drop_draws;
+@@ -463,6 +470,7 @@ void hulk_gfx_sink_submit_draw(const void* p) {
+     uint32_t vp;
+     memcpy(&vp, (const char*)p + PKT_VERTEX_PROGRAM, 4);
+     if (hulk_gfx_skin_tag && (vp == 1 || vp == 2)) memcpy((char*)p + PKT_INSTANCE, &hulk_gfx_skin_tag, 8);
++    if (hulk_gfx_map_scope) hulk_wasm_map_packet((void*)p, hulk_gfx_map_tint, 1);
+     if (ff_ring_resim()) {
+         extern uint64_t hulk_gfx_resim_draws;
+         hulk_gfx_resim_draws++;
+diff --git a/src/platform/wasm/gfx/minimap.c b/src/platform/wasm/gfx/minimap.c
+new file mode 100644
+index 000000000..ebe32364a
+--- /dev/null
++++ b/src/platform/wasm/gfx/minimap.c
+@@ -0,0 +1,216 @@
++/* The minimap in a co-op session (wmap1; docs/multiplayer.md "The minimap"; HULK_WASM_GFX=1 builds only).
++ *
++ * The HUD's map (CHudMap, drawn by Marker::FUN_000c8850 0x000c8850 from the HUD's render) is a one-player notion: it
++ * turns by the logic view's forward row (the game camera, the main actor's), is centred on the main actor's mark
++ * (updated by 0x000c9810, which gives the map point of the mark named "hulk" through 0x000c9720) and shows one Hulk
++ * icon, the "hulk" mark's (the shots' id 0: position, heading). In a session every peer therefore saw a map that
++ * turned with the host's camera, centred on the host, with no blip for the other players.
++ *
++ * An entry hook on the draw (tools/wasm_port.py GFX_APP_HOOKS) shows each peer its own map, picture only: while the
++ * original draws, (1) the logic view's forward row is this peer's own camera, (2) the map's centre (+0x38, +0x3c) is
++ * this peer's Hulk, (3) the "hulk" icon is this peer's Hulk (position and heading) and one more Hulk icon, tinted, is
++ * each other player's, in free slots of the shot table. Everything is put back byte for byte when the original
++ * returns, so game memory holds the original's at every other moment (snapshots, hashes, rollbacks). The tint is the
++ * runner-side packets' (gfx.c: draws submitted while a tint is set are coloured by minimap_pkt.cpp): a site hook on the
++ * heading's matrix call (0x0022cd50, once per id-0 icon, in the shots' order) says which icon is about to be drawn.
++ * The second Hulk icons' colours: player 0 pink, player 1 purple, player 2 orange.
++ *
++ * Knobs: HULK_MAP_LOG=1 (what each map draw changed; 2: the icons' draw packets), HULK_MAP_OFF=1 (the original's map
++ * in a session: the control). */
++#include <math.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "../host/hulk_host.h"
++#include "../host/sim.h"
++
++#define MAXP 3
++#define MK_F10 0x10                     /* ready (0: nothing is drawn) */
++#define MK_FOLLOW 0x20                  /* byte: the map follows the Hulk's mark */
++#define MK_CX 0x38                      /* the map's centre */
++#define MK_CY 0x3c
++#define MK_SHOTS 0x258                  /* 128 shots of 0x40 bytes */
++#define SH_SIZE 0x40
++#define SH_N 128
++#define SH_ID 0x00
++#define SH_X 0x10                       /* the shot's map point */
++#define SH_Y 0x14
++#define SH_W 0x18                       /* the heading's vector */
++#define SH_FADE 0x34
++#define SH_B3C 0x3c
++#define SH_B3D 0x3d
++#define FN_MAP_POINT 0x000c9460u        /* (this: the map, out, x, y, z) -> out: the world point's map point */
++#define FN_MAP_TARGET 0x000c9720u       /* (this, x, y, z): the map's centre at the world point, clamped */
++#define FN_FACING 0x00035550u           /* CCharacter: (vec3*) his facing */
++#define FN_MAT_IDENT 0x0022b980u
++#define FN_MAT_ROT 0x0022bab0u          /* (this, angle) */
++#define FN_VEC_XFORM 0x0022d260u        /* (this: a vec3, mat*) */
++#define NODE_POS 0x00059a50u
++#define VIEW_PTR 0x004e231cu
++#define LV_FORWARD 0x3c
++#define HEADING_ROT 4.712389f           /* 0x000c9810's rotation of a heading */
++
++int hulk_wasm_coop_map_info(uint32_t ch[MAXP], int* local, float fwd[3]);   /* coop.c */
++
++/* gfx.c: draws submitted while g_scope is set go through minimap_pkt.cpp with the tint of the icon being drawn */
++int hulk_gfx_map_scope;
++uint32_t hulk_gfx_map_tint;                                     /* 0xRRGGBB, 0: the icon as the game draws it */
++
++static uint32_t A(const void* p) { return (uint32_t)(uintptr_t)p; }
++static uint32_t F(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
++static int log_on(void) {
++    static int v = -1;
++    if (v < 0) v = getenv("HULK_MAP_LOG") ? atoi(getenv("HULK_MAP_LOG")) : 0;
++    return v;
++}
++static int off(void) {
++    static int v = -1;
++    if (v < 0) v = getenv("HULK_MAP_OFF") && atoi(getenv("HULK_MAP_OFF")) != 0;
++    return v;
++}
++/* (a draw in every 300th frame) */
++int hulk_wasm_map_log(void) { return SIM->frame % 300 == 0 ? log_on() : 0; }
++
++static const uint32_t k_colour[MAXP] = {0xff4fc3u /* pink */, 0xa04dffu /* purple */, 0xffa600u /* orange */};
++
++/* the icons the map draws this time, in the shots' order: the player each shows (-1: the main actor's mark as it is) */
++static struct {
++    int n;
++    int who[SH_N];
++    int next;                           /* the next id-0 icon's turn (the site hook's count) */
++} g_m;
++static int g_armed;                      /* the icon's tint was set by the heading call just now */
++
++/* the world point of a character's node and his facing */
++static int node_pos(uint32_t ch, float out[3]) {
++    uint32_t node = *(uint32_t*)PTR(ch + 0x10);
++    uint32_t p[3] = {0, 0, 0};
++    if (!node || !(ff_call_this(NODE_POS, node, 1, A(p)) & 0xff)) return 0;
++    memcpy(out, p, sizeof p);
++    return 1;
++}
++static int facing(uint32_t ch, float out[3]) {
++    uint32_t p[3] = {0, 0, 0};
++    if (!(ff_call_this(FN_FACING, ch, 1, A(p)) & 0xff)) return 0;
++    memcpy(out, p, sizeof p);
++    return 1;
++}
++
++/* Hulk `ch`'s shot fields: his map point (unclamped, as 0x000c9810 stores it) and the heading vector it keeps */
++static int fill(uint32_t map, uint8_t* sh, uint32_t ch, int copy_fade_from) {
++    float p[3], f[3];
++    if (!node_pos(ch, p) || !facing(ch, f)) return 0;
++    float pt[2] = {0, 0};
++    ff_call_this(FN_MAP_POINT, map, 4, A(pt), F(p[0]), F(p[1]), F(p[2]));
++    float mat[16] __attribute__((aligned(16)));
++    float w[3] = {f[0], f[2], 0.0f};
++    ff_call_this(FN_MAT_IDENT, A(mat), 0);
++    ff_call_this(FN_MAT_ROT, A(mat), 1, F(HEADING_ROT));
++    ff_call_this(FN_VEC_XFORM, A(w), 1, A(mat));
++    (void)copy_fade_from;
++    memcpy(sh + SH_X, pt, 8);
++    memcpy(sh + SH_W, w, 12);
++    return 1;
++}
++
++void ffgo_000c8850(uint32_t, uint32_t, void*, void*);           /* the map's draw (the hook's original) */
++void ffh_hulk_app_map_draw(uint32_t ecx, uint32_t edx, void* st, void* rb) {
++    uint32_t chs[MAXP] = {0, 0, 0};
++    int local = 0;
++    float fwd[3] = {0, 0, 0};
++    uint8_t* map = (uint8_t*)PTR(ecx);
++    uint32_t view = *(uint32_t*)PTR(VIEW_PTR);
++    if (off() || !view || !*(uint32_t*)(map + MK_F10) || hulk_wasm_coop_map_info(chs, &local, fwd) < 2 ||
++        !chs[local]) {
++        ffgo_000c8850(ecx, edx, st, rb);
++        return;
++    }
++    uint8_t* shots = map + MK_SHOTS;
++    /* what we change: the view's forward row, the centre, the hulk shot and the free slots we fill */
++    float v0[3], c0[2];
++    memcpy(v0, PTR(view + LV_FORWARD), 12);
++    memcpy(c0, map + MK_CX, 8);
++    struct { int idx; uint8_t save[SH_SIZE]; } undo[MAXP + 1];
++    int nu = 0;
++    g_m.n = 0;
++    g_m.next = 0;
++    if (local) {                        /* this peer's camera, centre: his own */
++        memcpy(PTR(view + LV_FORWARD), fwd, 12);
++    }
++    float lp[3];
++    if (local && map[MK_FOLLOW] == 1 && node_pos(chs[local], lp))
++        ff_call_this(FN_MAP_TARGET, ecx, 3, F(lp[0]), F(lp[1]), F(lp[2]));
++    int hulk = -1, slot_who[SH_N];
++    for (int i = 0; i < SH_N; i++) slot_who[i] = -1;
++    for (int i = 0; i < SH_N; i++)
++        if (*(int32_t*)(shots + i * SH_SIZE + SH_ID) == 0) { hulk = i; break; }
++    if (hulk >= 0) {
++        uint8_t* h = shots + hulk * SH_SIZE;
++        uint8_t main_copy[SH_SIZE];
++        memcpy(main_copy, h, SH_SIZE);
++        undo[nu].idx = hulk;
++        memcpy(undo[nu++].save, h, SH_SIZE);
++        if (local) fill(ecx, h, chs[local], 0);      /* his icon, as the game draws the main actor's */
++        slot_who[hulk] = local;
++        /* the others' icons, in the free slots (the original draws a shot's slot in index order) */
++        int free_i = 0;
++        for (int j = 0; j < MAXP; j++) {
++            if (j == local || !chs[j]) continue;
++            while (free_i < SH_N && *(int32_t*)(shots + free_i * SH_SIZE + SH_ID) != -1) free_i++;
++            if (free_i >= SH_N) break;
++            uint8_t* e = shots + free_i * SH_SIZE;
++            undo[nu].idx = free_i;
++            memcpy(undo[nu++].save, e, SH_SIZE);
++            memcpy(e, main_copy, SH_SIZE);               /* the id, fade and flags of the real icon */
++            if (j == 0 && local) {
++                /* the main actor's own icon (the game's data), unchanged */
++            } else if (!fill(ecx, e, chs[j], 0)) {
++                memcpy(e, undo[nu - 1].save, SH_SIZE);
++                nu--;
++                continue;
++            }
++            slot_who[free_i] = 100 + j;
++            *(uint8_t*)(e + SH_B3C) = 0;
++            *(uint8_t*)(e + SH_B3D) = 0;
++            free_i++;
++        }
++        /* the shots' order and who each id-0 icon is */
++        for (int i = 0; i < SH_N; i++)
++            if (*(int32_t*)(shots + i * SH_SIZE + SH_ID) == 0) g_m.who[g_m.n++] = slot_who[i];
++    }
++    if (hulk_wasm_map_log())
++        fprintf(stderr, "hulk: map: frame %u: local %d players %u/%u/%u icons %d (hulk slot %d)\n", SIM->frame, local,
++                chs[0], chs[1], chs[2], g_m.n, hulk);
++    hulk_gfx_map_scope = 1;
++    hulk_gfx_map_tint = 0;
++    g_armed = 0;
++    ffgo_000c8850(ecx, edx, st, rb);
++    hulk_gfx_map_scope = 0;
++    hulk_gfx_map_tint = 0;
++    for (int u = 0; u < nu; u++) memcpy(shots + undo[u].idx * SH_SIZE, undo[u].save, SH_SIZE);
++    memcpy(map + MK_CX, c0, 8);
++    memcpy(PTR(view + LV_FORWARD), v0, 12);
++}
++
++/* the heading's matrix call (once per id-0 icon, just before its draw): the icon about to be drawn gets its tint; the
++ * next icon's position call (0x00293d00, before every icon's draw and the map's own) takes it off again, so the icons
++ * the shots' order draws after id 0 (id 1's) keep the game's colours */
++void ffg_0022cd50(uint32_t, uint32_t, void*, void*);            /* the site hooks' originals */
++void ffg_00293d00(uint32_t, uint32_t, void*, void*);
++void ffh_hulk_app_map_icon(uint32_t ecx, uint32_t edx, void* st, void* rb) {
++    if (hulk_gfx_map_scope) {
++        int who = g_m.next < g_m.n ? g_m.who[g_m.next] : -1;
++        g_m.next++;
++        hulk_gfx_map_tint = who >= 100 && who - 100 < MAXP ? k_colour[who - 100] : 0;
++        g_armed = 1;
++    }
++    ffg_0022cd50(ecx, edx, st, rb);
++}
++void ffh_hulk_app_map_pos(uint32_t ecx, uint32_t edx, void* st, void* rb) {
++    if (hulk_gfx_map_scope) {
++        if (!g_armed) hulk_gfx_map_tint = 0;
++        g_armed = 0;
++    }
++    ffg_00293d00(ecx, edx, st, rb);
++}
+diff --git a/src/platform/wasm/gfx/minimap_pkt.cpp b/src/platform/wasm/gfx/minimap_pkt.cpp
+new file mode 100644
+index 000000000..e48fcc14c
+--- /dev/null
++++ b/src/platform/wasm/gfx/minimap_pkt.cpp
+@@ -0,0 +1,44 @@
++// The minimap's icon draws (wmap1; gfx/minimap.c): gfx.c passes every draw packet submitted while the map is drawn
++// through here with the tint of the icon being drawn (0: none). Picture only: the packet is the runner's copy.
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++
++#include "pddi/draw_sink.h"
++
++using namespace hulk::pddi;
++
++extern "C" int hulk_wasm_map_log(void);
++
++extern "C" void hulk_wasm_map_packet(void* vp, uint32_t tint, int submit)
++{
++    DrawPacket* p = (DrawPacket*)vp;
++    if (submit && hulk_wasm_map_log() >= 2) {
++        fprintf(stderr,
++                "hulk: map: packet tint %06x: vp %u prog '%s' key '%s' count %u view %u lighting %u blend %u/%u/%u wm %u "
++                "material %08x %08x %08x %08x tex %u/%u/%u/%u frag0 %.2f %.2f %.2f %.2f frag1 %.2f %.2f %.2f %.2f frag2 "
++                "%.2f %.2f %.2f %.2f\n",
++                tint, p->vertexProgram, p->programName ? p->programName : "", p->combinerKey ? p->combinerKey : "",
++                p->count, p->viewMode, p->lighting, p->state.blend, p->state.srcBlend, p->state.dstBlend,
++                p->state.writeMask, p->material[0], p->material[1], p->material[2], p->material[3], p->stage[0].texture,
++                p->stage[1].texture, p->stage[2].texture, p->stage[3].texture, (double)p->frag[0][0], (double)p->frag[0][1],
++                (double)p->frag[0][2], (double)p->frag[0][3], (double)p->frag[1][0], (double)p->frag[1][1],
++                (double)p->frag[1][2], (double)p->frag[1][3], (double)p->frag[2][0], (double)p->frag[2][1],
++                (double)p->frag[2][2], (double)p->frag[2][3]);
++    }
++    // a tinted icon: the game's unlit quad (colour = diffuse x texture: a green ring round a black glyph, white rim)
++    // gets a second stage in the generic combiner, which reads its stages from frag (bgfx_draw.cpp: frag[6 + 2i] = colour
++    // op, its two arguments, alpha op; frag[7 + 2i] = alpha argument 1 and 2, result): subtract (D3D op 10) with the
++    // texture factor (argument 3, frag[3]) and the current colour (1). The glyph and fill come out as the tint, the
++    // ring as its saturated form, the rim black; the alpha passes on. forceGeneric says to use that combiner.
++    if (!tint || !p->combinerKey || strcmp(p->combinerKey, "c4.0.2a4.0.2r1") != 0 || p->frag[8][0] > 1.5f)
++        return;
++    p->forceGeneric = 1;
++    p->frag[3][0] = (float)(tint >> 16 & 255) / 255.0f;
++    p->frag[3][1] = (float)(tint >> 8 & 255) / 255.0f;
++    p->frag[3][2] = (float)(tint & 255) / 255.0f;
++    p->frag[3][3] = 1.0f;
++    const float k[4] = {10.0f, 3.0f, 1.0f, 2.0f}, l[4] = {1.0f, 0.0f, 1.0f, 0.0f};
++    memcpy(p->frag[8], k, sizeof k);
++    memcpy(p->frag[9], l, sizeof l);
++}
+diff --git a/tools/wasm_port.py b/tools/wasm_port.py
+index b965c25ce..ad1a3cb57 100644
+--- a/tools/wasm_port.py
++++ b/tools/wasm_port.py
+@@ -931,10 +931,16 @@ GFX_APP_HOOKS = {0x000df9e0: "ffh_hulk_app_fe_callback", 0x000f8e70: "ffh_hulk_a
+                  # force 0x00043ae0 (CCharacter's; callers in other TUs), the health's set 0x0003b1c0 (from 0x00043350's
+                  # TU), AnimationAction::vfunc_3 (the tank grab's and hammer toss's animations; vftable calls)
+                  0x000437a0: "ffh_hulk_app_hit_take", 0x00043ae0: "ffh_hulk_app_hit_push",
+-                 0x0003b1c0: "ffh_hulk_app_health", 0x0013d410: "ffh_hulk_app_anim"}
++                 0x0003b1c0: "ffh_hulk_app_health", 0x0013d410: "ffh_hulk_app_anim",
++                 # (wmap1) the minimap's draw (Marker::FUN_000c8850, called from HUDOverlay's render): in a co-op session each peer's own
++                 # camera, centre and icons while it draws (src/platform/wasm/gfx/minimap.c)
++                 0x000c8850: "ffh_hulk_app_map_draw"}
+ # site hooks of the app (a call inside its own TU, which an entry hook misses): Brief Move Prompts
+ # (src/platform/wasm/gfx/hud_prompt.c, wprompt1): HUDOverlay::vfunc_4's call of the button hint's draw FUN_000cf740
+-GFX_APP_SITE_HOOKS = {(0x000d05f0, 0x000cf740): "ffh_hulk_app_hud_prompt"}
++GFX_APP_SITE_HOOKS = {(0x000d05f0, 0x000cf740): "ffh_hulk_app_hud_prompt",
++                      # (wmap1) the minimap's heading matrix call, once per Hulk icon just before its draw (minimap.c)
++                      (0x000c8850, 0x0022cd50): "ffh_hulk_app_map_icon",
++                      (0x000c8850, 0x00293d00): "ffh_hulk_app_map_pos"}
+ _HOOKS = None
+ 
+ 
