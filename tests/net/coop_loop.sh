@@ -58,7 +58,7 @@ HULK_COOP_HOST=1 HULK_COOP_CODE_FILE="$OUT/code.txt" HULK_COOP_RELAY=$R \
   "$OUT/coop_loop" 0 "$FRAMES" ${MS:-5} > "$OUT/peer0.out" 2> "$OUT/peer0.err" &
 P0=$!
 sleep 1.5
-HULK_COOP_JOIN=@"$OUT/code.txt" "$OUT/coop_loop" 1 "$FRAMES" ${MS:-5} > "$OUT/peer1.out" 2> "$OUT/peer1.err" &
+HULK_LOOP_FREEZE=${FREEZE:-} HULK_COOP_JOIN=@"$OUT/code.txt" "$OUT/coop_loop" 1 "$FRAMES" ${MS:-5} > "$OUT/peer1.out" 2> "$OUT/peer1.err" &
 P1=$!
 NEGS=""; NEGPIDS=""
 if [ -n "${NEG:-}" ]; then
@@ -94,6 +94,13 @@ for n in $NEGS; do
 done
 cat "$OUT"/peer*.out
 grep -h 'co-op' "$OUT"/peer*.err | sort | uniq -c | sort -rn | head -40
+# (wlife1) FREEZE=1: peer 1 (HULK_LOOP_FREEZE in its environment) hangs; the host must drop it and play on, the frozen
+# guest must have said goodbye (a leave, a clear status), not hung the host
+if [ -n "${FREEZE:-}" ]; then
+  if grep -q "is dropped\|left the session" "$OUT/peer0.err" "$OUT/peer1.err" && grep -q "coop_loop 0: frame $FRAMES" "$OUT/peer0.out"; then
+    echo "coop_loop: PASS (frozen guest dropped, host finished)"; exit 0; fi
+  echo "coop_loop: FAIL (freeze)"; exit 1
+fi
 N=$(cut -d' ' -f6,8 "$OUT"/peer*.out | sort -u | wc -l | tr -d ' ')
 G=$(cat "$OUT"/peer*.out | wc -l | tr -d ' ')
 # (wweather2) every guest took the host's weather seed from the join package

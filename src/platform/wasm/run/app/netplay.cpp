@@ -103,6 +103,9 @@ constexpr u32 kMaxJoinBytes = 1u << 30;      // (waudit1) the largest join state
 constexpr size_t kChunk = 1100;           // one datagram's share of the join's state
 constexpr double kJoinGiveUpMs = 150000;    // a guest still "joining" after this long: failed
 constexpr double kPeerTimeoutMs = 10000;  // a silent peer is gone
+// (wlife1) a peer whose datagrams still come (the pump thread answers pings) but whose game no longer plays frames:
+// a frame end that waits this long for a remote pad drops that peer (HULK_COOP_STALL_MS), and a game that plays no
+// frame for this long while in a session tells the others goodbye and leaves it (HULK_COOP_FREEZE_MS)
 enum : uint8_t { T_HELLO = 1, T_WELCOME, T_SNAP, T_SNAPACK, T_INPUT, T_SET, T_HASH, T_DESYNC, T_PING, T_PONG, T_BYE,
                    T_SYNC,                // (protocol 4: this peer's frame and its frame advantage, every 15 ms)
                    T_PART };              // (protocol 5: the pads of sets not yet complete, a known bit a slot)
@@ -301,6 +304,9 @@ struct State {
     bool partial = true;                   // HULK_COOP_PARTIAL=0: complete sets only (protocol 4's relay)
     PartRec part[kPlay];
     uint64_t n_part_pads = 0;              // guest: pads learnt from partial sets
+    bool in_step = false;                  // (wlife1) the module is inside step() (it waits there for remote pads)
+    double last_step_at = 0;               // (wlife1) the last frame end's entry or exit
+    std::string drop_why;                  // (wlife1) why the stall / freeze watchdog ended the session
 };
 State* S;
 
@@ -1072,6 +1078,21 @@ void pump_main() {
         while (!S->delayed.empty() && S->delayed.top().due <= now) {    // (jitter reorders them)
             raw_send(S->delayed.top().p, S->delayed.top().d);
             S->delayed.pop();
+        }
+        static const double freeze_ms = (double)env_int("HULK_COOP_FREEZE_MS", 20000);
+        if (S->session && !S->in_step && S->last_step_at > 0 && now - S->last_step_at > freeze_ms) {
+            // (wlife1) this game plays no frames while it is in a session (frozen, or backgrounded): the others must
+            // not wait for it for ever. Goodbye now; the session ends here and the module plays on alone if it wakes
+            SAY("no frame played for %.0f ms: this game left the session", now - S->last_step_at);
+            for (int k = 0; k <= kMaxGuests; k++)
+                if (S->peers[k] && S->peers[k]->st != P_GONE && S->peers[k]->st != P_CONNECTING)
+                    raw_send(S->peers[k], pkt(T_BYE));
+            for (int k = 0; k <= kMaxGuests; k++)
+                if (S->peers[k]) S->peers[k]->st = P_GONE;
+            if (S->role == R_GUEST) S->drop_why = "this game stopped responding: left the room";
+            S->last_step_at = now;
+            S->cv.notify_all();
+            continue;
         }
         for (int k = 0; k <= kMaxGuests; k++) {
             Peer* p = S->peers[k];
@@ -1909,6 +1930,10 @@ bool host_joining() {
 int step(u32 f, u32 how, SetRec& o, u32* info) {
     std::unique_lock<std::mutex> lk(S->mu);
     if (!S->session) return 0;
+    struct StepGuard {
+        StepGuard() { S->in_step = true, S->last_step_at = now_ms(); }
+        ~StepGuard() { S->in_step = false, S->last_step_at = now_ms(); }
+    } guard_;
     drain();
     S->n_frames++;
     if ((how & 2) || f < S->f_now) {
@@ -1945,7 +1970,7 @@ int step(u32 f, u32 how, SetRec& o, u32* info) {
             log_stats(true);
             S->session = false;
             S->status = ST_FAILED;
-            S->why = S->desync ? "the games went out of step" : "the host has left";
+            S->why = S->desync ? "the games went out of step" : !S->drop_why.empty() ? S->drop_why : "the host has left";
             return 0;
         }
         advance_settled();
@@ -1982,6 +2007,28 @@ int step(u32 f, u32 how, SetRec& o, u32* info) {
             return 1;
         }
         stalled = true;
+        static const double stall_ms = (double)env_int("HULK_COOP_STALL_MS", 15000);
+        if (now_ms() - t0 > stall_ms) {          // (wlife1) a peer that answers pings but plays no frames: drop it
+            if (h) {
+                SAY("the host sent no set for %.0f ms: leaving the session", now_ms() - t0);
+                S->drop_why = "the host's game stopped responding";
+                raw_send(h, pkt(T_BYE));
+                h->st = P_GONE;
+            } else {
+                for (int k = 1; k <= kMaxGuests; k++) {
+                    Peer* p = S->peers[k];
+                    if (!p || p->left || p->st != P_SESSION || !p->start) continue;
+                    u32 u = S->last_final + 1;
+                    if (u >= p->start + S->delay && p->in_u[u % kRing] != u) {
+                        SAY("slot %d sent no pad for %.0f ms (its game is frozen?): it is dropped", k, now_ms() - t0);
+                        raw_send(p, pkt(T_BYE));
+                        p->st = P_GONE;
+                    }
+                }
+            }
+            t0 = now_ms();
+            continue;
+        }
         S->cv.wait_for(lk, std::chrono::milliseconds(2));
         drain();
         if (h && now_ms() - t0 > 200) send_inputs(h, false);
@@ -2067,7 +2114,7 @@ void w2c_hulk_net_host_ready(struct w2c_hulk*, u32 ok, u32 next_update, u32 sett
             int d = env_int("HULK_COOP_DELAY", 0);  // the pads in effect now (the module made it its first)
             if (d <= 0) d = p->rtt > 0 ? (int)(p->rtt / 16.7) + 2 : 3;    // (frames: up to 60 a second)
             S->delay = (u32)std::min(std::max(d, 2), 12);
-            S->session = true;
+            S->session = true, S->drop_why.clear(), S->last_step_at = now_ms();
             memcpy(S->local.b, M(pad18), 18);
             for (u32 v = next_update; v < next_update + S->delay; v++) {
                 S->mine[v % kRing] = S->local;
@@ -2137,7 +2184,7 @@ void w2c_hulk_net_guest_ready(struct w2c_hulk*, u32 ok, u32 next_update) {
         if (S->peers[0]) S->peers[0]->st = P_GONE;
         return;
     }
-    S->session = true;
+    S->session = true, S->drop_why.clear(), S->last_step_at = now_ms();
     S->status = ST_IN;
     S->mine_acked = S->guest_start + S->delay;
     S->mine_last = S->guest_start + S->delay - 1;

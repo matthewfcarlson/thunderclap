@@ -19,6 +19,11 @@
 static uint8_t g_mem[1 << 20];
 extern "C" uint8_t* hulk_run_memory(void) { return g_mem; }
 extern "C" void hulk_coop_quit(void);
+// run/app/coopmenu.cpp's pad hook, as a toy: HULK_LOOP_LEAVE_AT=N makes the Nth frame end of a guest choose Leave Game
+extern "C" int hulk_coopmenu_pad(uint8_t*, int in_game, const char*, int) {
+    static int calls = 0, at = getenv("HULK_LOOP_LEAVE_AT") ? atoi(getenv("HULK_LOOP_LEAVE_AT")) : 0;
+    return in_game && at && ++calls == at;
+}
 // run/disc.c's readers, as plain files (the toy has no disc images; wnet2's disc challenge reads a test folder)
 extern "C" int hdisc_open(const char* path) {
     FILE* f = fopen(path, "rb");
@@ -179,6 +184,17 @@ int main(int argc, char** argv) {
                 for (int i = 0; i < 64; i++) kf_u[i] = ~0u;
                 published = st.frame;
                 seeded();
+            }
+        }
+        // (wlife1) HULK_LOOP_FREEZE=FRAME:MS: this game hangs there (its network thread keeps answering pings), as
+        // a game stuck in a loop does
+        if (const char* fz = getenv("HULK_LOOP_FREEZE")) {
+            unsigned ff = (unsigned)atoi(fz);
+            const char* c = strchr(fz, ':');
+            if (st.frame == ff && !resim && st.active) {
+                fprintf(stderr, "coop_loop %d: freezing at frame %u\n", peer, ff);
+                usleep((useconds_t)(c ? atoi(c + 1) : 60000) * 1000);
+                fprintf(stderr, "coop_loop %d: awake\n", peer);
             }
         }
         if (kf_now) save(), kf_now = false;
