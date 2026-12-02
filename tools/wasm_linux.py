@@ -322,7 +322,10 @@ LAUNCHER = """#!/bin/sh
 # ~/.local/share/HulkUD (saves in <app dir>/save). Extra arguments go to hulk-app (--choose-game: ask again).
 here=$(dirname "$(readlink -f "$0")")
 cd "$here" || exit 1
-exec "$here/hulk-app" "$@"
+# keep the last run's log (the co-op desync tags, status lines) where a player can send it: <app dir>/hulk.log
+d="${XDG_DATA_HOME:-$HOME/.local/share}/HulkUD"; mkdir -p "$d"
+[ -f "$d/hulk.log" ] && mv -f "$d/hulk.log" "$d/hulk.log.prev"
+exec "$here/hulk-app" "$@" > "$d/hulk.log" 2>&1
 """
 DESKTOP = """[Desktop Entry]
 Type=Application
