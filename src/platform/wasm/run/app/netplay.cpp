@@ -1688,7 +1688,9 @@ void init_once() {
     S->partial = env_int("HULK_COOP_PARTIAL", 1) != 0;   // (wnet3: 0, the host relays none and a guest uses none)
     const char* j = getenv("HULK_COOP_JOIN");
     if (j && *j) begin(R_GUEST, j);
-    else if (env_int("HULK_COOP_HOST", 0)) begin(R_HOST, "");
+    else if (env_int("HULK_COOP_HOST", 0) && !getenv("HULK_PLAY3_LIVE_AT")) begin(R_HOST, "");
+    // (w3live: with HULK_PLAY3_LIVE_AT the module makes the room when the recording is dropped, replay.cpp: the Online
+    // Co-op row's Host a Game, so no code exists, and no guest can queue, while play3 plays)
 }
 
 // ------------------------------------------------------------------------------------------------ the lockstep

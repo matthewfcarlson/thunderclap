@@ -393,12 +393,29 @@ extern "C" void hulk_app_start(int* argc, char** argv)
     }
     // online co-op (wnet1, run/app/netplay.cpp): `--host` makes a room as the game starts, `--join CODE` joins one (the
     // same as HULK_COOP_HOST=1 / HULK_COOP_JOIN=CODE; the Co-op menu row does it from the game)
-    while (*argc > 1 && (!strcmp(argv[1], "--host") || (!strcmp(argv[1], "--join") && *argc > 2))) {
-        int n = argv[1][2] == 'h' ? 1 : 2;
-        if (n == 1) setenv("HULK_COOP_HOST", "1", 1);
-        else setenv("HULK_COOP_JOIN", argv[2], 1);
+    // (play on from play3, w3live, below: `--play3 FILE [--play3-at N]`; the flags may come in any order, before the game's path)
+    for (;;) {
+        bool two = *argc > 2 && (!strcmp(argv[1], "--join") || !strcmp(argv[1], "--play3") || !strcmp(argv[1], "--play3-at"));
+        if (!(two || (*argc > 1 && !strcmp(argv[1], "--host")))) break;
+        int n = two ? 2 : 1;
+        if (!two) setenv("HULK_COOP_HOST", "1", 1);
+        else if (!strcmp(argv[1], "--join")) setenv("HULK_COOP_JOIN", argv[2], 1);
+        else if (!strcmp(argv[1], "--play3")) setenv("HULK_RECORD_BASE", argv[2], 1), setenv("HULK_PLAY3_LIVE_AT", "60000", 0);
+        else setenv("HULK_PLAY3_LIVE_AT", argv[2], 1);
         for (int i = 1; i + n <= *argc; i++) argv[i] = argv[i + n];
         *argc -= n;
+    }
+    // play on from play3 (w3live, docs/wasm-port.md "Playing on from play3"): `--play3 FILE.hrp [--play3-at N]` replays the
+    // recording (build/rp1/play3.hrp) unpaced to GameClock frame N (60,000), then the player has the pad and the game
+    // goes on live: it can host co-op (`--host`: the room is made then). The same as HULK_RECORD_BASE=FILE +
+    // HULK_PLAY3_LIVE_AT=N. It saves nowhere near the player's folder: a scratch save folder unless HULK_SAVE_DIR is set.
+    if (getenv("HULK_PLAY3_LIVE_AT") && !(getenv("HULK_SAVE_DIR") && *getenv("HULK_SAVE_DIR"))) {
+        const char* t = getenv("TMPDIR");
+        char d[1024];
+        snprintf(d, sizeof d, "%s/hulk-play3-save-%d", t && *t ? t : "/tmp", (int)getpid());
+        mkdir(d, 0755);
+        setenv("HULK_SAVE_DIR", d, 1);
+        fprintf(stderr, "hulk-app: play3: saves in the scratch folder %s (never the player's)\n", d);
     }
     char app[1024], path[1200];
     if (getenv("HULK_APP_DIR") && *getenv("HULK_APP_DIR"))

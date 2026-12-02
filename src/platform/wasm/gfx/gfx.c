@@ -742,6 +742,7 @@ void hulk_gfx_free(void* p) { if (p) ff_arena_free(p); }
 void ff_frame_end(void);
 void ff_frame_checkpoint(void);
 int ff_replay_active(void);
+int ff_replay_rules(void);      /* replay.cpp: the recording's rules in force (open, or dropped: w3live) */
 int ff_replay_live(void);       /* replay.cpp: a playthrough session's player has the pad */
 /* a playthrough session's hand-off (replay.cpp go_live): the runner paces the presents and takes the pad from here
  * on, and the mixer starts from the model's voices as they are */
@@ -760,11 +761,13 @@ void hulk_wasm_gfx_frame_end(void) {
      * 0x005554a0 set (menus, movies: 60 Hz), two with it clear (gameplay: 30 Hz), as the updates are paced
      * (plat_pace); ff_frame_end moved the clock one field. At every display rate (D228a): the display's rate only
      * changes how often the runner draws each update (run/app/interp.cpp). A replay keeps its own clock. */
-    static int free_run = -1;
-    if (free_run < 0) free_run = !ff_replay_active();
+    /* (w3live) the recording's rules, not its being open: a dropped recording (HULK_PLAY3_LIVE_AT) and a guest that took
+     * such a host's state keep the replay's clock; the pad is the player's as soon as nothing drives it */
+    int free_run = !ff_replay_rules();
     if (free_run && !*(volatile uint8_t*)PTR(0x005554a0u)) SIM->clock += HULK_TSC_HZ / 60;
-    static int live = -1;
-    if (live < 0) live = !getenv("HULK_INPUT") && !ff_replay_active();
+    static int scripted = -1;
+    if (scripted < 0) scripted = getenv("HULK_INPUT") != 0;
+    int live = !scripted && !ff_replay_active();
     uint8_t pad[18];
     if ((live || (ff_replay_live() && !getenv("HULK_INPUT"))) && gi_pad(0, pad)) memcpy(SIM->pads[0], pad, 18);
     hulk_settings_frame(SIM->frame);            /* (HULK_SETTINGS_AT: tests, wtex1) */

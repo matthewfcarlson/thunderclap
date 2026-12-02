@@ -104,6 +104,25 @@ static int env_flag(const char* name) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// the session's state that is game-facing (kept by snapshots: ff_replay_blob; a co-op guest takes the host's)
+// HULK_PLAY3_LIVE_AT (w3live): the recording drives the game up to GameClock frame N, then it is dropped: the pad is the
+// player's, ff_replay_active() is false (co-op may host, a guest may join), but the simulation keeps the recording's
+// rules (virtual clock, private sound generators, lockstep I/O, no FMV: `dropped` and the flags / tweaks / seed it
+// carries). They are in this struct so that a snapshot holds them: a guest that joins takes the host's state with its
+// blob, runs by the same rules, and its replay_open() is 0 all along.
+static struct {
+    u32 live;                      // the player has the pad
+    u32 start_present, start_frame, start_polls;   // this segment's start
+    u32 entries;                   // entries appended to PREFIX.inputs (this process)
+    u32 have_last;
+    uint8_t last[18];              // the last appended pad
+    u32 ds_switched;               // the voices' clock is the live one
+    u32 dropped, rflags, rtweaks, rseed;           // w3live: the recording dropped; its rules, kept
+} g_rec;
+// the recording's rules in force: the recording itself, or (dropped) what it carried
+static int rules(HulkReplayInfo* ri);
+
+// ---------------------------------------------------------------------------------------------------------------
 // the recording
 #define HULK_RF_FIXED_DT 1u
 #define HULK_RF_VCLOCK 128u
@@ -133,6 +152,17 @@ static int replay_open(HulkReplayInfo* ri) {
     if (ri)
         *ri = g_info;
     return g_open;
+}
+static int rules(HulkReplayInfo* ri) {
+    if (replay_open(ri))
+        return 1;
+    if (!g_rec.dropped)
+        return 0;
+    if (ri) {
+        memset(ri, 0, sizeof *ri);
+        ri->flags = g_rec.rflags, ri->tweaks = g_rec.rtweaks, ri->seed = g_rec.rseed;
+    }
+    return 1;
 }
 
 extern "C" void ff_io_main_sleep(void);
@@ -200,6 +230,13 @@ static int get_state(u32 port, uint8_t* out, int init) {
 }
 // -1: no recording (input.c serves the pad); else XInputGetState's result
 extern "C" int ff_replay_get_state(u32 port, uint8_t* out) {
+    if (g_rec.dropped) {                // (w3live) the recording is dropped, on the host and on a guest alike: the
+        if (port <= 3) {                // pad is input.c's; the polls the clock rule counts are counted here
+            g_rp.polls++;
+            poll_clock();
+        }
+        return -1;
+    }
     if (!replay_open(0) || port > 3)
         return -1;
     return get_state(port, out, 0);
@@ -208,7 +245,7 @@ extern "C" int ff_replay_get_state(u32 port, uint8_t* out) {
 FFH(hulk_xdk_XInputGetStateInit) {
     HOOK_UNUSED;
     u32 port = (ARG(0) - 0x7000u) / 16;
-    if (!replay_open(0)) {
+    if (!replay_open(0) || g_rec.dropped) {
         RET(ff_call(0x003eb91fu, 2, ARG(0), ARG(1)));
         return;
     }
@@ -445,6 +482,8 @@ extern "C" uint64_t ff_probe_digest(u32 clock) {
 static unsigned logged, bad;     // (frame()'s log counts: kept by playthrough snapshots)
 static void frame(u32 clock) {
     g_frame_no++;
+    if (g_rec.dropped)              // (w3live) no recording to compare with: the same count on every peer, nothing else
+        return;
     HulkCkptState st;
     st.rng = PTR(0x004e5ad0u);
     st.boot_step = PTR(0x0049fb40u);
@@ -493,7 +532,10 @@ static void frame(u32 clock) {
     logged++;
 }
 
-extern "C" int ff_replay_active(void) { return replay_open(0); }
+// the recording drives the game (false once dropped: netplay, settings, the picture's features see a live game)
+extern "C" int ff_replay_active(void) { return replay_open(0) && !g_rec.dropped; }
+// the simulation runs by the recording's rules (also dropped, and on a guest that took the host's state)
+extern "C" int ff_replay_rules(void) { return rules(0); }
 extern "C" uint32_t ff_replay_frame(void) { return g_frame_no; }
 extern "C" void ff_replay_log(const char* line) { log_line("%s", line); }
 
@@ -511,7 +553,7 @@ FFH(hulk_nhook_clock_update) {
 // entry 0x00269170 (request C): with a recording open the poll's rate limit goes: the last poll time (+0x12a4) is
 // set to `now - interval` (+0x12a0); `now` is core::GetMilliseconds 0x00267f80, the function's own read
 FFH(hulk_nhook_pad_poll) {
-    if (ecx && replay_open(0)) {
+    if (ecx && rules(0)) {
         u32 now = ff_call(0x00267f80u, 0);
         *(u32*)PTR(ecx + 0x12a4) = now - *(u32*)PTR(ecx + 0x12a0);
     }
@@ -522,7 +564,7 @@ FFH(hulk_nhook_pad_poll) {
 // movie (+0xc) and is not paused (+8), takes its "status 0: finished" path: 0x00333ef0, then the stop 0x001b7970
 static int no_fmv(void) {
     HulkReplayInfo ri;
-    return replay_open(&ri) && (ri.tweaks & 2);
+    return rules(&ri) && (ri.tweaks & 2);
 }
 FFH(hulk_nhook_fmv_queue) {
     if (no_fmv())
@@ -543,7 +585,7 @@ FFH(hulk_nhook_fmv_render) {
 FFH(hulk_replay_seed) {
     HOOK_UNUSED;
     HulkReplayInfo ri;
-    if (replay_open(&ri)) {
+    if (rules(&ri)) {
         RET(ri.seed);
         return;
     }
@@ -558,7 +600,7 @@ FFH(hulk_replay_seed) {
 FFH(hulk_sound_rng) {
     HOOK_UNUSED;
     HulkReplayInfo ri;
-    if (replay_open(&ri) && (ri.flags & HULK_RF_SOUND_RNG)) {
+    if (rules(&ri) && (ri.flags & HULK_RF_SOUND_RNG)) {
         g_snd_calls++;
         RET((u32)(uintptr_t)g_snd_rng);
         return;
@@ -568,7 +610,7 @@ FFH(hulk_sound_rng) {
 FFH(hulk_sound_rand) {
     HOOK_UNUSED;
     HulkReplayInfo ri;
-    if (replay_open(&ri) && (ri.flags & HULK_RF_SOUND_RNG)) {
+    if (rules(&ri) && (ri.flags & HULK_RF_SOUND_RNG)) {
         g_snd_rand = g_snd_rand * 214013u + 2531011u;
         RET((g_snd_rand >> 16) & 0x7fffu);
         return;
@@ -579,7 +621,7 @@ FFH(hulk_seq_randint) {
     HOOK_UNUSED;
     int lo = (int)ARG(0), hi = (int)ARG(1);
     HulkReplayInfo ri;
-    if (!(replay_open(&ri) && (ri.flags & HULK_RF_SEQ_RNG))) {
+    if (!(rules(&ri) && (ri.flags & HULK_RF_SEQ_RNG))) {
         RET(ff_call(0x000113e0u, 2, (u32)lo, (u32)hi));
         return;
     }
@@ -607,6 +649,10 @@ FFH(hulk_seq_randint) {
 //   HULK_RECORD_FROM=N         hand off at GameClock frame N instead of the base's end (tests: short segments)
 //   HULK_RECORD_UNTIL=N        end the session at frame N as a quit would (scripted sessions, tests)
 //   HULK_DS_LIVE_WORK=N        output frames a DirectSoundDoWork after the hand-off (default 533; see below)
+//   HULK_PLAY3_LIVE_AT=N       (w3live, docs/wasm-port.md "Playing on from play3") with HULK_RECORD_BASE=FILE.hrp: the
+//                              recording drives the game up to GameClock frame N (unpaced), then it is dropped: the pad
+//                              is the player's, pacing and sound go on, ff_replay_active() is 0 (co-op hosts and joins),
+//                              the settings are loaded as a live game's. Nothing is recorded. See "w3live" below.
 //
 // The base's end: the end of its last segment (its SEG1 trailer, below), or for a plain recording such as play3 the
 // first frame end at which its last input is in effect. Boundaries are frame ends, where every fiber is suspended at
@@ -649,15 +695,6 @@ static void seg_trailer_load(const char* path) {
     free(d);
 }
 
-// the session's state that is game-facing (kept by snapshots: ff_replay_blob)
-static struct {
-    u32 live;                      // the player has the pad
-    u32 start_present, start_frame, start_polls;   // this segment's start
-    u32 entries;                   // entries appended to PREFIX.inputs (this process)
-    u32 have_last;
-    uint8_t last[18];              // the last appended pad
-    u32 ds_switched;               // the voices' clock is the live one
-} g_rec;
 static int g_rec_mode = -1;        // 1: HULK_RECORD; 2: HULK_SNAP_AT_HANDOFF
 static int32_t g_rec_fd = -1, g_seg_fd = -1;
 static u32 g_rec_from, g_rec_until;
@@ -679,6 +716,10 @@ static int rec_mode(void) {
             g_rec_mode = 1;
         else if (replay_open(0) && h && *h)
             g_rec_mode = 2;
+        else if (replay_open(0) && getenv("HULK_PLAY3_LIVE_AT") && *getenv("HULK_PLAY3_LIVE_AT")) {
+            g_rec_mode = 3;                                     // (w3live)
+            g_rec_from = (u32)strtoul(getenv("HULK_PLAY3_LIVE_AT"), 0, 10);
+        }
         const char* f = getenv("HULK_RECORD_FROM");
         if (f && *f)
             g_rec_from = (u32)strtoul(f, 0, 10);
@@ -813,10 +854,48 @@ static void poll_clock(void) {
     g_vextra += kStallStepUs;
 }
 // gfx.c / d3d_null.c's frame end (sched.c ff_frame_checkpoint): 1 = stop every fiber here (a snapshot or a restore)
+extern "C" void hulk_settings_session_end(void) __attribute__((weak));   // gfx/port_settings.c: load them again
+extern "C" void hulk_wasm_net_apply(int value) __attribute__((weak));    // gfx/netplay.c: the Online Co-op row
+// w3live: the recording ends here (a frame end of the main fiber, GameClock frame N). What the player has from now on:
+// the pad (input.c serves SIM->pads; gfx.c copies the runner's pad there), pacing and the live mixer, the settings of a
+// live game, and the co-op menu (ff_replay_active() is 0). What stays, in g_rec (so a guest that joins takes it with the
+// host's state): the recording's rules, the virtual clock with its rule for waits (rule 2: the polls are counted in
+// ff_replay_get_state), the sound code's private generators, no FMV, lockstep I/O (the drive's state is in the I/O
+// blob). Only the host's own process changes: the recording's position stops, nothing is compared or written.
+static void drop_recording(void) {
+    HulkReplayInfo ri;
+    replay_open(&ri);
+    g_rec.rflags = ri.flags, g_rec.rtweaks = ri.tweaks, g_rec.rseed = ri.seed;
+    g_rec.dropped = 1;
+    g_pt_clock = kClockRule;
+    g_vreads = 0;
+    g_vpolls0 = g_rp.polls;
+    ds_live();
+    log_line("w3live: the recording is dropped at frame %u (present %u, poll %u): the player has the pad", g_frame_no,
+             SIM->frame, g_rp.polls);
+    fprintf(stderr, "hulk: w3live: live from GameClock frame %u (present %u); the recording's rules stay\n", g_frame_no,
+            SIM->frame);
+    if (hulk_app_live)
+        hulk_app_live();
+    if (hulk_settings_session_end)
+        hulk_settings_session_end();            // (ff_replay_active() is 0 now: the file's settings, or a test's pinned ones)
+    const char* h = getenv("HULK_COOP_HOST");   // (the runner waits for this: run/app/netplay.cpp init_once)
+    if (h && *h == '1' && hulk_wasm_net_apply)
+        hulk_wasm_net_apply(1);                 // the Online Co-op row's Host a Game
+}
 extern "C" int ff_playthrough_frame_end(void) {
+    if (g_rec.dropped) {                        // (every peer, the same: rule 2 counts its reads from each frame end)
+        if (g_pt_clock == 2)
+            g_vreads = 0;
+        return 0;
+    }
     if (!replay_open(0))
         return 0;
     int mode = rec_mode();
+    if (mode == 3 && at_handoff()) {
+        drop_recording();
+        return 0;
+    }
     if (g_restore_pending)
         return 1;
     if (g_nsegs && !g_rec.ds_switched && at_point(g_segs[0].start_frame, g_segs[0].start_polls))

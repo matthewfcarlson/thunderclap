@@ -662,6 +662,56 @@ the pad; sessions chain into one recording (`build/playthrough/play4/play4.hrp`,
 `wasm_build_job.py --test play4:N`). A session runs under replay rules from a disk snapshot of the state (sched.c
 `ff_snap_write` / `ff_snap_read`, replay.cpp "Playthroughs"). docs/playthrough.md.
 
+### Playing on from play3, live, and hosting co-op there (w3live)
+
+The app can replay play3 itself, unpaced, up to a GameClock frame N (default 60,000), then hand the game to the player:
+the pad is the controller or keyboard, frames are paced, sound is on, and the game is a live game that can **host an
+online co-op room** (a friend joins in the mission play3 reached, not in the tutorial city). It is the playthrough
+hand-off (above, `HULK_RECORD_BASE`) without recording anything or writing a snapshot.
+
+- Launch options (any order, before the game's path): `--play3 FILE.hrp` (`HULK_RECORD_BASE`; the recording is
+  `build/rp1/play3.hrp`), `--play3-at N` (`HULK_PLAY3_LIVE_AT`, default 60000), `--host` (`HULK_COOP_HOST=1`: the room is
+  made when the recording is dropped, not at launch, so there is no code and nobody can queue while play3 plays). The
+  saves go to a scratch folder (`$TMPDIR/hulk-play3-save-PID`, or `HULK_SAVE_DIR`): never the player's save, and the
+  settings file is read from and written to it too (a first run: the remastered defaults).
+- The Mac app, as a host with a room-code file (plain exec from a shell gets no window; `open` gives one):
+  ```sh
+  D=$PWD/isos/extracted; W=$PWD/build/MYLANE/w3live; mkdir -p $W/app $W/save
+  open -n build/MYLANE/Hulk.app --stdout $W/log.txt --stderr $W/log.txt \
+    --env HULK_DATA_DIR=$D --env HULK_APP_DIR=$W/app --env HULK_SAVE_DIR=$W/save \
+    --env HULK_COOP_HOST=1 --env HULK_COOP_CODE_FILE=$W/code.txt \
+    --env HULK_RECORD_BASE=$PWD/build/rp1/play3.hrp --env HULK_PLAY3_LIVE_AT=60000 \
+    --args $D/default.xbe
+  ```
+  (or `--args --play3 $PWD/build/rp1/play3.hrp --host $D/default.xbe`; `HULK_PLAY3_LIVE_AT=56564` stops at the recording's
+  own end: its last input takes effect at GameClock frame 56,564, and frames after that replay with no new input.) The
+  log says `hulk: w3live: live from GameClock frame N (present P)` when you have the pad, then the co-op status; the
+  host's code is in `$W/code.txt` (`HULK_COOP_CODE_FILE`) and in the Online Co-op row. The guest is an ordinary app
+  (`--join CODE`, or the Join a Game row), started once the log says live. The Linux / SteamOS app is the same code
+  (`hulk-app --play3 build/rp1/play3.hrp --host <disc>/default.xbe`); never on a player's running copy.
+- The fast-forward is the replay's own: `paceOn()` is off while `HULK_RECORD_BASE` is set (interp.cpp), so a replay of
+  60,000 frames takes ~70 s headless and a few minutes with Metal, then `interp_record_live()` turns pacing on.
+- What changes at the hand-off (replay.cpp `drop_recording`): `ff_replay_active()` is 0 (netplay, settings, camera, skins,
+  audio, credits see a live game), the settings are loaded as a live game's (`hulk_settings_session_end`), the voices'
+  clock is the live one (`ds_live`), the pad comes from `SIM->pads` (`ff_replay_get_state` returns -1 and counts the
+  polls the clock rule needs). What does **not** change is the simulation's rules: the virtual clock with playthrough
+  rule 2 for waits, the sound code's private generators, no FMV, lockstep I/O. They are kept in `g_rec`
+  (`dropped`, `rflags`, `rtweaks`, `rseed`, which a snapshot carries with `ff_replay_blob`), so **a guest that joins takes
+  the host's state, blobs included, and runs by the same rules** with its own `replay_open()` at 0 (`rules()`,
+  `ff_replay_rules()`; gfx.c's `free_run` follows the rules, not the recording being open). A rule that stayed
+  replay-only on the host but free-run on a guest would part them at the first frame.
+- **The game is paused at 60,000**: play3's last pause menu opens at present ~56,780, so the player lands in GS_PAUSE (press
+  START; a test's host presses it with `HULK_COOP_HOST_INPUT`). A game in play from the start has `HULK_PLAY3_LIVE_AT=56000`.
+  The extra Hulks spawn only while the game is in play (~30 updates after the join).
+- Faithful play and replays are unchanged: all of it is inert without `HULK_PLAY3_LIVE_AT`.
+- Test: `wasm_build_job.py ... --test coop:FRAMES[:PEERS] --test-env HULK_COOP_PLAY3_AT=60000` (the host replays play3
+  to 60,000 and drops it, then the guest joins; `HULK_COOP_HOST_INPUT` / `HULK_COOP_GUEST1_INPUT` add pad items keyed by
+  presents, `HULK_COOP_JOIN_AT` holds the join to a present). Results (studio, null renderer): job 115529, `coop:68000:2` with
+  `HULK_COOP_PLAY3_AT=60000`: live at GameClock frame 60,000 (present 60,158), the host's START at 60,250, a guest joined at
+  present 61,026 (15 MB state, 0.5 s), its Hulk spawned at 61,054, 116 state hashes equal to 67,980 (7,000 frames, the
+  host sprinting and the guest turning), no DESYNC, game events equal. The play3 gate, job 115527 (`play3:60000
+  --control 115525`, the same HEAD without the change): records identical, gate 0.
+
 ### Quitting the app (wquit1)
 
 - **The menu.** The front end's Story Mode column (the main menu after Press START) ends with "Quit Game"

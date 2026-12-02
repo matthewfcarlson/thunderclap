@@ -657,6 +657,16 @@ def test_coop(t, exes, base, spec):
             env0.pop("HULK_COOP_HOST_INPUT", None)
             if role == "host":
                 env0["HULK_INPUT"] = extra["HULK_INPUT"] + "," + hin
+        # (w3live) HULK_COOP_PLAY3_AT=N: the host replays play3 (shipped as wbrun/play3.hrp) unpaced to GameClock frame N,
+        # drops the recording there and hosts from that point (HULK_COOP_HOST=1: the room is made at the drop); frames
+        # in HULK_INPUT, HULK_COOP_JOIN_AT and HULK_FRAMES are presents. HULK_COOP_GUEST1_INPUT=ITEMS: more of guest 1's
+        # own pad script (after its START/A items), as the host's
+        p3 = env0.pop("HULK_COOP_PLAY3_AT", None)
+        if p3 and role == "host":
+            env0.update(HULK_RECORD_BASE=os.path.join(RUN, "wbrun", "play3.hrp"), HULK_PLAY3_LIVE_AT=p3, HULK_FPS_CAP="0")
+        g1 = env0.pop("HULK_COOP_GUEST1_INPUT", None)
+        if g1 and role == "guest1":
+            env0["HULK_INPUT"] = extra["HULK_INPUT"] + "," + g1
         so = open(os.path.join(out, "stdout.txt"), "wb")
         return subprocess.Popen([exe, os.path.join(RUN, "isos/extracted/default.xbe")], cwd=out,
                                 env=exe_env(exe, out, env0), stdout=so, stderr=subprocess.STDOUT,

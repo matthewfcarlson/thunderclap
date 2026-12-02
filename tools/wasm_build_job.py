@@ -719,7 +719,8 @@ def submit_job(a, spec, ov, slots, limit, label):
     stamp = inputs_stamp()
     spec.update({"inputs_stamp": stamp, "toolchain": {k: v[0] for k, v in toolchain().items()}, "submitted_by": a.name,
                  "tests": parse_tests(a.test, a.test_env, a.test_timeout)})
-    if any(t["kind"] in ("play3", "metal", "metal-ab") for t in spec["tests"]):
+    if any(t["kind"] in ("play3", "metal", "metal-ab") or (t["kind"] == "coop" and t.get("env", {}).get("HULK_COOP_PLAY3_AT"))
+           for t in spec["tests"]):
         rec = os.path.join(ROOT, "build/rp1/play3.hrp")
         if not os.path.exists(rec) or "ckpt/play3.ckref" not in {d for d, _ in input_items()}:
             sys.exit("play3 tests need build/rp1/play3.hrp and build/ckpt/play3.ckref here")
