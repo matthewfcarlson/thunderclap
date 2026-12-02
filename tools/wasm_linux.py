@@ -255,7 +255,7 @@ def cmd_build(a):
     share, inc = os.path.join(WABT, "share"), os.path.join(WABT, "include")
     od = os.path.join(OUT, "obj")
     os.makedirs(od, exist_ok=True)
-    gflags = [a.opt, "-I", AOT, "-I", share, "-I", inc, "-w", "-fno-strict-aliasing"]
+    gflags = [a.opt, "-I", AOT, "-I", share, "-I", inc, "-w", "-fno-strict-aliasing", "-ffp-contract=off"]
     impl = open(os.path.join(AOT, "game-impl.h"), "rb").read()
     jobs = []
     srcs = [os.path.join(AOT, f) for f in sorted(os.listdir(AOT)) if f.endswith(".c")] + \

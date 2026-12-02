@@ -2028,7 +2028,9 @@ def cmd_aot(a):
     if r.returncode:
         raise SystemExit("wasm2c: " + r.stderr[-2000:])
     share, inc = wabt_share()
-    flags = [a.opt, "-I", d, "-I", share, "-I", inc, "-w", "-fno-strict-aliasing"]
+    # (wdesync5) -ffp-contract=off: clang's C default on arm64 is `on` (fuse a*b+c inside one expression), x86-64's
+    # baseline has no FMA; wasm's float ops are IEEE one at a time, so no peer may fuse (cross-architecture sessions)
+    flags = [a.opt, "-I", d, "-I", share, "-I", inc, "-w", "-fno-strict-aliasing", "-ffp-contract=off"]
     jobs, objs = [], []
     impl = open(os.path.join(d, "game-impl.h"), "rb").read()
     import disc_pack            # the disc sources (run/disc.c: folders, .iso images, disc packs; zstd's decompressor)

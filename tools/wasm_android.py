@@ -151,7 +151,7 @@ def cmd_build(a):
         print("wasm2c %.0f s" % (time.time() - t), flush=True)
     od = os.path.join(OUT, "obj")
     os.makedirs(od, exist_ok=True)
-    gflags = [a.opt, "-I", d, "-I", share, "-I", inc, "-w", "-fno-strict-aliasing"]
+    gflags = [a.opt, "-I", d, "-I", share, "-I", inc, "-w", "-fno-strict-aliasing", "-ffp-contract=off"]
     impl = open(os.path.join(d, "game-impl.h"), "rb").read()
     jobs = []
     srcs = [os.path.join(d, f) for f in sorted(os.listdir(d)) if f.endswith(".c")] + \
