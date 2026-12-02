@@ -623,7 +623,12 @@ void host_confirm(u32 limit);
 u32 confirm_limit();
 // host: a guest's state hash for frame U against ours (false: a DESYNC, the guest leaves)
 void compare_hash(Peer* p, u32 u, uint64_t h) {
-    if (S->hashes[u % kRing] == h) {
+    // (wexit1, tests) HULK_COOP_FORCE_DESYNC=F: the first check at or after frame F fails whatever the hashes say
+    static const u32 force = (u32)std::max(env_int("HULK_COOP_FORCE_DESYNC", 0), 0);
+    static bool forced = false;
+    bool force_now = force && u >= force && !forced;
+    if (force_now) forced = true;
+    if (!force_now && S->hashes[u % kRing] == h) {
         S->hashes_ok++;
         LOG(1, "frame %u: slot %d's state hash agrees", u, p->slot);
         if (S->hashes_ok % 50 == 1) SAY("state hashes agree (%u checks; frame %u)", S->hashes_ok, u);

@@ -646,6 +646,14 @@ def test_coop(t, exes, base, spec):
         cfg, hs_env = coop_handshake(base)
     except RuntimeError as e:
         return {"cand": {"ok": False, "why": str(e)}}
+    dropexit = t.get("env", {}).get("HULK_COOP_TEST_DROPEXIT") == "1"
+    if dropexit:
+        # (wexit1) HULK_COOP_TEST_DROPEXIT=1: the host drops guest 1 with a forced state-hash DESYNC (netplay.cpp
+        # HULK_COOP_FORCE_DESYNC, frame 2,400), who plays on alone and chooses pause > Exit to Main Menu (START, up, A,
+        # then the quit confirm: up, A); the guest runs on to the end. A field guest hung there (a Linux handheld)
+        t["env"] = dict({"HULK_COOP_FORCE_DESYNC": "2400", "HULK_COOP_GUEST1_FRAMES": str(t["frames"]), "HULK_MOVIES": "0",
+                         "HULK_COOP_GUEST1_INPUT": "2600-2605:10,2680-2685:1,2760-2765:0/1,2900-2905:1,2960-2965:0/1"},
+                        **t.get("env", {}))
     port = 20000 + os.getpid() % 20000
     srv_log = open(os.path.join(base, "server.log"), "w")
     srv = subprocess.Popen([node, os.path.join(os.path.dirname(os.path.abspath(__file__)), "net/worker/test/local_server.mjs"),
@@ -679,6 +687,12 @@ def test_coop(t, exes, base, spec):
             v = env0.pop("HULK_GFX_WINDOW_" + rk, None)
             if v is not None and rk == role.upper():
                 env0["HULK_GFX_WINDOW"] = v
+        # (wexit1) HULK_SETTINGS_HOST / _GUEST1 / _GUEST2: that peer's HULK_SETTINGS (the boot-time settings a joiner
+        # then drops for the host's: heap scale, string-table capacity)
+        for rk in ("HOST", "GUEST1", "GUEST2"):
+            v = env0.pop("HULK_SETTINGS_" + rk, None)
+            if v is not None and rk == role.upper():
+                env0["HULK_SETTINGS"] = v
         # (wsprint1) HULK_COOP_HOST_INPUT=ITEMS: more of the host's own pad script (after its START/A items), for
         # gameplay in a co-op test (a sprint); every other peer keeps its own script
         hin = t.get("env", {}).get("HULK_COOP_HOST_INPUT")
@@ -695,7 +709,12 @@ def test_coop(t, exes, base, spec):
             env0.update(HULK_RECORD_BASE=os.path.join(RUN, "wbrun", "play3.hrp"), HULK_PLAY3_LIVE_AT=p3, HULK_FPS_CAP="0")
         g1 = env0.pop("HULK_COOP_GUEST1_INPUT", None)
         if g1 and role == "guest1":
-            env0["HULK_INPUT"] = extra["HULK_INPUT"] + "," + g1
+            # (wexit1: a leading "=" replaces the guest's own walking script instead of adding to it)
+            env0["HULK_INPUT"] = (START_SCRIPT + "," + g1[1:]) if g1.startswith("=") else extra["HULK_INPUT"] + "," + g1
+        # (wexit1) HULK_COOP_GUEST1_FRAMES=N: guest 1's own HULK_FRAMES (a run that goes on after the host's end or a drop)
+        gf = env0.pop("HULK_COOP_GUEST1_FRAMES", None)
+        if gf and role == "guest1":
+            env0["HULK_FRAMES"] = gf
         so = open(os.path.join(out, "stdout.txt"), "wb")
         return subprocess.Popen([exe, os.path.join(RUN, "isos/extracted/default.xbe")], cwd=out,
                                 env=exe_env(exe, out, env0), stdout=so, stderr=subprocess.STDOUT,
@@ -860,6 +879,23 @@ def test_coop(t, exes, base, spec):
                     and m["back"] and "hulk-coop-" not in m["back"][-1][1] and r.get("rc") == 0):
                 ok = False
                 r["why"] = "the guest's menu did not run as scripted: %s" % json.dumps(m)
+        if dropexit and role == "guest1":
+            # (wexit1) the guest agreed with the host until the drop, was dropped (the DESYNC line), played on alone, left
+            # for the front end (the string table loads again after the exit's frame) and ran to HULK_FRAMES (rc 0)
+            gtxt = open(os.path.join(base, role, "stdout.txt"), errors="replace").read()
+            drop = int(t["env"]["HULK_COOP_FORCE_DESYNC"])
+            reload_ = [int(x) for x in re.findall(r"strings: \d+ of \d+ entries, \d+ of \d+ pool characters[^(]*\(frame (\d+)\)", gtxt)]
+            before = [f for f in common if f < drop]
+            r["dropexit"] = {"joined": r["joined_frame"], "agreed_before_drop": len(before), "differing_before": [f for f in diff if f < drop][:5],
+                             "dropped": "DESYNC reported by the host" in gtxt, "alone": "playing on alone from frame" in gtxt,
+                             "front_end_after_drop": [f for f in reload_ if f > drop][:3], "rc": r.get("rc"),
+                             "last_hash_frame": max([int(x) for x in re.findall(r"hulk: frame (\d+) game hash", gtxt)] or [0])}
+            m = r["dropexit"]
+            if not (m["joined"] is not None and len(before) >= 3 and not m["differing_before"] and m["dropped"] and m["alone"]
+                    and m["front_end_after_drop"] and r.get("rc") == 0 and m["last_hash_frame"] >= int(t["env"]["HULK_COOP_GUEST1_FRAMES"]) - 600):
+                ok = False
+                r["why"] = "the dropped guest did not reach the front end and run on: %s" % json.dumps(m)
+            continue
         good = len(common) >= 10 and not diff and not r["desync"] and r["joined_frame"] is not None \
             and hev2 == gev2 and spawned
         if not good:

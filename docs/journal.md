@@ -4878,3 +4878,20 @@ queue shots, the player's settings, TAA, 1280x960):
   Before: the guest's shots are 1920x1080 with the picture at 0,0..800,600 (job 115635); after: 281,0..1638,1018 in a
   1920x1018 window (115636). The same run showed HULK_GFX_SHOT_DIR / _SHOT_GAME (statics of the front end) also
   restored from the host, so a guest's shots went to the host's folder: tools/wasm_gfx.py HOST_STATICS keeps them out.
+
+## 2026-12-02 wexit1: a dropped co-op guest's pause > Exit to Main Menu hung (Linux handheld, Vulkan): not reproduced
+
+- Report: after the host's DESYNC drop (frame 2100) the guest played on alone and chose pause > Exit to Main Menu; the app
+  hung for minutes (no log survived; 1152901d4's hulk.log keeps the next one).
+- Tried (host and guest 1 on one studio, forced drop: new `HULK_COOP_FORCE_DESYNC=2400`, guest scripted START, up, A, up, A at
+  2,600..2,965, guest to 9,000): null renderer and Metal; faithful and `remastered=1`; the guest joining by the front end's code
+  keyboard; the user's own code (a6c309f76 + coop.c of 7d0fd241e, before wwin4) with the host's window 800x600 and the guest's
+  1920x1080 (the corner picture reproduces and stays after the exit: shots at 3,200 / 3,600 / 4,500 still at 0,0..799,599; the
+  front end loads at 2,968 and the run reaches 9,000 at 30 fps: no hang; jobs 115643-115651); with wwin4's fix the same picture
+  fills the window after the exit (115649); and a guest booted faithful joining a remastered host (115650). Every one reaches
+  the front end and runs to the end. Only the Vulkan swapchain / gamescope path (not available here) and a real, diverged
+  guest state were not exercised, so the cause of the field hang is unknown; no speculative fix was made.
+- Side finding: a guest booted with other settings than the host's (faithful guest, remastered host: heap scale and
+  string-table capacity are boot-time) desynced at frame 1,860, 60 frames after the join (115650). A field DESYNC at 2,100
+  on a guest that did not boot remastered would look the same; not fixed here (co-op joins pin the host's settings after boot).
+- Regression test kept: `coop:9000:2` with `--test-env HULK_COOP_TEST_DROPEXIT=1` (docs/multiplayer.md knobs).

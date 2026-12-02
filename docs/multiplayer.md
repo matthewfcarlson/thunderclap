@@ -961,6 +961,13 @@ waiting), `HULK_COOP_SHIM=seed=S,delay=MS,jitter=MS,loss=PCT` (a seeded impairme
 `HULK_COOP_RELAY=PORT` + `HULK_COOP_RELAY_ONLY=1` (a local TURN relay in this process; only relayed candidates),
 `HULK_COOP_LOG=1|2|3`, `HULK_COOP_TMP=DIR`, `HULK_COOP_HASH_EVERY=N`, `HULK_COOP_DELAY=N`, `HULK_COOP_POLL_MS=N`
 (the host's idle lobby poll, 6,000; the coop test uses 700).
+`HULK_COOP_FORCE_DESYNC=F` (the host's first state-hash check at or after frame F fails: the guest is dropped as by a real
+DESYNC; wexit1), and the coop harness's `HULK_COOP_TEST_DROPEXIT=1` (that drop at frame 2,400, then guest 1 scripts START,
+up, A, up, A: pause > Exit to Main Menu and its confirm, and runs on to HULK_FRAMES; the verdict needs the join, equal hashes
+before the drop, the DESYNC and "playing on alone" lines, the front end's string tables loaded again after the exit and rc 0),
+`HULK_COOP_GUEST1_FRAMES=N` (guest 1's own HULK_FRAMES), `HULK_COOP_GUEST1_INPUT=ITEMS` (more of guest 1's pad script; a
+leading `=` replaces its walking script) and `HULK_SETTINGS_HOST` / `_GUEST1` / `_GUEST2` (that peer's HULK_SETTINGS: a joiner
+boots with them and drops them for the host's).
 
 **Tests.**
 
