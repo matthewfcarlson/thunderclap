@@ -79,6 +79,10 @@
 #endif
 #ifndef HULK_NET_BAKED
 static const unsigned char kNetBakedUrl[1] = {0}, kNetBakedKey[1] = {0};
+#define HULK_NET_BAKED_LOBBY 0
+#endif
+#ifndef HULK_NET_BAKED_LOBBY
+#define HULK_NET_BAKED_LOBBY 0
 #endif
 
 using namespace coopnet;
@@ -2686,7 +2690,8 @@ u32 w2c_hulk_net_status(struct w2c_hulk*, u32 buf, u32 cap) {
         memcpy(M(buf), t.data(), n);
         M(buf)[n] = 0;
     }
-    return (u32)S->status;
+    // (wshare1) bit 8: a lobby address is compiled in (netplay.local.json), so Share Co-op Reports defaults On
+    return (u32)S->status | (HULK_NET_BAKED_LOBBY ? 0x100u : 0u);
 }
 
 // the app quits (start.cpp hulk_app_quit): the guests get the last sets, everyone a goodbye; a guest's folder goes

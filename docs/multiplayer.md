@@ -1141,13 +1141,26 @@ the log to the maintainer, who reads it by id.
   `REPORT_READ_KEY` set the read also needs header `X-Hulk-Admin: <key>` (a wrong id, key or expired report all answer 404).
   No R2: a Durable Object per report needs no new paid binding.
 - **Game.** Gameplay Options has two rows, each player's own (never taken from the host: `hulk_settings_line` leaves them
-  out), remastered only: **Send Co-op Report** (a one-shot: Send, then back to Ready) and **Share Co-op Reports** (default
-  Off, saved). With Share On, a DESYNC (the host's hash check, or the host's notice to a guest) or a stall / freeze watchdog
+  out), remastered only: **Send Co-op Report** (a one-shot: Send, then back to Ready) and **Share Co-op Reports with Developer**
+  (saved; see "Default and privacy" below). With Share On, a DESYNC (the host's hash check, or the host's notice to a guest) or a stall / freeze watchdog
   sends one report a session by itself, with no question. In a session every peer's menu follows the host's pad: a guest
   sends on the host's Send only when its own Share is On. The module reaches the runner through the existing `net_menu`
   import (10 send, 11 / 12 Share off / on); no new import. The id shows as `Co-op: report sent: ID` on the Online Co-op row
   for a minute **outside a session** (the row's text is game state in one, and a per-peer id would desync it); the log has
   `hulk: co-op: report sent: ID` (a failure says why) wherever the player is.
+- **Default and privacy** (wshare1). The row defaults **On in a build made with a lobby address compiled in**
+  (`netplay.local.json`: the maintainer's own and family builds; `tools/wasm_app.py` writes `HULK_NET_BAKED_LOBBY 1` into
+  the masked `hulk_netplay_config.h`) and **Off in a plain clone** (no baked address; `coop.txt` / `HULK_NET_WORKER` do not
+  count). The module learns it with no new import: the runner's `net_status` return carries bit 8 (0x100) when a lobby is
+  baked (`gfx/netplay.c` `hulk_wasm_net_baked`, masked off where the status is read), and `hulk_settings_load` starts the
+  row On from it. A stored choice always wins: a file's `report_share=0` or `1` is read as written; a file that lacks the
+  key takes the default; `save` leaves the key out while the row equals the default, so only a real choice is stored
+  (files written by the first wlog1 builds hold `report_share=0` for everyone and so stay Off). Never in a replay, a
+  `HULK_INPUT` / `HULK_ROLLTEST` run (their settings are pinned faithful, Off) or a faithful session (the row is
+  remastered only); `HULK_SETTINGS=report_share=N` pins it. The disclosure is the row's own name, "Share Co-op Reports
+  with Developer" (the settings screen has no description field). What is sent is what **Contents** lists, scrubbed as
+  there (home folder and user name, room code, keys, token, addresses, long hex runs); never save data, the settings
+  file or room secrets; held 14 days, readable only with the report's id (and the read key when set).
 - **Contents** (runner, `netplay.cpp` "co-op reports"): build id, protocol, platform and arch, role, slot, players, the
   frame numbers (now, settled, last final, played, predicted, stalls, rollbacks), the status (state, why, drop reason),
   the session's settings line (the host's: what every peer runs; a player's own rows are not in it), the last ~2 minutes

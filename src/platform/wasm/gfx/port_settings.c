@@ -117,6 +117,7 @@ static void apply_coop(int value) {             /* (only a change: at load it is
 }
 void hulk_wasm_report_send(void);                                      /* netplay.c (wlog1) */
 void hulk_wasm_report_share_apply(int value);
+int hulk_wasm_net_baked(void);           /* netplay.c (wshare1) */
 static void apply_report_send(int value) {      /* (a one-shot: the row goes back to Ready) */
     if (value != 1) return;
     hulk_wasm_report_send();
@@ -429,11 +430,13 @@ static port_setting k_settings[] = {
      apply_coop},
     /* (wlog1, docs/multiplayer.md 18.3) co-op reports: Send Co-op Report posts this peer's session log (build, settings,
      * the last two minutes of state hash lines, platform; home folder, name, room code and addresses scrubbed) to the
-     * lobby, whose reply id the Online Co-op row shows; Share Co-op Reports (default Off) sends one by itself at a DESYNC
+     * lobby, whose reply id the Online Co-op row shows; Share Co-op Reports (default Off; On in a build with a lobby
+     * address compiled in, until the player saves a choice: hulk_settings_load; the row's name says who gets them,
+     * wshare1) sends one by itself at a DESYNC
      * or a stall watchdog. Each player's own (hulk_settings_line leaves both out); remastered only. */
     {"coop_report", "Send Co-op Report", PS_SCREEN_GAMEPLAY, PS_CHOICE, 2, {0, 1}, {"Ready", "Send"}, 0, 0, 1,
      apply_report_send},
-    {"report_share", "Share Co-op Reports", PS_SCREEN_GAMEPLAY, PS_ONOFF, 2, {0, 1}, {"Off", "On"}, 0, 0, 1,
+    {"report_share", "Share Co-op Reports with Developer", PS_SCREEN_GAMEPLAY, PS_ONOFF, 2, {0, 1}, {"Off", "On"}, 0, 0, 1,
      hulk_wasm_report_share_apply},
     {"developer", "Developer Mode", PS_SCREEN_NONE, PS_ONOFF, 2, {0, 1}, {"Off", "On"}, 0, 0, 0, apply_developer},
     {"dev_charge", "Force Charge Sprint", PS_SCREEN_GAMEPLAY, PS_CHOICE, 4, {0, 1, 2, 3}, {"Off", "I", "II", "III"},
@@ -561,9 +564,9 @@ static void save(void) {
     snprintf(path, sizeof path, "%s/port_settings.txt", settings_dir());
     int32_t f = hio_open(path, HIO_CREATE);
     if (f < 0) return;
-    int n = 0;
+    int n = 0, rs = hulk_settings_find("report_share"), share_default = hulk_wasm_net_baked();
     for (int i = 0; i < N_SETTINGS; i++)
-        if (!is_session_row(k_settings[i].key))
+        if (!is_session_row(k_settings[i].key) && !(i == rs && g_user[i] == share_default))   /* (wshare1: only a choice) */
             n += snprintf(buf + n, sizeof buf - (size_t)n, "%s=%d\n", k_settings[i].key, g_user[i]);
     hio_write(f, buf, (uint32_t)n, 0);
     hio_close(f);
@@ -702,6 +705,10 @@ void hulk_settings_load(void) {
     for (int i = 0; i < N_SETTINGS; i++)
         g_user[i] = g_pinned ? k_settings[i].faithful : k_settings[i].remastered;
     if (!g_pinned) {
+        /* (wshare1) a build with a lobby address compiled in shares co-op reports unless the file says otherwise (a
+         * file without the key takes this default; a saved report_share=0 stays off) */
+        int rs = hulk_settings_find("report_share");
+        if (rs >= 0 && hulk_wasm_net_baked()) g_user[rs] = 1;
         char path[600], buf[4096];
         snprintf(path, sizeof path, "%s/port_settings.txt", settings_dir());
         int32_t f = hio_open(path, HIO_READ);

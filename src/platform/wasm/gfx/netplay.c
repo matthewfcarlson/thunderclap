@@ -728,7 +728,7 @@ void hulk_wasm_net_apply(int value) {
     g_join_hint = 0;
     if (value == 2) {
         char st[160];
-        uint32_t kind = gi_net_status(st, sizeof st);
+        uint32_t kind = gi_net_status(st, sizeof st) & 0xffu;
         if (kind == 1 || kind == 2 || kind == 4) return;     /* (wjoin4: hosting or in a game: the row shows the room's code) */
         g_join_hint = !hulk_wasm_join_keyboard();
         return;
@@ -741,6 +741,14 @@ void hulk_wasm_net_apply(int value) {
 void hulk_wasm_report_send(void) {
     if (ff_replay_active()) return;
     gi_net_menu(10, "");
+}
+/* (wshare1) 1 when the runner has a lobby address compiled in (a build made with netplay.local.json: the maintainer's
+ * own and family builds): Share Co-op Reports then defaults On, a stored choice still winning (port_settings.c). The
+ * runner reports it in bit 8 of the status, so there is no new import. Never in a replay. */
+int hulk_wasm_net_baked(void) {
+    char t[16];
+    if (ff_replay_active()) return 0;
+    return (gi_net_status(t, sizeof t) & 0x100u) != 0;
 }
 void hulk_wasm_report_share_apply(int value) {
     static int last;
@@ -756,7 +764,7 @@ int hulk_wasm_net_join(const char* typed) {
     char digits[ROOM_DIGITS_LEN + 1];
     if (ff_replay_active() || !room_code_digits(typed, digits)) return 0;
     char st[160];
-    uint32_t kind = gi_net_status(st, sizeof st);     /* (ST_*: 1 making, 2 hosting, 3 joining, 4 in a game) */
+    uint32_t kind = gi_net_status(st, sizeof st) & 0xffu;     /* (ST_*: 1 making, 2 hosting, 3 joining, 4 in a game) */
     if (kind == 1 || kind == 2) return -1;
     if (kind == 3) return -2;
     if (kind == 4) return -3;
@@ -770,7 +778,7 @@ int hulk_wasm_net_join(const char* typed) {
 uint32_t hulk_wasm_net_status(char* buf, uint32_t cap) {
     static char t[160];
     enum { ST_IDLE, ST_WORKING, ST_HOSTING, ST_JOINING, ST_IN, ST_FAILED };
-    uint32_t st = ff_replay_active() ? ST_IDLE : gi_net_status(t, sizeof t);
+    uint32_t st = ff_replay_active() ? ST_IDLE : gi_net_status(t, sizeof t) & 0xffu;
     char code[24];
     if (room_code_typed(t, code)) {             /* (wjoin3) in two groups, "ABC-DEFG": the typed form ignores the dash */
         memmove(code + 4, code + 3, strlen(code + 3) + 1);
