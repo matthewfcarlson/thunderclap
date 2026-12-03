@@ -2060,3 +2060,11 @@ first matrix, on current main, joined every pairing (On/Off both ways, heap scal
 refusal would turn a working join away (`kCfgStrict` in netplay.cpp flips the default if a longer run finds a pairing that
 desyncs; the cells `refuse-on-off` and `refuse-off-on` keep the refusal path tested, `strict-on-on` and `strict-off-off`
 that equal boots are untouched).
+
+**Results (studio).** First matrix on main at b312219ef (job 115662, harness only): every cell passed (the x86 cells
+skipped); the `loss` cell failed once in the next run on a log artefact, not state (the damage filter's "ignored (N so
+far" line, which a rollback logs again: not compared any more). The x86 cells passed on 115684's wasm built for
+x86-64 (`HULK_APP_ARCH=x86_64`, build/wdesync5's SDL3 and bgfx libs; guest 91 and host 119 hashes agreeing, every tag
+too; job 115713). With the digest and rebased on 38f481a1a: `coop-matrix:9000:all` job 115738 all cells ok (x86 cells
+skipped: no `--x86-app`), `play3:30000` records identical to control 115725 (main without the change), gate 0. A
+deliberate DESYNC (`--test-env HULK_COOP_FORCE_DESYNC=2400`) fails `on-on` ("guest1: DESYNC", job 115724).
