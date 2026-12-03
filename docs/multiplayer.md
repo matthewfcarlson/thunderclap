@@ -2015,3 +2015,48 @@ A harness limit, not a bug: `HULK_COOP_PLAY3_AT` with no host bot never spawns t
 about 270 frames after the drop and the host's START has to land after that: `HULK_COOP_HOST_INPUT` at 36,300 did not,
 jobs 115732/115733); and a guest started while the host still replays burns its own `HULK_FRAMES` waiting for the room
 (`HULK_COOP_GUEST1_FRAMES` larger, job 115731).
+
+## 29. The co-op matrix, impairment knobs and the join's config digest (wmatrix1, 2026-12-03)
+
+**The matrix** (`tools/coop_matrix.py`, `wasm_build_job.py ... --test coop-matrix:FRAMES[:CELLS]`). One test kind that
+expands to a `coop` test per cell (named `matrix-CELL`), each with settings, executable and pad script of its own per
+peer: `peer_env` (HULK_SETTINGS, HULK_STR_CAP, HULK_HEAP_SCALE, HULK_COOP_SHIM, HULK_COOP_FREEZE, `HULK_INPUT_EXTRA`
+= more pad items after the peer's script), `peer_exe` (`x86`: the Intel build under `arch -x86_64`, shipped with
+`--x86-app PATH` as wbrun/x86/hulk-app; without it the cell reports `skipped`, never a pass), `rejoin` (guest 1 runs to
+its present N and leaves; a new guest 1 joins the same room, role `guest1b`), `expect_drop` and `expect_refused`.
+CELLS is a comma list of cell names and groups (`quick`, `all`, `nightly`); `tools/coop_matrix.py list` prints them:
+Remastered On/Off per peer (`on-on`, `off-off`, `on-off`, `off-on`), the guest's string capacity and heap scale
+(`strcap`, `heapscale`), Tutorial Skip and Traversal Moves differing per peer, seeded pad scripts (`play`), 3 players
+(`three`, `three-mixed`), arm64 host with an x86-64 guest and the reverse (`x86-guest`, `x86-host`), a guest that leaves
+and rejoins (`rejoin`), 5% loss with jitter, reordering and duplicates (`loss`), a frozen guest that catches up
+(`freeze`) and one the host's watchdog drops (`freeze-drop`), and the strict boot-config cells below. A cell fails on a
+DESYNC line, any state hash that differs from the host's after the join, any probe tag that differs (the result names the
+first: frame, probe (`legacy flow clock rng hulk camera actors mission sound particle props poses`), host and guest
+values: `first_diverging_tag`), a stall watchdog line (`sent no set / no pad for`, `stopped responding`) unless the cell
+expects the drop, and the earlier coop test's checks (guests joined, game events agree, Hulks spawned).
+`HULK_COOP_TAGS` is on in every test (netplay.c prints the tags with each state hash).
+
+**Soak wrapper.** `tools/coop_soak.py run --exe JOB|PATH [--cells all] [--frames 9000] [--hosts studio,mac2]
+[--x86-app PATH]` splits the cells round-robin over the hosts (one `wasm_build_job.py test` job each), waits, and prints
+one table (ok / FAILED with the cause and the first diverging tag / SKIP); exit status 1 when a cell failed. `summarize
+JOB...` prints it for finished jobs. A nightly runs it on the day's build.
+
+**Impairment knobs** (netplay.cpp; per peer through `peer_env`, or HULK_COOP_SHIM in any run, including
+`tests/net/coop_loop.sh`'s SHIM argument): `HULK_COOP_SHIM=seed=S,delay=MS,jitter=MS,loss=PCT,reorder=PCT[,reorder_ms=MS],
+dup=PCT,rate=KBPS` (reorder holds a share of datagrams 0.5-1.5 x reorder_ms longer, so later ones overtake them; dup sends
+a share twice) and `HULK_COOP_FREEZE=FRAME:MS` (this game's thread sleeps once at that frame while its network thread keeps
+answering pings: the peer-freeze the watchdogs are for; `HULK_COOP_STALL_MS` shortens the host's watchdog).
+
+**The join's config digest** (protocol 6). The module hands the app its boot facts once (`hulk_net_menu` what 9, from
+`ff_coop_frame_end`: `r=<Remastered switch at boot>,h=<heap scale %>,s=<string-table entries>`, stream.c
+`hulk_wasm_boot_config`); the guest's hello carries them and the host compares. What can change in a running game
+(Tutorial Skip, Traversal Moves and every settings row) travels in the host's settings line and is the guest's for the
+session; the build id and the XBE hash were checked already. A differing boot (what cannot change mid-run) is logged
+(`boot config differs (host ..., guest ...)`) and, with `HULK_COOP_CFG=strict`, refused before any state is sent, the
+guest's Online Co-op row saying what to do: `Host runs Remastered Edition: turn it On and restart`, `Host runs the original
+game: turn Remastered Edition Off and restart`, or the heap / string-table variants. **The default is lenient**: the
+first matrix, on current main, joined every pairing (On/Off both ways, heap scale 200% against 300%, string table
+4,096 against 3,000, Tutorial Skip and Traversal Moves apart) with every hash and tag agreeing for 9,000 frames, so a
+refusal would turn a working join away (`kCfgStrict` in netplay.cpp flips the default if a longer run finds a pairing that
+desyncs; the cells `refuse-on-off` and `refuse-off-on` keep the refusal path tested, `strict-on-on` and `strict-off-off`
+that equal boots are untouched).

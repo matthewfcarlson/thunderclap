@@ -34,9 +34,11 @@
 // say hello to the host with a wrong peer key),
 // HULK_COOP_HOST=1, HULK_COOP_JOIN=CODE (eight digits or the 7 typed characters; or @FILE: the code in a file, waited for), HULK_COOP_CODE_FILE=F (the host
 // writes its code there), HULK_COOP_DELAY=N, HULK_COOP_HASH_EVERY=N, HULK_COOP_POLL_MS=N, HULK_COOP_SHIM=seed=S,delay=MS,jitter=MS,loss=PCT
+// [,reorder=PCT[,reorder_ms=MS]][,dup=PCT] (wmatrix1: a share of datagrams held back / sent twice)
 // [,rate=KBPS[,queue=MS]] (impairment on every datagram this peer sends; rate: a bottleneck of KB/s, a drop-tail
 // queue of MS, 50: wnet3), HULK_COOP_RELAY=PORT (run a local TURN relay in this process:
-// tests), HULK_COOP_LOG=1|2, HULK_COOP_TMP=DIR; rollback (wroll3): HULK_COOP_ROLLBACK=0|1, HULK_COOP_INPUT_DELAY=0|1,
+// tests), HULK_COOP_FREEZE=FRAME:MS (wmatrix1, tests: this game's thread sleeps MS once at that frame; its network
+// thread keeps answering pings), HULK_COOP_LOG=1|2, HULK_COOP_TMP=DIR; rollback (wroll3): HULK_COOP_ROLLBACK=0|1, HULK_COOP_INPUT_DELAY=0|1,
 // HULK_COOP_WINDOW=N (1..30), HULK_COOP_THROTTLE_MS=N (34: the longest wait a frame), HULK_COOP_MISPREDICT=N
 // (every Nth predicted frame wrong on purpose); the module's HULK_COOP_RESIM_MS=N (20: frames played again a tick);
 // HULK_COOP_PARTIAL=0 (wnet3: no partial sets: the host relays none, a guest predicts from complete ones only),
@@ -102,9 +104,10 @@ void report_auto(const char* kind, const char* why);     // (wlog1) a DESYNC or 
 extern "C" void hulk_status_notice(const char* text, int ms);
 extern "C" void hulk_status_flags(uint32_t flags);
 extern "C" void hulk_status_vitals(uint32_t w, float hp, float mx);
-constexpr u32 kProto = 5;                 // (2: the hello and welcome carry MACs, wnet2; 3: SNAPACK's window, wcoop3b;
+constexpr u32 kProto = 6;                 // (2: the hello and welcome carry MACs, wnet2; 3: SNAPACK's window, wcoop3b;
                                           //  4: prediction and rollback, T_SYNC's frame advantage, wroll3;
-                                          //  5: T_PART, the host relays each pad as it arrives, wnet3)
+                                          //  5: T_PART, the host relays each pad as it arrives, wnet3;
+                                          //  6: the hello carries the guest's boot config, wmatrix1)
 constexpr u32 kAckBits = 256;            // chunks a SNAPACK's window reports
 constexpr u32 kRing = 8192;               // updates kept (sets, inputs, hashes)
 constexpr u32 kPlay = 64;                 // (wroll3) the sets this peer played, by frame: the rollback's record
@@ -161,6 +164,7 @@ struct Shim {
     bool on = false;
     uint64_t s = 1;
     double delay = 0, jitter = 0, loss = 0;
+    double reorder = 0, reorder_ms = 120, dup = 0;      // (wmatrix1) % of datagrams held reorder_ms longer (arrive after later ones), % sent twice
     double rate = 0, queue = 50, busy = 0;  // (wnet3) a bottleneck: bytes a millisecond (0: none), its queue in ms, drop-tail
     uint64_t queued_drops = 0;
     double rnd() {          // xorshift64*: seeded, so a test's impairment is the same run to run
@@ -353,7 +357,10 @@ void send_pkt(Peer* p, const std::vector<uint8_t>& d) {
         S->shim.busy = at = start + (double)(d.size() + 28) / S->shim.rate;    // (+ IP and UDP headers)
     }
     double due = at + S->shim.delay + S->shim.jitter * S->shim.rnd();
+    if (S->shim.reorder > 0 && S->shim.rnd() * 100 < S->shim.reorder) due += S->shim.reorder_ms * (0.5 + S->shim.rnd());
     S->delayed.push({due, p, d});
+    if (S->shim.dup > 0 && S->shim.rnd() * 100 < S->shim.dup)
+        S->delayed.push({due + S->shim.jitter * S->shim.rnd() + 1, p, d});
 }
 std::vector<uint8_t> pkt(uint8_t type) { return {kMagic, type}; }
 
@@ -449,6 +456,44 @@ Peer* new_peer(int slot, int gen) {
 std::string build_id() {
     static const char* t = getenv("HULK_NET_BUILD");     // (wlife1, tests) pose as another build of the app
     return t && *t ? t : HULK_BUILD_ID;
+}
+// (wmatrix1) the boot config digest: what a game was started with and cannot change while it runs (gfx/stream.c: "r=1,h=200,
+// s=4096": the Remastered Edition switch at boot, the heaps' scale in percent, the string table's entries; the module hands
+// it over once, hulk_net_menu what 9). A guest's hello carries it; the host refuses a guest whose boot differs where the
+// host's snapshot cannot be played on it (cfg_refusal), saying what to change, instead of letting it desync. Settings
+// that can change in a running game (tutorial skip, traversal moves, every setting row) travel with the host's settings
+// line and are the guest's for the session, so they are not part of it.
+std::string g_cfg_s;
+std::mutex g_cfg_mu;
+std::string cfg_get() {
+    std::lock_guard<std::mutex> lk(g_cfg_mu);
+    return g_cfg_s;
+}
+int cfg_field(const std::string& c, char k) {
+    for (size_t i = 0; i + 2 < c.size(); i++)
+        if (c[i] == k && c[i + 1] == '=' && (i == 0 || c[i - 1] == ',')) return atoi(c.c_str() + i + 2);
+    return -1;
+}
+// the status row's text for a guest that must not join this host, or empty. wmatrix1's matrix (tools/coop_matrix.py) joins
+// every pairing of Remastered On/Off, a different heap scale and a different string table and the peers agree to the end
+// (the settings line carries the host's switches, the heap flag is game state: stream.c g_roomy), so by default a differing
+// boot is only logged and the guest plays the host's game. HULK_COOP_CFG=strict (kCfgStrict: flip it if a pairing is found
+// to desync) refuses it with the text that says what to change, before any state is sent.
+constexpr bool kCfgStrict = false;
+std::string cfg_refusal(const std::string& host, const std::string& guest) {
+    if (guest.empty() || host.empty() || host == guest) return "";
+    static const char* e = getenv("HULK_COOP_CFG");
+    bool strict = e && *e ? !strcmp(e, "strict") : kCfgStrict;
+    if (!strict) return "";
+    int hr = cfg_field(host, 'r'), gr = cfg_field(guest, 'r');
+    if (hr != gr && hr >= 0 && gr >= 0)
+        return hr ? "Host runs Remastered Edition: turn it On and restart" :
+                    "Host runs the original game: turn Remastered Edition Off and restart";
+    if (cfg_field(host, 'h') != cfg_field(guest, 'h'))
+        return "Host's game memory is set up differently (heap scale): restart both games the same way";
+    if (cfg_field(host, 's') != cfg_field(guest, 's'))
+        return "Host's text capacity differs (string table): restart both games the same way";
+    return "";
 }
 uint64_t g_xbe_hash;
 std::string xbe_path() {
@@ -732,7 +777,7 @@ void handle(Peer* p, const uint8_t* d, size_t n) {
             memcpy(bid, q + 12, 48);
             bid[48] = 0;
             std::string why, gnonce;
-            if (proto != kProto || n < 61 + 16 + 32) why = "another co-op protocol";
+            if (proto != kProto || n < 61 + 16 + 32 + 1) why = "another co-op protocol";
             else {
                 // (wnet2) the guest proves it holds the peer key the Worker gave the guest of this slot and generation
                 gnonce.assign((const char*)q + 61, 16);
@@ -744,6 +789,11 @@ void handle(Peer* p, const uint8_t* d, size_t n) {
             } else if (build_id() != bid) why = std::string("another build of the app (host ") + build_id() + ", guest " + bid + ")";
             else if (xh != xbe_hash()) why = "another copy of the game (the XBE differs)";
             else if (q[60] != renderer_class()) why = "a headless game and one with a renderer cannot play together";
+            else if (n >= 61 + 16 + 32 + 1 + q[109]) {
+                std::string gc((const char*)q + 110, q[109]), hc = cfg_get();
+                if (!gc.empty() && gc != hc) SAY("slot %d: boot config differs (host %s, guest %s)", p->slot + 1, hc.c_str(), gc.c_str());
+                why = cfg_refusal(hc, gc);
+            }
             auto r = pkt(T_WELCOME);
             r.push_back(why.empty() ? 1 : 0);
             {
@@ -1212,6 +1262,9 @@ void pump_main() {
                         r.insert(r.end(), p->hello_nonce.begin(), p->hello_nonce.end());
                         std::string mac = hello_mac(p, p->hello_nonce, kProto, bid);
                         r.insert(r.end(), mac.begin(), mac.begin() + 32);
+                        std::string cfg = cfg_get();
+                        r.push_back((uint8_t)std::min<size_t>(cfg.size(), 60));       // (protocol 6) the boot config
+                        r.insert(r.end(), cfg.begin(), cfg.begin() + std::min<size_t>(cfg.size(), 60));
                         send_pkt(p, r);
                         last_hello = now;
                     }
@@ -1607,10 +1660,15 @@ void parse_shim() {
         else if (!strncmp(p, "loss=", 5)) S->shim.loss = atof(p + 5);
         else if (!strncmp(p, "rate=", 5)) S->shim.rate = atof(p + 5);      // (KB/s: bytes a millisecond)
         else if (!strncmp(p, "queue=", 6)) S->shim.queue = atof(p + 6);
+        else if (!strncmp(p, "reorder=", 8)) S->shim.reorder = atof(p + 8);
+        else if (!strncmp(p, "reorder_ms=", 11)) S->shim.reorder_ms = atof(p + 11);
+        else if (!strncmp(p, "dup=", 4)) S->shim.dup = atof(p + 4);
         p = strchr(p, ',');
         if (p) p++;
     }
     SAY("impairment: %.0f ms + up to %.0f ms jitter, %.1f%% loss (seeded)", S->shim.delay, S->shim.jitter, S->shim.loss);
+    if (S->shim.reorder > 0 || S->shim.dup > 0)
+        SAY("impairment: %.1f%% reordered (+%.0f ms), %.1f%% duplicated", S->shim.reorder, S->shim.reorder_ms, S->shim.dup);
     if (S->shim.rate > 0) SAY("impairment: a %.0f KB/s link, %.0f ms of queue", S->shim.rate, S->shim.queue);
 }
 
@@ -2587,6 +2645,20 @@ void w2c_hulk_net_guest_ready(struct w2c_hulk*, u32 ok, u32 next_update) {
 u32 w2c_hulk_net_step(struct w2c_hulk*, u32 frame, u32 how, u32 out, u32 info) {
     init_once();
     if (!S->started) return 0;
+    {   // (wmatrix1, tests) HULK_COOP_FREEZE=FRAME:MS: the game thread hangs once, as a peer's machine does (the pump
+        // thread keeps answering pings), so the other peers' stall watchdogs and prediction see it
+        static const char* fz = getenv("HULK_COOP_FREEZE");
+        static bool frozen = !(fz && *fz);
+        if (!frozen && S->session) {
+            u32 at = (u32)strtoul(fz, nullptr, 10);
+            const char* c = strchr(fz, ':');
+            if (frame >= at) {
+                frozen = true;
+                SAY("freeze: this game's thread sleeps %d ms at frame %u", c ? atoi(c + 1) : 1000, frame);
+                std::this_thread::sleep_for(std::chrono::milliseconds(c ? atoi(c + 1) : 1000));
+            }
+        }
+    }
     SetRec s;
     u32 inf[2] = {0, 0};
     if (!(how & 2)) {      // (wguest2) "Waiting for host": a guest in a menu, a load or a mission's end follows the host's pad
@@ -2658,6 +2730,12 @@ void w2c_hulk_net_hash(struct w2c_hulk*, u32 update, u64 hash) {
 // the menu's Online Co-op row (gfx/netplay.c): 0 off, 1 host a game, 2 join CODE. A peer of a session gets the host's
 // presses too (its menus follow pad 0): a guest ignores "host" and "join" while it is in a game, and "off" leaves.
 void w2c_hulk_net_menu(struct w2c_hulk*, u32 what, u32 code) {
+    if (what == 9) {          // (wmatrix1) the game's boot config, before any hello (no init: a test's room starts lazily)
+        std::string cfg = code ? (const char*)M(code) : "";
+        std::lock_guard<std::mutex> lk(g_cfg_mu);
+        g_cfg_s = cfg;
+        return;
+    }
     init_once();
     std::string c = code ? (const char*)M(code) : "";
     bool busy;

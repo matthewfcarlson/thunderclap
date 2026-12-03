@@ -567,6 +567,9 @@ def is_input_path(rel):
     return rel not in INPUT_EXCEPT and any(rel == x or rel.startswith(x + "/") for x in INPUT_PATHS)
 
 
+# (wmatrix1) coop-matrix:FRAMES[:CELLS] expands to one coop test per cell of tools/coop_matrix.py (per-peer settings, executable
+# and pad scripts; DESYNC, a stall-watchdog trip or a differing probe tag fails a cell and names the first one)
+MATRIX_USAGE = "coop-matrix:FRAMES[:CELLS] (CELLS: names or groups of `tools/coop_matrix.py list`; default all)"
 TEST_KINDS = {"play3": 1, "rolltest": 2, "input": (1, 2), "coop": (1, 2, 3), "coop-sprint": (1, 2, 3)}
 # (wdesync2) coop-sprint: a coop test whose host sprints off from the guests with every Traversal Move bought,
 # remastered, the guests' predictions of his pad spoilt every 5th frame (--test-env overrides any of these). His Hulk
@@ -586,7 +589,7 @@ METAL_KINDS = ("metal", "metal-input", "metal-ab")
 SHOT_MAX = 64
 AB_KNOB = re.compile(r"^HULK_[A-Z0-9]+_AB$")
 TEST_USAGE = ("play3:FRAMES, PLAYTHROUGH:FRAMES (tools/playthrough.py's NAME), rolltest:A:B, input:FRAMES[:EVERY], "
-              "coop:FRAMES[:PEERS[:SECOND_JOIN_S]], coop-sprint:FRAMES[:PEERS[:SECOND_JOIN_S]], metal:[PLAYTHROUGH:]FRAMES[:SHOTS], metal-input:FRAMES[:SHOTS] or "
+              "coop:FRAMES[:PEERS[:SECOND_JOIN_S]], coop-matrix:FRAMES[:CELLS], coop-sprint:FRAMES[:PEERS[:SECOND_JOIN_S]], metal:[PLAYTHROUGH:]FRAMES[:SHOTS], metal-input:FRAMES[:SHOTS] or "
               "metal-ab:[PLAYTHROUGH:]FRAMES (SHOTS: game frames, comma-separated)")
 TEST_ENV_OK = re.compile(r"^(HULK_[A-Z0-9_]+|SDL_[A-Z0-9_]+)$")
 FETCHED = os.path.join(jobq.JOBS, "wb-fetched.json")
@@ -605,6 +608,23 @@ def parse_tests(specs, test_env, timeout):
         name, _, body = sp.rpartition("=")
         f = body.split(":")
         kind, nums = f[0], f[1:]
+        if kind == "coop-matrix":
+            if not nums or not nums[0].isdigit() or len(nums) > 2:
+                sys.exit("--test %s: %s" % (sp, MATRIX_USAGE))
+            import coop_matrix
+            for c in coop_matrix.select(nums[1] if len(nums) > 1 else "all"):
+                t = {"kind": "coop", "name": (name + "-" if name else "") + "matrix-" + c["name"],
+                     "env": dict(c["env"], **env), "timeout": timeout, "frames": max(int(nums[0]), c.get("frames", 0)),
+                     "peers": c["peers"], "second": None, "peer_env": c["peer_env"], "peer_exe": c["peer_exe"],
+                     "matrix": c["name"], "why": c["why"]}
+                for k in ("rejoin", "expect_drop", "expect_refused"):
+                    if c.get(k):
+                        t[k] = c[k]
+                if t["name"] in names:
+                    sys.exit("--test: two tests named %s (NAME=...)" % t["name"])
+                names.add(t["name"])
+                out.append(t)
+            continue
         if kind in METAL_KINDS:
             out.append(parse_metal(sp, name, kind, nums, env, timeout, names))
             continue
@@ -739,6 +759,10 @@ def submit_job(a, spec, ov, slots, limit, label):
                 for f in fs:
                     q = os.path.join(dp, f)
                     ov["wbrun/%s.seed/%s" % (t["rec"], os.path.relpath(q, seed))] = q
+    if getattr(a, "x86_app", None):      # (wmatrix1) the Intel build of the same commit, run under Rosetta by the x86 cells
+        if not os.path.isfile(a.x86_app):
+            sys.exit("--x86-app: no file %s" % a.x86_app)
+        ov["wbrun/x86/hulk-app"] = os.path.abspath(a.x86_app)
     for role, x in (("ctl", getattr(a, "control", None)), ("cand", getattr(a, "exe", None))):
         if x:
             p = resolve_exe(x)
@@ -1012,6 +1036,8 @@ def main():
                        "metal:[REC:]FRAMES[:SHOTS] | metal-input:FRAMES[:SHOTS] | metal-ab:[REC:]FRAMES")
         q.add_argument("--test-env", action="append", help="HULK_*/SDL_* K=V for every test run")
         q.add_argument("--test-timeout", type=int, default=3600, help="seconds per test run")
+        q.add_argument("--x86-app", help="coop-matrix: an x86-64 hulk-app of the same commit (HULK_APP_ARCH=x86_64) for the "
+                                         "x86-guest / x86-host cells, run under Rosetta (wmatrix1)")
     test_opts(p)
     p = sp.add_parser("test")
     p.add_argument("--name", required=True)

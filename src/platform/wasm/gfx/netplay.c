@@ -65,6 +65,7 @@ int ff_stack_ranges(uint32_t* out, int cap);
 uint32_t ff_sched_dead_ranges(uint32_t* out, int cap);
 void hulk_wasm_coop_set_local_view(int k);         /* coop.c (wcoop1) */
 uint32_t hulk_wasm_net_status(char* buf, uint32_t cap);
+void hulk_wasm_boot_config(char* buf, int cap);   /* stream.c */
 void hulk_wasm_net_label(const char* text);        /* fe_options.c */
 /* ring.c (wroll2): keyframes and rollbacks */
 void ff_ring_config(int slots);
@@ -381,6 +382,15 @@ int ff_coop_frame_end(void) {
     static uint8_t local[32];       /* (wguest2: bytes 18..31 are the runner's picture-only notes, below) */
     static coop_set s;
     static uint32_t info[2];
+    {                                           /* (wmatrix1) the boot config the guest's hello carries and the host checks */
+        static int cfg_sent;
+        if (!cfg_sent) {
+            char b[64];
+            hulk_wasm_boot_config(b, sizeof b);
+            gi_net_menu(9, b);
+            cfg_sent = 1;
+        }
+    }
     uint32_t f = SIM->frame;
     int resim = ff_ring_resim();
     if (resim) {

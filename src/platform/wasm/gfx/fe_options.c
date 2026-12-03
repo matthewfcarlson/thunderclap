@@ -517,6 +517,7 @@ static uint32_t str_cap(void) {
     uint32_t n = e && *e ? (uint32_t)strtoul(e, 0, 0) : hulk_wasm_heap_scale() > 100 ? STR_CAP : STR_CAP_GAME;
     return n < STR_CAP_GAME ? STR_CAP_GAME : n > 16384 ? 16384 : n;
 }
+uint32_t hulk_wasm_str_cap(void) { return str_cap(); }    /* (wmatrix1: the co-op join's config digest) */
 void ffh_hulk_app_fe_strings(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     (void)edx, (void)rb;
     uint32_t cap = str_cap(), heap = ff_call(FN_HEAP_CUR, 0);

@@ -216,6 +216,10 @@ def prune_ir(env, out):
 # HULK_HASH_EVERY; with a control executable each test runs on both and the candidate is compared with the control.
 START_SCRIPT = "300-305:10,400-405:0/1,1000-1005:0/1"     # START, then A: through the front end into the game
 HASH = re.compile(r"hulk: frame (\d+) game hash (0x[0-9a-f]+)")
+# (wmatrix1) HULK_COOP_TAGS=1's per-frame probe tags (gfx/netplay.c), and the stall watchdogs' lines (netplay.cpp)
+COOP_TAGS = re.compile(r"hulk: co-op: frame (\d+) tags ((?:[0-9a-f]{8} ?)+)")
+TAG_NAMES = ["legacy", "flow", "clock", "rng", "hulk", "camera", "actors", "mission", "sound", "particle", "props", "poses"]
+STALL_LINE = re.compile(r"sent no set for|sent no pad for|stopped responding")
 COOP_HASH = re.compile(r"hulk: co-op: frame (\d+) state hash ([0-9a-f]+)")
 
 
@@ -646,6 +650,8 @@ def test_coop(t, exes, base, spec):
         cfg, hs_env = coop_handshake(base)
     except RuntimeError as e:
         return {"cand": {"ok": False, "why": str(e)}}
+    if "x86" in t.get("peer_exe", {}).values() and not os.path.isfile(os.path.join(RUN, "wbrun", "x86", "hulk-app")):
+        return {"cand": {"ok": True, "skipped": "no x86-64 app shipped (wasm_build_job --x86-app PATH)"}}
     dropexit = t.get("env", {}).get("HULK_COOP_TEST_DROPEXIT") == "1"
     if dropexit:
         # (wexit1) HULK_COOP_TEST_DROPEXIT=1: the host drops guest 1 with a forced state-hash DESYNC (netplay.cpp
@@ -729,10 +735,24 @@ def test_coop(t, exes, base, spec):
             env0["HULK_INPUT"] = (START_SCRIPT + "," + g1[1:]) if g1.startswith("=") else extra["HULK_INPUT"] + "," + g1
         # (wexit1) HULK_COOP_GUEST1_FRAMES=N: guest 1's own HULK_FRAMES (a run that goes on after the host's end or a drop)
         gf = env0.pop("HULK_COOP_GUEST1_FRAMES", None)
+        if t.get("rejoin") and role == "guest1":
+            gf = str(t["rejoin"])
         if gf and role == "guest1":
             env0["HULK_FRAMES"] = gf
+        # (wmatrix1) the matrix's per-peer parts: env (a peer's own settings, string capacity, heap scale, shim, freeze),
+        # extra pad items after its script (HULK_INPUT_EXTRA), and its executable ("x86": the Intel build under Rosetta)
+        pkey = role[:-1] if role.endswith("b") else role
+        pe = dict(t.get("peer_env", {}).get(pkey, {}))
+        pin = pe.pop("HULK_INPUT_EXTRA", None)
+        env0.update(pe)
+        if pin:
+            env0["HULK_INPUT"] = env0["HULK_INPUT"] + "," + pin
+        argv = [exe]
+        if t.get("peer_exe", {}).get(pkey) == "x86":
+            argv = ["arch", "-x86_64", os.path.join(RUN, "wbrun", "x86", "hulk-app")]
+            env0.setdefault("HULK_GFX_RENDERER", "null")
         so = open(os.path.join(out, "stdout.txt"), "wb")
-        return subprocess.Popen([exe, os.path.join(RUN, "isos/extracted/default.xbe")], cwd=out,
+        return subprocess.Popen(argv + [os.path.join(RUN, "isos/extracted/default.xbe")], cwd=out,
                                 env=exe_env(exe, out, env0), stdout=so, stderr=subprocess.STDOUT,
                                 start_new_session=True), out
 
@@ -825,6 +845,13 @@ def test_coop(t, exes, base, spec):
                     negs[n] = launch("neg-" + n, dict(COOP_NEG[n][0], HULK_COOP_JOIN="@" + code), 8000)
             if k == 0:
                 time.sleep(3)
+        if t.get("rejoin") and "guest1" in procs:
+            # (wmatrix1) guest 1 ran to its own HULK_FRAMES (t["rejoin"]: presents) and left; a new instance of him joins
+            # the same room again (the host's lobby gives the slot back), with the same pad script
+            wait(procs["guest1"][0], deadline)
+            if procs["host"][0].poll() is None:
+                procs["guest1b"] = launch("guest1b", dict(HULK_COOP_JOIN="@" + code, HULK_INPUT=START_SCRIPT),
+                                          t["frames"])
         for role, (p, out) in procs.items():
             rc = wait(p, deadline)
             txt = open(os.path.join(out, "stdout.txt"), errors="replace").read()
@@ -835,8 +862,14 @@ def test_coop(t, exes, base, spec):
                   and "state hash" not in l and "ICE " not in l and "selected" not in l]
             joined = re.search(r"in the host's game from frame (\d+)", txt)
             slot = re.search(r"joined room \d+ as player (\d+)", txt)
-            ev = [l.split(": ", 2)[-1] for l in txt.splitlines() if l.startswith("hulk: coop: frame")]
+            # (wmatrix1: not the damage filter's "ignored (N so far" log: a rollback runs the hook again, so a peer that
+            # resimulated logs more, and the count is host state; the state itself is what the hashes compare)
+            ev = [l.split(": ", 2)[-1] for l in txt.splitlines() if l.startswith("hulk: coop: frame")
+                  and "damage to his partner ignored" not in l]
+            tg = {int(m.group(1)): m.group(2).split() for m in COOP_TAGS.finditer(txt)}
+            stall = [l[:160] for l in txt.splitlines() if STALL_LINE.search(l)]
             res[role] = {"rc": rc, "hashes": len(h), "last": max(h) if h else None, "coop": co[-12:], "_ev": ev,
+                         "_tags": tg, "stall_trip": stall[:2],
                          "desync": "DESYNC" in txt, "joined_frame": int(joined.group(1)) if joined else None,
                          "slot": int(slot.group(1)) - 1 if slot else None, "_h": h}
         for n, (p, out) in negs.items():
@@ -853,17 +886,57 @@ def test_coop(t, exes, base, spec):
             pass
         srv.wait()
         srv_log.close()
+    if t.get("expect_refused"):
+        # (wmatrix1) a guest the host's boot-config check (HULK_COOP_CFG=strict) refuses: it shows the row's text, never
+        # reaches the host's game, and the host plays on to its end
+        gtxt = open(os.path.join(base, "guest1", "stdout.txt"), errors="replace").read()
+        row = [l for l in gtxt.splitlines() if "status row: Co-op:" in l]
+        g = res.get("guest1", {})
+        good = res.get("host", {}).get("rc") == 0 and g.get("joined_frame") is None and \
+            any(t["expect_refused"] in l for l in row) and "in the host's game" not in gtxt
+        for r in res.values():
+            if isinstance(r, dict):
+                for k in ("_h", "_ev", "_tags"):
+                    r.pop(k, None)
+        g["row"] = row[-1][-140:] if row else None
+        res["guest1"] = g
+        if not good:
+            g["why"] = "expected a refusal with %r, got %r" % (t["expect_refused"], g["row"])
+        res["ok"] = good
+        return {"cand": res}
     host = res.get("host", {}).get("_h", {})
     hev = res.get("host", {}).get("_ev", [])
     fr = lambda l: int(l.split(":")[0].split()[-1]) if l.split(":")[0].split()[-1].isdigit() else -1
-    ok = all(r.get("rc") == 0 for k, r in res.items() if not k.startswith("neg-"))
+    ok = all(r.get("rc") == 0 for k, r in res.items() if not k.startswith("neg-")
+             and not (t.get("expect_drop") and k.startswith("guest")))
     ok = ok and all(r.get("ok") for k, r in res.items() if k.startswith("neg-"))
     for role, r in res.items():
         if role == "host" or role.startswith("neg-"):
             continue
         gh = r.pop("_h")
+        gt = r.pop("_tags", {})
+        ht = res["host"].get("_tags", {})
+        tc = sorted(f for f in gt if f in ht)
+        td = next((f for f in tc if gt[f] != ht[f]), None)
+        r["tags_compared"] = len(tc)
+        if td is not None:
+            idx = [i for i in range(min(len(gt[td]), len(ht[td]))) if gt[td][i] != ht[td][i]]
+            r["first_diverging_tag"] = {"frame": td, "tags": [TAG_NAMES[i] if i < len(TAG_NAMES) else str(i) for i in idx],
+                                        "host": [ht[td][i] for i in idx], "guest": [gt[td][i] for i in idx]}
+            ok = False
+            r["why"] = "tags differ at frame %d: %s" % (td, ",".join(r["first_diverging_tag"]["tags"]))
+        if r.get("stall_trip") and not t.get("expect_drop"):
+            ok = False
+            r["why"] = "stall watchdog tripped: " + r["stall_trip"][0]
         common = sorted(f for f in gh if f in host)
         diff = [f for f in common if gh[f] != host[f]]
+        if t.get("expect_drop"):
+            # (wmatrix1, freeze-drop) a guest the host's watchdog drops: what it agreed on before agrees, no more is judged
+            r["compared"] = len(common)
+            if diff:
+                ok = False
+                r["why"] = "differing hashes before the drop"
+            continue
         # the game side's events (spawns, removals, leashes, downs: wcoop1's log) between the join and this guest's
         # last frame, the same on every peer
         gev = r.pop("_ev")
@@ -980,8 +1053,17 @@ def test_coop(t, exes, base, spec):
                                                  fr(l) < min((r.get("joined_frame") or 1 << 30) for k_, r in res.items()
                                                              if k_.startswith("guest"))][:2]
         ok = ok and not res["host"]["solo_hulks_before_join"]
+    if t.get("expect_drop") and not res.get("host", {}).get("stall_trip"):
+        ok = False
+        res["host"]["why"] = "the host's stall watchdog did not drop the frozen guest"
+    if res.get("host", {}).get("stall_trip") and not t.get("expect_drop"):
+        ok = False
+        res["host"]["why"] = "stall watchdog tripped: " + res["host"]["stall_trip"][0]
+    if res.get("host", {}).get("desync") and not t.get("expect_drop"):
+        ok = False
     res.get("host", {}).pop("_h", None)
     res.get("host", {}).pop("_ev", None)
+    res.get("host", {}).pop("_tags", None)
     res["server"] = [l for l in open(os.path.join(base, "server.log"), errors="replace").read().splitlines()
                      if " 2" not in l[25:40]][-12:]
     res["ok"] = ok

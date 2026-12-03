@@ -66,10 +66,20 @@ int hulk_wasm_heap_scale(void) { return g_heap_pct; }
 static int32_t g_roomy GAME_STATE;
 int hulk_wasm_heaps_roomy(void) { return g_roomy != 0; }
 
+/* (wmatrix1) what this game was started with and cannot change while it runs, for the co-op join's config digest (the
+ * app's cfg_refusal, netplay.cpp): the Remastered Edition switch at boot, the heaps' scale and the string table's entries.
+ * Host state, never in a snapshot or a recording */
+static int g_boot_rem;
+uint32_t hulk_wasm_str_cap(void);       /* fe_options.c */
+void hulk_wasm_boot_config(char* buf, int cap) {
+    snprintf(buf, (size_t)cap, "r=%d,h=%d,s=%u", g_boot_rem, g_heap_pct, hulk_wasm_str_cap());
+}
+
 /* the heap scale for a session that may play co-op: the remastered edition or the developer's co-op Hulks */
 #define HEAP_PCT_COOP 200
 void ff_boot_image_loaded(void) {
     int pct = 100;
+    g_boot_rem = hulk_remastered() != 0;
     if (hulk_remastered() || hulk_setting("dev_coop_local") > 1) pct = HEAP_PCT_COOP;
     const char* e = getenv("HULK_HEAP_SCALE");
     if (pct != 100 && e && *e) {
