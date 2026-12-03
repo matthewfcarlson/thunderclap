@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Nightly-able co-op soak (wmatrix1; docs/multiplayer.md section 28): submits tools/coop_matrix.py's cells as queue jobs
+"""Nightly-able co-op soak (wmatrix1; docs/multiplayer.md section 29): submits tools/coop_matrix.py's cells as queue jobs
 on studio and mac2 (the cells split round-robin over the hosts, one `wasm_build_job.py test` job each, which runs every
 cell with its own settings, executable and pad scripts, DESYNC / stall-watchdog / probe-tag checks), waits and prints one
 table: a cell ok, FAILED with the first diverging tag, or SKIP (the x86 cells without --x86-app).

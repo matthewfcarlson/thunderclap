@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The co-op test matrix (wmatrix1; docs/multiplayer.md section 28): the cells `wasm_build_job.py --test
+"""The co-op test matrix (wmatrix1; docs/multiplayer.md section 29): the cells `wasm_build_job.py --test
 coop-matrix:FRAMES[:CELLS]` runs, each one a `coop` test (tools/wasm_build_run.py test_coop) with per-peer settings,
 executable and scripted pad. CELLS is a comma list of names or groups (`all`, `quick`, `nightly` = all); `python
 tools/coop_matrix.py list` prints them.
