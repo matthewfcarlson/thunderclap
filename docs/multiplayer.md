@@ -2068,3 +2068,5 @@ x86-64 (`HULK_APP_ARCH=x86_64`, build/wdesync5's SDL3 and bgfx libs; guest 91 an
 too; job 115713). With the digest and rebased on 38f481a1a: `coop-matrix:9000:all` job 115738 all cells ok (x86 cells
 skipped: no `--x86-app`), `play3:30000` records identical to control 115725 (main without the change), gate 0. A
 deliberate DESYNC (`--test-env HULK_COOP_FORCE_DESYNC=2400`) fails `on-on` ("guest1: DESYNC", job 115724).
+Rebased again onto 3e973f5a1 (the soak bot, the status overlay): job 115745, `play3:30000` records identical to control
+115741 (gate 0) and the quick, loss, rejoin, freeze, freeze-drop, play and strict cells ok.
