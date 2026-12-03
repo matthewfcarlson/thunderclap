@@ -94,6 +94,10 @@ namespace {
 
 // ------------------------------------------------------------------------------------------------ constants
 void report_auto(const char* kind, const char* why);     // (wlog1) a DESYNC or stall: send the report when the player allows
+// (wguest2) the status overlay (statusov.cpp): picture only
+extern "C" void hulk_status_notice(const char* text, int ms);
+extern "C" void hulk_status_flags(uint32_t flags);
+extern "C" void hulk_status_vitals(uint32_t w, float hp, float mx);
 constexpr u32 kProto = 5;                 // (2: the hello and welcome carry MACs, wnet2; 3: SNAPACK's window, wcoop3b;
                                           //  4: prediction and rollback, T_SYNC's frame advantage, wroll3;
                                           //  5: T_PART, the host relays each pad as it arrives, wnet3)
@@ -316,6 +320,13 @@ struct State {
     bool reported = false;                 // this session's automatic report went out (or is on its way)
     std::string report_note;               // "report sent: ID", shown outside a session for a minute
     double report_until = 0;
+    // (wguest2) a desync is mended, not ended: the host sends the guest a fresh join snapshot (HULK_COOP_RESYNC=0: the
+    // guest leaves, as before)
+    bool resync = true;
+    bool resyncing = false;                // guest: the host asked for a resync; the next frame end ends the old session
+    bool resynced_pending = false;         // guest: a resync's snapshot is on its way (a notice when it is restored)
+    u32 n_resyncs = 0;
+    u32 menu_frames = 0;                   // guest: frame ends in a row outside gameplay (the "Waiting for host" notice)
 };
 State* S;
 
@@ -635,7 +646,7 @@ void compare_hash(Peer* p, u32 u, uint64_t h) {
     // (wexit1, tests) HULK_COOP_FORCE_DESYNC=F: the first check at or after frame F fails whatever the hashes say
     static const u32 force = (u32)std::max(env_int("HULK_COOP_FORCE_DESYNC", 0), 0);
     static bool forced = false;
-    bool force_now = force && u >= force && !forced;
+    bool force_now = force && u >= force && !forced && p->slot == 1;     // (wguest2: guest 1's check only)
     if (force_now) forced = true;
     {
         char b[120];
@@ -647,6 +658,26 @@ void compare_hash(Peer* p, u32 u, uint64_t h) {
         S->hashes_ok++;
         LOG(1, "frame %u: slot %d's state hash agrees", u, p->slot);
         if (S->hashes_ok % 50 == 1) SAY("state hashes agree (%u checks; frame %u)", S->hashes_ok, u);
+        return;
+    }
+    if (S->resync && p->st == P_SESSION && !p->left) {
+        // (wguest2) a fresh game for that guest, over its connection: it is out of the set from the next frame (its
+        // Hulk goes, as when a player leaves) and joins again like a later guest, from a new snapshot
+        SAY("DESYNC with slot %d at frame %u (host %016llx, guest %016llx): sending that guest a fresh game", p->slot, u,
+            (unsigned long long)S->hashes[u % kRing], (unsigned long long)h);
+        auto r = pkt(T_DESYNC);
+        put32(r, u);
+        r.push_back(1);
+        send_pkt(p, r);
+        report_auto("desync", "the state hashes of the host and a guest differ");
+        p->left = false, p->left_at = 0, p->start = 0, p->in_next = 0, p->set_next = 0;
+        p->st = P_WANT_JOIN;
+        p->hello_at = now_ms();
+        p->xfer = Transfer();
+        for (u32 i = 0; i < kRing; i++) p->in_u[i] = ~0u;
+        for (u32 i = 0; i < 64; i++) p->ghash_u[i] = ~0u;
+        S->n_resyncs++;
+        hulk_status_notice("Partner out of sync - resyncing", 6000);
         return;
     }
     SAY("DESYNC with slot %d at frame %u (host %016llx, guest %016llx): the guest leaves the session", p->slot, u,
@@ -884,9 +915,23 @@ void handle(Peer* p, const uint8_t* d, size_t n) {
         return;
     }
     if (t == T_DESYNC && n >= 4) {
+        if (n >= 5 && q[4] == 1 && S->resync && S->session && !S->resyncing) {
+            // (wguest2) the host sends a fresh game: this one stops following the session at its next frame end (step)
+            // and the host's snapshot comes as a join's does, over this connection
+            SAY("DESYNC reported by the host at frame %u: asking for a fresh game", get32(q));
+            report_auto("desync", "the host reported a state hash mismatch");
+            S->resyncing = true;
+            p->xfer = Transfer();
+            p->st = P_WANT_JOIN;
+            S->guest_ready_restore = S->guest_restored = false;
+            hulk_status_notice("Out of sync - getting a fresh game from the host", 8000);
+            return;
+        }
+        if (S->resyncing) return;
         SAY("DESYNC reported by the host at frame %u: this game leaves the session", get32(q));
         S->desync = true;
         p->st = P_GONE;
+        hulk_status_notice("Out of sync - rejoin to resync", 12000);
         report_auto("desync", "the host reported a state hash mismatch");
         return;
     }
@@ -1793,6 +1838,7 @@ void report_done(bool ok, const std::string& id, const std::string& why) {
     if (ok) {
         S->report_note = "report sent: " + id;
         S->report_until = now_ms() + 60000;
+        hulk_status_notice(S->report_note.c_str(), 8000);
         if (S->status == ST_FAILED) S->why += " (report sent: " + id + ")";
         SAY("report sent: %s", id.c_str());
     } else {
@@ -1872,6 +1918,7 @@ void start_infra() {
     S->dir = temp_root() + "/hulk-coop-" + std::to_string(getpid());
     make_dirs(S->dir);
     S->hash_every = (u32)env_int("HULK_COOP_HASH_EVERY", 60);
+    S->resync = env_int("HULK_COOP_RESYNC", 1) != 0;
     S->flags = 0;
     S->relay_only = env_int("HULK_COOP_RELAY_ONLY", 0) != 0;
     parse_shim();
@@ -1919,6 +1966,7 @@ bool begin(Role role, std::string code) {
     S->code.clear(), S->token.clear(), S->why.clear();
     S->stopping = false;
     S->desync = false;
+    S->resyncing = S->resynced_pending = false;
     S->worker = url;
     S->app_key = key;
     S->room_key.clear(), S->peer_key.clear();
@@ -2037,6 +2085,7 @@ void host_confirm(u32 limit) {
             p->left = true;
             p->left_at = std::max(S->last_final + 1, p->in_next);
             SAY("player %d left at frame %u", k + 1, p->left_at);
+            hulk_status_notice("Partner dropped", 6000);
         }
     }
     while (S->last_final < limit) {
@@ -2245,8 +2294,24 @@ int step(u32 f, u32 how, SetRec& o, u32* info) {
     bool stalled = false;
     while (true) {
         if (S->role == R_HOST) host_confirm(f + 1);
+        else if (S->resyncing && h && h->st != P_GONE) {
+            // (wguest2) this game stops following the session; the host's fresh snapshot is on its way over the same
+            // connection (net_frame asks the module to restore it when it has arrived)
+            SAY("resync: playing on alone from frame %u until the host's game arrives", f + 1);
+            log_stats(true);
+            S->session = false, S->resyncing = false, S->resynced_pending = true;
+            S->status = ST_JOINING;
+            S->join_started = now_ms();
+            S->set_next = S->mine_acked = S->mine_last = 0;
+            for (u32 i = 0; i < kRing; i++) S->mine_u[i] = S->hash_u[i] = ~0u, S->sets[i].u = ~0u;
+            for (u32 i = 0; i < kPlay; i++) S->played[i].u = ~0u, S->part[i].u = ~0u;
+            S->f_now = S->settled = 0;
+            S->adv_avg = 0;
+            return 0;
+        }
         else if (!h || h->st == P_GONE || S->desync) {
             SAY("the host has gone: playing on alone from frame %u (nothing this game saves is kept)", f + 1);
+            if (!S->desync) hulk_status_notice("Host left - playing on alone", 10000);
             log_stats(true);
             S->session = false;
             S->status = ST_FAILED;
@@ -2320,11 +2385,27 @@ int step(u32 f, u32 how, SetRec& o, u32* info) {
 
 // ------------------------------------------------------------------------------------------------ the imports
 // (netplay.c's coop_set: mask, flags, hash_every, spare (u32 each), then 3 x 20 bytes of pads)
+// (wguest2) the status overlay's persistent messages: "Waiting for host" (a guest outside gameplay for 1.5 s) and the leash
+static uint32_t g_note_wait, g_note_leash;
+static void note_flags() {
+    static uint32_t last = ~0u;
+    uint32_t f = (g_note_wait ? 1u : 0u) | (g_note_leash ? 2u : 0u);
+    if (f != last) last = f, hulk_status_flags(f);
+}
 static u32 net_frame(u32 local18, u32 update, int* leave) {
     init_once();
     std::lock_guard<std::mutex> lk(S->mu);
     if (!S->started) return 0;
     memcpy(S->local.b, M(local18), 18);
+    {   // (wguest2) the module's notes of this frame (bytes 18..29: flags, health, maximum): picture only, a guest's own panel
+        u32 w;
+        float hp, mx;
+        memcpy(&w, M(local18) + 18, 4), memcpy(&hp, M(local18) + 22, 4), memcpy(&mx, M(local18) + 26, 4);
+        bool on = S->role == R_GUEST && S->session;
+        hulk_status_vitals(on ? (w & 3u) : 0u, hp, mx);
+        g_note_leash = on && (w & 4u);
+        note_flags();
+    }
     // (wcoopmenu1) a guest's own START opens its co-op menu (coopmenu.cpp), which holds this pad neutral while it is
     // open; Leave Game is the Online Co-op row's Off (below, once the lock is free)
     char typed[16] = "";                    // (the room as the menus show it, "ABC-DEFG"; how many play: the newest set's mask)
@@ -2429,6 +2510,7 @@ void w2c_hulk_net_host_ready(struct w2c_hulk*, u32 ok, u32 next_update, u32 sett
             start = S->last_final + 1;            // (a later guest: from the first set not yet made)
         }
         next_update = start;
+        p->left = false;                          // (wguest2: a resynced guest joins again)
         p->start = start;
         p->in_next = start + S->delay;
         p->set_next = start;
@@ -2488,6 +2570,12 @@ void w2c_hulk_net_guest_ready(struct w2c_hulk*, u32 ok, u32 next_update) {
             S->guest_start, S->local_delay, S->window, S->delay);
     else SAY("in the host's game from frame %u (input delay %u frames)", S->guest_start, S->delay);
     remove_tree(S->guest_snap);
+    if (S->resynced_pending) {
+        S->resynced_pending = false;
+        S->n_resyncs++;
+        SAY("resynced: the host's game restored, from frame %u", S->guest_start);
+        hulk_status_notice("Back in sync", 4000);
+    }
 }
 
 // the frame end's set (gfx/netplay.c ff_coop_frame_end; wroll3): the set for frame FRAME+1 into OUT (1), a rollback
@@ -2497,6 +2585,17 @@ u32 w2c_hulk_net_step(struct w2c_hulk*, u32 frame, u32 how, u32 out, u32 info) {
     if (!S->started) return 0;
     SetRec s;
     u32 inf[2] = {0, 0};
+    if (!(how & 2)) {      // (wguest2) "Waiting for host": a guest in a menu, a load or a mission's end follows the host's pad
+        bool guest;
+        {
+            std::lock_guard<std::mutex> lk(S->mu);
+            guest = S->role == R_GUEST && S->session;
+            S->menu_frames = guest && !(how & 1) ? S->menu_frames + 1 : 0;
+            g_note_wait = guest && S->menu_frames >= 90;
+            if (!guest) g_note_leash = 0;
+        }
+        note_flags();
+    }
     int r = step(frame, how, s, inf);
     memcpy(M(info), inf, 8);
     if (r != 1) return (u32)r;

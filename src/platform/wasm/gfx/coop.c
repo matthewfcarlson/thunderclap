@@ -698,6 +698,18 @@ static void leash_soft(int k, uint32_t ch, const float pk[3], float dx, float dz
     if (SIM->frame % 20 == 0) hulk_wasm_rumble_leash(k, ch ^ 0x4c454153u, 0.25f + 0.5f * f);
 }
 
+/* (wguest2) picture only: this instance's own Hulk (the local view, an extra Hulk) as the runner's overlay shows him: his
+ * health and its maximum, whether he is down, and whether the leash is drawing him back. 0: no extra local Hulk (the main
+ * actor's own HUD is the game's). Reads game state, writes none. */
+int hulk_wasm_coop_local_vitals(float* health, float* max, int* down, int* tether) {
+    int k = g_view;
+    if (!hulk_net_mask() || k <= 0 || k >= coop_n() || !want(k) || !g_co.p[k].ch) return 0;
+    uint32_t ch = g_co.p[k].ch;
+    *health = rf(ch + CH_HEALTH), *max = rf(ch + 0x1b10);
+    *down = g_co.p[k].down ? 1 : 0, *tether = g_co.tether[k] ? 1 : 0;
+    return 1;
+}
+
 /* (wguest1) the host's down. SetHealth 0x0003b1c0 (combat.c's hook calls this first): the main actor's health falling to
  * 0 or less while a partner is up is held at 1 and he is down: the game never posts the zero-health event that fails
  * the mission (docs/multiplayer.md 8.1: the script's reaction to it). Script and fall kills do not come through here and

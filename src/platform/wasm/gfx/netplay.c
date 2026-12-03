@@ -370,6 +370,7 @@ static void settled_to(uint32_t s, uint32_t f) {
     if (s > g_hash_last) g_hash_last = s;
     if (g_lines_on && s) lines_flush(s - 1);       /* (a line made after frame x's end used frame x+1's set) */
 }
+int hulk_wasm_coop_local_vitals(float*, float*, int*, int*);   /* coop.c (wguest2) */
 int hulk_wasm_photo_replaying(void);            /* camera.c (wcam1): photo mode's hidden replay of a frame */
 int ff_coop_frame_end(void) {
     if (hulk_wasm_photo_replaying()) return 0; /* (photo mode is never on in a session: its replays are its own) */
@@ -377,7 +378,7 @@ int ff_coop_frame_end(void) {
         if (snapstat_at(SIM->frame)) return g_cmd = 3, 1;
         return 0;
     }
-    static uint8_t local[18];
+    static uint8_t local[32];       /* (wguest2: bytes 18..31 are the runner's picture-only notes, below) */
     static coop_set s;
     static uint32_t info[2];
     uint32_t f = SIM->frame;
@@ -426,6 +427,14 @@ int ff_coop_frame_end(void) {
     }
     g_cmd = 0;
     if (!resim && (f > g_published || !G.active)) {
+        /* (wguest2) the local Hulk's vitals for the runner's overlay (picture only; the runner reads 18..31 and never
+         * the game): word 18 flags (bit 0 valid, 1 down, 2 the leash is drawing him back), then health and maximum */
+        {
+            float hp = 0, mx = 0;
+            int dn = 0, te = 0;
+            uint32_t w = hulk_wasm_coop_local_vitals(&hp, &mx, &dn, &te) ? 1u | (dn ? 2u : 0u) | (te ? 4u : 0u) : 0u;
+            memcpy(local + 18, &w, 4), memcpy(local + 22, &hp, 4), memcpy(local + 26, &mx, 4);
+        }
         g_cmd = gi_net_frame(local, f);
         g_published = f;
     }
@@ -604,10 +613,12 @@ void ff_coop_switch(void) {
         if (ok) {
             char own[1100];
             snprintf(own, sizeof own, "%s.own", g_path);
-            g_own_ok = ff_snap_write(own);
-            const char* sd = getenv("HULK_SAVE_DIR");
-            g_save_had = sd != 0;
-            snprintf(g_save_prev, sizeof g_save_prev, "%s", sd ? sd : "");
+            if (!g_own_ok) {            /* (wguest2: a resync restores again over the host's game: the first own state stays) */
+                g_own_ok = ff_snap_write(own);
+                const char* sd = getenv("HULK_SAVE_DIR");
+                g_save_had = sd != 0;
+                snprintf(g_save_prev, sizeof g_save_prev, "%s", sd ? sd : "");
+            }
             setenv("HULK_SAVE_DIR", g_save, 1);         /* (xapi.c and the settings read it at every use) */
             hulk_settings_session(g_settings);
             ff_gfx_foreign_restore();

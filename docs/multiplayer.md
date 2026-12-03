@@ -1881,6 +1881,38 @@ path of a thrown prop on a character is not traced), so no filter was added.
   "put back (leash)" (job 115671). No edge-of-screen text indicator.
 - **Already true, now stated:** rumble is per peer (rumble.c `pad_of`: only the peer's own Hulk reaches its pad); Spatial Audio's
   listener follows the local Hulk (section 25 and `hulk_wasm_coop_listen_xform`). The non-spatial mix was not changed.
+**wguest2 status (2026-12-03): the status overlay, the resync and the guest's own bar.**
+
+- **Landed: the status overlay** (`run/app/statusov.cpp`, an rm pass, order 2004; picture only, remastered sessions only, never in
+  a replay: a replay has no session). Two images in new sink overlay slots 4 and 5 (bgfx_sink.cpp, app builds only), made
+  again only when their text changes: a banner at the top (one line a message: a coloured stripe, the 5x7 font in whole
+  pixels) and a panel at the bottom left. Messages: "Waiting for host" (a guest outside gameplay for 90 frame ends: the pause
+  menu, loads, Mission Success; the module's `how` bit 0 of `net_step`), "Too far from the host - move closer" (the leash's
+  soft zone, `g_co.tether` of this peer's own Hulk), "Partner dropped" (host: a guest left the set), "Host left - playing on
+  alone", "Out of sync - rejoin to resync" (resync off), "Partner out of sync - resyncing" / "Out of sync - getting a fresh
+  game from the host" / "Back in sync", and "report sent: ID". The module hands the runner its notes in bytes 18..29 of the
+  pad buffer it already passes to `hulk_net_frame` (flags, the local Hulk's health and maximum: no new import); netplay.cpp
+  feeds `hulk_status_notice/flags/vitals`. `HULK_STATUS_SHOW=N` draws them without a session (bits: waiting, leash, dropped,
+  out of sync, report, panel at 60%, panel down); Metal shot, job 115730.
+- **Landed: a guest's own health bar.** The bottom-left panel ("YOU", a bar, "YOU - DOWN") reads the local view's Hulk
+  (`hulk_wasm_coop_local_vitals`: CCharacter +0x1b0c health, +0x1b10 maximum, game state read only). The game's own HUD
+  still shows the host's bars: it is not replaced, and rage, score, combo and mission text are not mirrored for the guest
+  (the rage meter's field was not traced).
+- **Landed: the resync.** On a hash mismatch the host (`compare_hash`) no longer drops the guest: it sends `T_DESYNC` with a
+  flag byte and puts that peer back to `P_WANT_JOIN` (out of the set from the next frame: its Hulk goes, as when a player
+  leaves; `start`, `in_u` and the transfer cleared); the next frame end prepares a join snapshot for it as for a later guest
+  (`host_ready` clears `left`). The guest (`handle`) asks for it: its next frame end (`step`) ends the old session, clears
+  its set, pad and hash rings and plays on alone until the host's package arrives over the same connection (`net_frame`
+  returns the restore command as at a join); it is restored, seeds the set and says "Back in sync". The module keeps the
+  first own-state snapshot (`g_own_ok`) so Leave Game still returns to the guest's own game. `HULK_COOP_RESYNC=0` restores
+  the old behaviour (the guest leaves; the wexit1 drop test sets it). `HULK_COOP_FORCE_DESYNC` now fails only guest 1's check.
+  Test: `coop:5000:2 --test-env HULK_COOP_TEST_RESYNC=1` (forced at 2,400): the guest asked, the host sent, restored at
+  2,403, every hash before the drop and from 300 frames after the restore equals the host's, rc 0 (job 115734; the first
+  try, 115727, ran with `HULK_COOP_LOG=1`, which hides the hash lines the test reads). Not tested: a resync beside a
+  playing guest 2, or during a mission.
+- **Landing bar.** play3:30000 job 115726: records identical to control 115720; coop:9000:2 job 115728 and coop:9000:3 job
+  115729 pass (no DESYNC, every hash equal, game events the same).
+
 - **Desync/drop:** a dropped or desynced guest plays on alone and can leave to the front end (wexit1's `HULK_COOP_TEST_DROPEXIT`);
   a silent peer times out after 10 s. A resync from the host was not built (a re-join would need a fresh slot key and a new
   snapshot); the guest has no on-screen notice either.
@@ -1906,3 +1938,15 @@ path of a thrown prop on a character is not traced), so no filter was added.
   health bar rendered broken (jumbled segment at the top of its frame) and the save/restore check found writes outside
   the ranges (HUD screen-space globals near 0x004dde78, controller blocks beside the ranges). The spike was removed;
   the guest still sees the host's health, rage and score. Rumble and the audio listener were not touched.
+
+  **Why the spike failed, and the smallest game-state change (wguest2).** HUDOverlay (0x000d0240 update, 0x000d05f0 draw)
+  is a set of game objects, not a view: it keeps its own tweened copies of the numbers (health `f154/f158/f174/f178`, the
+  ghost bar `f18c..f194`, timers, `lastValue`, `b0/b4`) in the heap that every peer hashes and the ring saves, and it reads
+  the main actor from `parent->target->ref` and `+0x14`. Retargeting the read for one draw also moves those tweens (they
+  step toward the new number, `FUN_000cb7d0` by `dt * 100`), so the bar drawn depends on when it was last retargeted, and the
+  update's other writes (screen-space globals near 0x004dde78, controller blocks) are shared with the host's draw; putting
+  every byte back needs the full write set, which the spike never closed. The smallest change that makes a per-peer HUD
+  real is to keep the HUD overlay's per-frame state (one HUDOverlay's block and the globals it writes) out of the hash, the
+  snapshot and the ring as per-peer host state, rebuilt each frame from the local Hulk, so game state no longer holds a
+  number only one peer reads. Until then a guest's own bar is the runner's panel (section 26).
+

@@ -728,8 +728,9 @@ void BgfxSink::present(const SinkPresent& p)
 // The app's overlay (wasm port, wmov1 / D231: the hold-to-skip ring): a small B, G, R, A image the runner makes,
 // alpha-blended over the presented frame at a place in window pixels. Output only; only the app's runner builds this
 // (HULK_SINK_OVERLAY), so the Wine and native images are unchanged.
-// Four slots: 0 the movie ring / controller banner (movie.c arbitrates), 1 the performance overlay (wperf1), 2 the
-// menus' scroll arrows (wmenu2, run/app/menuarrows.cpp), 3 photo mode's help line (wcam1, run/app/photo.cpp); drawn in
+// Six slots: 0 the movie ring / controller banner (movie.c arbitrates), 1 the performance overlay (wperf1), 2 the
+// menus' scroll arrows (wmenu2, run/app/menuarrows.cpp), 3 photo mode's help line (wcam1, run/app/photo.cpp) and the co-op menu (coopmenu.cpp), 4 the status banner and 5 a
+// guest's own health panel (wguest2, run/app/statusov.cpp); drawn in
 // that order. hulk_gfx_sink_overlays_hidden: none drawn (a photo's frame).
 struct SinkOverlay {
     const void* bgra;
@@ -737,7 +738,8 @@ struct SinkOverlay {
     int x, y;
     unsigned tex;
 };
-static SinkOverlay s_overlays[4] = {{0, 0, 0, 0, 0, 0, 0, 0, 0, kNone}, {0, 0, 0, 0, 0, 0, 0, 0, 0, kNone},
+static SinkOverlay s_overlays[6] = {{0, 0, 0, 0, 0, 0, 0, 0, 0, kNone}, {0, 0, 0, 0, 0, 0, 0, 0, 0, kNone},
+                                    {0, 0, 0, 0, 0, 0, 0, 0, 0, kNone}, {0, 0, 0, 0, 0, 0, 0, 0, 0, kNone},
                                     {0, 0, 0, 0, 0, 0, 0, 0, 0, kNone}, {0, 0, 0, 0, 0, 0, 0, 0, 0, kNone}};
 static unsigned s_overlaysHidden;
 
@@ -798,7 +800,7 @@ extern "C" void hulk_gfx_sink_scene_handles(uint32_t* fb, uint32_t* colour, uint
 extern "C" void hulk_gfx_sink_overlay_slot(unsigned slot, const void* bgra, unsigned w, unsigned h, int x, int y,
                                            unsigned version)
 {
-    SinkOverlay& o = s_overlays[slot < 4 ? slot : 3];
+    SinkOverlay& o = s_overlays[slot < 6 ? slot : 3];
     o.bgra = bgra;
     o.w = w, o.h = h, o.x = x, o.y = y, o.version = version;
 }

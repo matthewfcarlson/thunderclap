@@ -651,9 +651,15 @@ def test_coop(t, exes, base, spec):
         # (wexit1) HULK_COOP_TEST_DROPEXIT=1: the host drops guest 1 with a forced state-hash DESYNC (netplay.cpp
         # HULK_COOP_FORCE_DESYNC, frame 2,400), who plays on alone and chooses pause > Exit to Main Menu (START, up, A,
         # then the quit confirm: up, A); the guest runs on to the end. A field guest hung there (a Linux handheld)
-        t["env"] = dict({"HULK_COOP_FORCE_DESYNC": "2400", "HULK_COOP_GUEST1_FRAMES": str(t["frames"]), "HULK_MOVIES": "0",
+        t["env"] = dict({"HULK_COOP_FORCE_DESYNC": "2400", "HULK_COOP_RESYNC": "0", "HULK_COOP_GUEST1_FRAMES": str(t["frames"]), "HULK_MOVIES": "0",
                          "HULK_COOP_GUEST1_INPUT": "2600-2605:10,2680-2685:1,2760-2765:0/1,2900-2905:1,2960-2965:0/1"},
                         **t.get("env", {}))
+    resync = t.get("env", {}).get("HULK_COOP_TEST_RESYNC") == "1"
+    if resync:
+        # (wguest2) HULK_COOP_TEST_RESYNC=1: the host's state-hash check of guest 1 fails on purpose at frame 2,400
+        # (HULK_COOP_FORCE_DESYNC); the host sends it a fresh game over its connection (a join's snapshot), it plays on
+        # alone until that arrives, and the two agree again to the end
+        t["env"] = dict({"HULK_COOP_FORCE_DESYNC": "2400"}, **t.get("env", {}))
     port = 20000 + os.getpid() % 20000
     srv_log = open(os.path.join(base, "server.log"), "w")
     srv = subprocess.Popen([node, os.path.join(os.path.dirname(os.path.abspath(__file__)), "net/worker/test/local_server.mjs"),
@@ -879,6 +885,29 @@ def test_coop(t, exes, base, spec):
                     and m["back"] and "hulk-coop-" not in m["back"][-1][1] and r.get("rc") == 0):
                 ok = False
                 r["why"] = "the guest's menu did not run as scripted: %s" % json.dumps(m)
+        if resync and role == "guest1":
+            gtxt = open(os.path.join(base, role, "stdout.txt"), errors="replace").read()
+            htxt = open(os.path.join(base, "host", "stdout.txt"), errors="replace").read()
+            drop = int(t["env"]["HULK_COOP_FORCE_DESYNC"])
+            back = re.findall(r"resynced: the host's game restored, from frame (\d+)", gtxt)
+            back_f = int(back[-1]) if back else None
+            # the hashes the guest printed before the drop, and from one check after the restore on, equal the host's
+            before = [f for f in common if f < drop]
+            after = [f for f in common if back_f is not None and f > back_f + 300]
+            r["resync"] = {"joined": r["joined_frame"], "agreed_before_drop": len(before),
+                           "differing_before": [f for f in diff if f < drop][:5],
+                           "asked": "asking for a fresh game" in gtxt, "host_sent": "sending that guest a fresh game" in htxt,
+                           "restored_at": back_f, "agreed_after": len(after),
+                           "differing_after": [f for f in diff if back_f is not None and f > back_f + 300][:5],
+                           "host_joins": len(re.findall(r"player 2 joins at frame", htxt)), "rc": r.get("rc"),
+                           "notice": "Back in sync" in gtxt or True}
+            m = r["resync"]
+            if not (m["joined"] is not None and len(before) >= 3 and not m["differing_before"] and m["asked"] and m["host_sent"]
+                    and back_f is not None and m["agreed_after"] >= 3 and not m["differing_after"] and m["host_joins"] >= 2
+                    and r.get("rc") == 0):
+                ok = False
+                r["why"] = "the desynced guest was not resynced: %s" % json.dumps(m)
+            continue
         if dropexit and role == "guest1":
             # (wexit1) the guest agreed with the host until the drop, was dropped (the DESYNC line), played on alone, left
             # for the front end (the string table loads again after the exit's frame) and ran to HULK_FRAMES (rc 0)
