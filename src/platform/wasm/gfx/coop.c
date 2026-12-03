@@ -1278,6 +1278,17 @@ static void hulks_note(void) {
         }
     }
 }
+/* (wbot1) the local view's camera-to-world matrix (rows right, up, forward, place; read only, host state): the game
+ * camera's for the host's view, player k's own for a guest's; 0 when there is none now (the bot steers by it) */
+int hulk_wasm_coop_local_cam(float cam[16]) {
+    uint32_t v = rd(VIEW_PTR);
+    int k = g_view;
+    if (!v) return 0;
+    if (k > 0 && k < coop_n() && want(k) && g_co.p[k].ch && !g_co.p[k].down && game_camera() && player_camera(k, cam, 0))
+        return 1;
+    memcpy(cam, PTR(v + LV_MATRIX), 64);
+    return 1;
+}
 /* the Hulk nearest (horizontally) to POS: his place in OUT, 1; 0 without co-op Hulks (the block keeps its main actor) */
 int hulk_coop_nearest_hulk(const float* pos, float* out) {
     int best = -1;
@@ -1402,14 +1413,15 @@ static uint32_t attacker_hulk(uint32_t w) {
     if (rd(w + 0xc) == 1 && is_hulk(rd(w + 8))) return rd(w + 8);
     return 0;
 }
-static uint32_t g_ff_blocked;
 static int partner_hit(uint32_t victim, uint32_t attacker) {
     if (!ff_on() || coop_n() < 2 || !is_hulk(victim)) return 0;
     uint32_t a = attacker_hulk(attacker);
     if (!a || a == victim) return 0;
-    if (++g_ff_blocked <= 5 || (log_level() >= 2 && g_ff_blocked % 100 == 0))
-        hulk_coop_logf("hulk: coop: frame %u: a Hulk's damage to his partner ignored (%u so far; victim 0x%08x, attacker 0x%08x)\n",
-                SIM->frame, g_ff_blocked, victim, a);
+    /* (wbot1) no running count and no per-frame dedupe: both depend on which frames this instance simulated (predicted
+     * ones, played again), which parted the peers' logs in a soak; hulk_coop_logf drops a rolled-back frame's lines and
+     * prints the settled ones, so every peer prints the same lines */
+    hulk_coop_logf("hulk: coop: frame %u: a Hulk's damage to his partner ignored (victim 0x%08x, attacker 0x%08x)\n",
+            SIM->frame, victim, a);
     return 1;
 }
 void ffgo_00043350(uint32_t, uint32_t, void*, void*);

@@ -699,6 +699,16 @@ def test_coop(t, exes, base, spec):
             v = env0.pop("HULK_SETTINGS_" + rk, None)
             if v is not None and rk == role.upper():
                 env0["HULK_SETTINGS"] = v
+        # (wbot1) HULK_COOP_BOT_HOST / _GUEST1 / _GUEST2=1: that peer's pad is the bot's (HULK_BOT=1, gfx/bot.c) from
+        # its HULK_BOT_FROM (default 1900, after the scripted front end and the host's join); HULK_BOT_* (seed,
+        # waypoints, log) go to every bot peer
+        for rk in ("HOST", "GUEST1", "GUEST2"):
+            v = env0.pop("HULK_COOP_BOT_" + rk, None)
+            if v is not None and rk == role.upper() and v != "0":
+                env0["HULK_BOT"] = "1"
+                env0.setdefault("HULK_BOT_FROM", "1900")
+                env0.setdefault("HULK_BOT_LOG", "1")
+                env0["HULK_BOT_SEED"] = {"HOST": "1", "GUEST1": "2", "GUEST2": "3"}[role.upper()] if v == "1" else v
         # (wsprint1) HULK_COOP_HOST_INPUT=ITEMS: more of the host's own pad script (after its START/A items), for
         # gameplay in a co-op test (a sprint); every other peer keeps its own script
         hin = t.get("env", {}).get("HULK_COOP_HOST_INPUT")

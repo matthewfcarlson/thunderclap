@@ -752,6 +752,7 @@ void hulk_app_live(void) {
     ff_audio_restored();
 }
 void hulk_wasm_coop_view_restore(void);         /* coop.c (wcoop1): the logic view as the update left it */
+int hulk_wasm_bot_pad(uint8_t pad[18]);         /* bot.c (wbot1) */
 void hulk_wasm_gfx_frame_end(void) {
     if (SIM->d3d_vblank_cb) ff_call(SIM->d3d_vblank_cb, 0);
     hulk_wasm_coop_view_restore();
@@ -770,6 +771,10 @@ void hulk_wasm_gfx_frame_end(void) {
     int live = !scripted && !ff_replay_active();
     uint8_t pad[18];
     if ((live || (ff_replay_live() && !getenv("HULK_INPUT"))) && gi_pad(0, pad)) memcpy(SIM->pads[0], pad, 18);
+    {                                           /* (wbot1) HULK_BOT=1: the bot's pad, as a real one (gfx/bot.c) */
+        uint8_t bp[18];
+        if (hulk_wasm_bot_pad(bp)) memcpy(SIM->pads[0], bp, 18);
+    }
     hulk_settings_frame(SIM->frame);            /* (HULK_SETTINGS_AT: tests, wtex1) */
     ff_frame_checkpoint();
 }

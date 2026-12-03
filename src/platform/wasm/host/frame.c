@@ -119,6 +119,7 @@ static void snap_test(void) {
             (b - a) / reps, (c - b) / reps, (unsigned long long)ff_state_hash());
     free(buf);
 }
+int hulk_wasm_bot_pad(uint8_t pad[18]) __attribute__((weak));     /* gfx/bot.c (wbot1) */
 /* (on the host's stack: nothing here leaves bytes on a game stack) */
 static void frame_end(void* unused) {
     (void)unused;
@@ -156,6 +157,12 @@ static void frame_end(void* unused) {
         memcpy(SIM->pads[k], &buttons[k], 2);
         for (int i = 0; i < 8; i++) SIM->pads[k][2 + i] = (analog[k] >> i & 1) ? 0xff : 0;
         if (in) memcpy(SIM->pads[k] + 10, stick[k], 4);
+    }
+    /* (wbot1) HULK_BOT=1: the bot's pad for the next frame (gfx/bot.c, the app only; the game's own d3d layer on the
+     * null device ends its frames here, the pddi front end's end (gfx.c) asks again: same frame, same pad) */
+    if (hulk_wasm_bot_pad) {
+        uint8_t bp[18];
+        if (hulk_wasm_bot_pad(bp)) memcpy(SIM->pads[0], bp, 18);
     }
     /* HULK_GS=1: the game-flow state's changes (CGame 0x004dd6ec +4: {current, previous}; 0x000873a0's GS_ names) */
     static int gs_on = -1;

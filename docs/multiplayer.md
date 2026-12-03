@@ -1950,3 +1950,55 @@ path of a thrown prop on a character is not traced), so no filter was added.
   snapshot and the ring as per-peer host state, rebuilt each frame from the local Hulk, so game state no longer holds a
   number only one peer reads. Until then a guest's own bar is the runner's panel (section 26).
 
+## 28. The soak bot (wbot1, 2026-12-03)
+
+A Hulk AI that drives one peer's pad, for soak tests of the lockstep / rollback session. `src/platform/wasm/gfx/bot.c`;
+off unless `HULK_BOT=1`, app builds only, never while a recording is open (`ff_replay_active()`), never in a resimulated
+frame, and only in the remastered build (`hulk_remastered_build`).
+
+**Where it sits.** The bot produces pad bytes and nothing else. `host/frame.c`'s frame end (the end the game's own d3d layer
+on the null device uses, and which gfx.c's `hulk_wasm_gfx_frame_end` also calls) asks `hulk_wasm_bot_pad` after
+`HULK_INPUT`'s items and again after the runner's live pad; it overwrites `SIM->pads[0]` (asked twice in one frame, it
+answers the same pad). From there it is any other pad: `netplay.c` publishes `SIM->pads[0]` as this peer's input, the
+session exchanges and records it, a rollback replays the exchanged value. It reads game state (positions, the collision
+manager's characters and props, the game-flow state, the camera) only to decide, so nothing it knows reaches the
+simulation except through the pad. Its own state (stuck counters, RNG, macro timers) is host state, outside the snapshot and
+never rewound.
+
+**What it does.** Outside play (front end, press-start, a cutscene or letterbox, a dead or uncontrolled Hulk, GS_POSTGAME,
+GS_PAUSE) it taps A every `HULK_BOT_TAP` (24) frames, START on the press-start screen, and for a pause START for its
+first three taps and then A only (and after 1,500 frames also B and stick-down: a Mission Failed / Success screen is
+GS_PAUSE too, and START backs out of the confirm A opens: an A / START alternation looped for 17,000 frames in one soak).
+**A guest never presses START**: it opens his own co-op menu, and the bot's A taps chose Leave Game (the first soak ended
+its session at 13,585). In play: the nearest living hostile character (the collision manager's kind 1, another team, health
+under 5,000) within 70 units is the target; else a guest follows the host's Hulk; else the host walks
+`HULK_BOT_WAYPOINTS="x,z;x,z"` (looped) or wanders (a heading kept 4-10 s). The target's direction is turned into the left
+stick through the local camera's right and forward rows (`hulk_wasm_coop_local_cam`: the game camera for the host's view,
+the player's own simulated camera for a guest's). Stuck detection: under 0.8 units in 40 frames with the stick pushed:
+back up, then sidestep and hop, longer each time. Within 4.5 units: X, Y, jump + X, left trigger, and B (grab) then X
+(throw) after 30-60 frames; with no enemy near, a smart prop (kind 5, a car) within 28 units is approached, grabbed with B
+and thrown.
+
+**Knobs.** `HULK_BOT=1`, `HULK_BOT_FROM=F` (not before frame F; a test's own script takes the front end), `HULK_BOT_SEED`,
+`HULK_BOT_TAP`, `HULK_BOT_WAYPOINTS`, `HULK_BOT_LOG=1` (a line per 120 frames, game-state changes with the bot's last pad,
+every stuck, target, grab and long pause) or 2 (every attack). The co-op harness (`wasm_build_run.py`):
+`HULK_COOP_BOT_HOST` / `_GUEST1` / `_GUEST2` = 1 (or a seed) makes that peer's pad the bot's (`HULK_BOT_FROM` defaults to
+1,900, after the scripted front end and the join; use `--test-env HULK_BOT_FROM=0` with `HULK_COOP_PLAY3_AT`).
+
+**Soak results** (studio, null renderer, `wasm_build_job.py test --exe BUILD --test coop:FRAMES:PEERS`; job ids in the commit):
+2 and 3 peers, 20,000-60,000 frames, the bot on the guest, the host, and every peer, in the tutorial (`coop:30000:3`) and in
+play3's mission combat (`HULK_COOP_PLAY3_AT=36000`, live from GameClock 36,000, play3's first mission to the next one's
+start): no desync, every state hash and per-tag record agreed, 1,200-3,300 rollbacks a peer per 30,000 frames (deepest 32
+frames), Hulks of the guests downed and respawned, mission change at 55,630 crossed. Found and fixed:
+- the guest bot opening his co-op menu and leaving (above);
+- a pause the bot could not leave (above);
+- `coop.c`'s "damage to his partner ignored" log carried a running count (and capped at five lines), which differs between
+  peers with different rollbacks: the harness reported `game events differ` on a correct run. The line is now printed per
+  call with no count, through `hulk_coop_logf` (rolled-back frames' lines are dropped, settled ones printed).
+Seeds 5-33 and a longer one (coop:64000:2 from GameClock 44,000, job 115731: 2,900 rollbacks, no desync) pass too. A guest-only
+bot in play3 needs the host's pause cleared and is not run (a host without a bot stays in GS_PAUSE, below); the guest-only
+bot passed in the tutorial (coop:20000:2, job 115698).
+A harness limit, not a bug: `HULK_COOP_PLAY3_AT` with no host bot never spawns the guest's Hulk (the game pauses itself
+about 270 frames after the drop and the host's START has to land after that: `HULK_COOP_HOST_INPUT` at 36,300 did not,
+jobs 115732/115733); and a guest started while the host still replays burns its own `HULK_FRAMES` waiting for the room
+(`HULK_COOP_GUEST1_FRAMES` larger, job 115731).
