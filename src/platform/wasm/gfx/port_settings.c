@@ -115,6 +115,14 @@ static void apply_coop(int value) {             /* (only a change: at load it is
     if (value != last) hulk_wasm_net_apply(value);
     last = value;
 }
+void hulk_wasm_report_send(void);                                      /* netplay.c (wlog1) */
+void hulk_wasm_report_share_apply(int value);
+static void apply_report_send(int value) {      /* (a one-shot: the row goes back to Ready) */
+    if (value != 1) return;
+    hulk_wasm_report_send();
+    int i = hulk_settings_find("coop_report");
+    if (i >= 0) hulk_setting_choose(i, 0);
+}
 static int is_session_row(const char* key) { return !strncmp(key, "coop", 4); }   /* never saved or loaded */
 static void apply_developer(int value);
 
@@ -419,6 +427,14 @@ static port_setting k_settings[] = {
      * screen in join mode, fe_options.c). Never saved or loaded: a game starts with co-op off. Remastered only. */
     {"coop", "Online Co-op", PS_SCREEN_GAMEPLAY, PS_CHOICE, 3, {0, 1, 2}, {"Off", "Host a Game", "Join a Game"}, 0, 0, 1,
      apply_coop},
+    /* (wlog1, docs/multiplayer.md 18.3) co-op reports: Send Co-op Report posts this peer's session log (build, settings,
+     * the last two minutes of state hash lines, platform; home folder, name, room code and addresses scrubbed) to the
+     * lobby, whose reply id the Online Co-op row shows; Share Co-op Reports (default Off) sends one by itself at a DESYNC
+     * or a stall watchdog. Each player's own (hulk_settings_line leaves both out); remastered only. */
+    {"coop_report", "Send Co-op Report", PS_SCREEN_GAMEPLAY, PS_CHOICE, 2, {0, 1}, {"Ready", "Send"}, 0, 0, 1,
+     apply_report_send},
+    {"report_share", "Share Co-op Reports", PS_SCREEN_GAMEPLAY, PS_ONOFF, 2, {0, 1}, {"Off", "On"}, 0, 0, 1,
+     hulk_wasm_report_share_apply},
     {"developer", "Developer Mode", PS_SCREEN_NONE, PS_ONOFF, 2, {0, 1}, {"Off", "On"}, 0, 0, 0, apply_developer},
     {"dev_charge", "Force Charge Sprint", PS_SCREEN_GAMEPLAY, PS_CHOICE, 4, {0, 1, 2, 3}, {"Off", "I", "II", "III"},
      0, 0, 0, hulk_wasm_traversal_force_charge},
@@ -804,6 +820,7 @@ int hulk_settings_line(char* buf, int cap) {
     int n = 0;
     for (int i = 0; i < N_SETTINGS && n < cap - 40; i++) {
         if (!strcmp(k_settings[i].key, "coop_skin")) continue;       /* (each player's own: wskin1) */
+        if (!strcmp(k_settings[i].key, "coop_report") || !strcmp(k_settings[i].key, "report_share")) continue;   /* (own: wlog1) */
         if (!strncmp(k_settings[i].key, "rumble", 6)) continue;     /* (each player's own feel: wrumble1) */
         if (!strcmp(k_settings[i].key, "spatial_audio")) continue;   /* (each player's own ears: waudio1) */
         int v = !strcmp(k_settings[i].key, "developer") ? hulk_developer_mode() : g_user[i];

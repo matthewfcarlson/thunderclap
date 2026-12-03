@@ -26,6 +26,12 @@
 //     peerKey = hex HMAC-SHA256(roomKey, "peer|SLOT|GEN"); the game's hello and welcome carry MACs under it
 //     (run/app/netplay.cpp), so a peer that did not get that slot from this room is refused.
 //
+// A third job (wlog1): co-op logs players choose to send (docs/multiplayer.md 18.3), kept REPORT_TTL_S (14 days) for the
+// maintainer, who reads one by its id; nobody can list them:
+//   POST /reports                {JSON object, at most 256 KB}  -> 201 {id, expiresAt}   (signed; per-IP and daily caps)
+//   GET  /reports/<id>           -> the report as stored (signed; with the secret REPORT_READ_KEY set, also header
+//                                   X-Hulk-Admin: <that key>; there is no listing, an unknown id is 404)
+//
 // Routes (all JSON; errors are {error: "...", code?} with a 4xx/5xx status):
 //   GET  /                       -> {service, ok, auth, disc}   (unsigned: a health check)
 //   POST /challenge              -> {disc:true, challenge, file, offset, length, expiresAt} | {disc:false}
@@ -67,6 +73,9 @@ const NONCE_RE = /^[0-9a-f]{32}$/;
 const HEX64_RE = /^[0-9a-f]{64}$/;
 
 const MAX_BODY = 16 * 1024;          // any request body
+const MAX_REPORT = 256 * 1024;       // a co-op report's body (POST /reports; wlog1)
+const REPORT_ID_RE = /^[a-z2-7]{12}$/;   // 60 random bits: the id is the report's read secret (the app key is in every app)
+const ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
 const MAX_SETTINGS = 4 * 1024;       // the host's settings blob, as JSON text
 const MAX_DESCRIPTION = 4 * 1024;    // one libjuice description
 const MAX_CANDIDATE = 256;           // one "a=candidate:..." line
@@ -92,6 +101,10 @@ const DEFAULTS = {
   IP_ROOMS_PER_HOUR: 12,
   IP_JOINS_PER_10MIN: 30,       // (also what a code guesser gets: 30 tries in 10^8)
   IP_ICE_PER_HOUR: 30,
+  REPORT_DAILY_CAP: 300,        // reports stored per UTC day, all players
+  REPORT_TTL_S: 14 * 86400,     // a report is deleted this long after it arrived
+  IP_REPORTS_PER_HOUR: 6,       // per IP address
+  IP_REPORT_READS_PER_HOUR: 60,
 };
 // per-IP limits: kind -> [var, window in seconds]
 const IP_LIMITS = {
@@ -99,12 +112,14 @@ const IP_LIMITS = {
   rooms: ["IP_ROOMS_PER_HOUR", 3600],
   join: ["IP_JOINS_PER_10MIN", 600],
   ice: ["IP_ICE_PER_HOUR", 3600],
+  reports: ["IP_REPORTS_PER_HOUR", 3600],
+  report_reads: ["IP_REPORT_READS_PER_HOUR", 3600],
 };
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Hulk-Time, X-Hulk-Nonce, X-Hulk-Sig",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Hulk-Time, X-Hulk-Nonce, X-Hulk-Sig, X-Hulk-Admin",
 };
 
 function json(body, status = 200) {
@@ -321,7 +336,7 @@ export class Quota {
     return json({ ok: true });
   }
   async daily(kind, cap, now) {
-    if (kind !== "ice" && kind !== "rooms") return false;
+    if (kind !== "ice" && kind !== "rooms" && kind !== "reports") return false;
     const day = new Date(now).toISOString().slice(0, 10);
     let rec = (await this.storage.get(kind)) || { day, n: 0 };
     if (rec.day !== day) rec = { day, n: 0 };
@@ -716,6 +731,74 @@ function same(a, b) {   // constant time
   return d === 0;
 }
 
+// ---- co-op reports (wlog1) ----
+//
+// One Durable Object per report, named by its id (60 random bits): nothing indexes them, so nothing can list them.
+// Storage key "r": {t, body}; the alarm deletes it REPORT_TTL_S after it arrived.
+function newReportId() {
+  let out = "";
+  while (out.length < 12) for (const x of crypto.getRandomValues(new Uint8Array(16))) if (out.length < 12) out += ID_ALPHABET[x & 31];
+  return out;
+}
+const reportStub = (env, id) => env.REPORTS.get(env.REPORTS.idFromName(id));
+
+export class Reports {
+  constructor(state, env) { this.storage = state.storage; this.env = env || {}; }
+  async alarm() {
+    const r = await this.storage.get("r");
+    if (!r || Date.now() >= r.until) await this.storage.deleteAll();
+    else await this.storage.setAlarm(r.until);
+  }
+  async fetch(request) {
+    const op = new URL(request.url).pathname.slice(1);
+    const now = Date.now();
+    let r = await this.storage.get("r");
+    if (r && now >= r.until) { await this.storage.deleteAll(); r = undefined; }
+    if (op === "put") {
+      if (r) return fail(409, "id taken");
+      const until = now + num(this.env, "REPORT_TTL_S") * 1000;
+      await this.storage.put("r", { t: now, until, body: await request.text() });
+      await this.storage.setAlarm(until);
+      return json({ ok: true, expiresAt: until }, 201);
+    }
+    if (op === "get") {
+      if (!r) return fail(404, "no such report (or it expired)");
+      return new Response(r.body, { status: 200, headers: { "Content-Type": "application/json", "Cache-Control": "no-store",
+                                                             "X-Hulk-Report-Time": String(r.t), ...CORS } });
+    }
+    return fail(404, "unknown report operation");
+  }
+}
+
+async function reportRoute(request, env, id, text, sig) {
+  if (!env.REPORTS) return fail(503, "this server does not store reports", { code: "noreports" });
+  if (id === null) {                        // POST /reports
+    if (request.method !== "POST") return fail(404, "not found");   // (no listing: GET /reports is not a thing)
+    const b = parseBody(text);
+    if (b instanceof Response) return b;
+    const g = guardFail(await guard(env, { ip: clientIp(request), nonce: sig.nonce, ts: sig.ts, rate: ipLimit(env, "reports"),
+                                           daily: { kind: "reports", cap: num(env, "REPORT_DAILY_CAP"),
+                                                    note: "the daily report cap is reached: try again after 00:00 UTC" } }));
+    if (g) return g;
+    for (let i = 0; i < 4; i++) {
+      const rid = newReportId();
+      const r = await reportStub(env, rid).fetch("https://report/put", { method: "POST", body: text });
+      if (r.status === 201) return json({ id: rid, expiresAt: (await r.json()).expiresAt }, 201);
+      if (r.status !== 409) return fail(500, "internal error");
+    }
+    return fail(503, "no free report id: try again");
+  }
+  if (request.method !== "GET") return fail(405, "GET only");
+  // a read: the app key (checked already), the maintainer's REPORT_READ_KEY when set, a per-IP limit; wrong id, wrong
+  // key and expiry all look alike (404)
+  const g = guardFail(await guard(env, { ip: clientIp(request), nonce: sig.nonce, ts: sig.ts, rate: ipLimit(env, "report_reads") }));
+  if (g) return g;
+  if (env.REPORT_READ_KEY && !same(String(env.REPORT_READ_KEY), request.headers.get("X-Hulk-Admin") || ""))
+    return fail(404, "no such report (or it expired)");
+  if (!REPORT_ID_RE.test(id)) return fail(404, "no such report (or it expired)");
+  return reportStub(env, id).fetch("https://report/get", { method: "POST" });
+}
+
 // ---- entry ----
 
 export default {
@@ -726,9 +809,10 @@ export default {
       const path = url.pathname.replace(/\/+$/, "");
       if (path === "" && request.method === "GET")
         return json({ service: "hulk-netplay", ok: true, auth: !!env.APP_KEY, disc: !!discSpots(env) });
-      if (Number(request.headers.get("Content-Length") || 0) > MAX_BODY) return fail(413, "body too large");
+      const cap = path === "/reports" ? MAX_REPORT : MAX_BODY;
+      if (Number(request.headers.get("Content-Length") || 0) > cap) return fail(413, "body too large");
       const text = ["GET", "HEAD"].includes(request.method) ? "" : await request.text();
-      if (text.length > MAX_BODY) return fail(413, "body too large");
+      if (text.length > cap || (cap > MAX_BODY && enc.encode(text).length > cap)) return fail(413, "body too large");
       const sig = await checkSignature(request, url, text, env);
       if (sig instanceof Response) return sig;
       if (path === "/challenge") {
@@ -739,6 +823,9 @@ export default {
         if (request.method !== "POST") return fail(405, "POST only");
         return await createRoom(request, env, text, sig);
       }
+      if (path === "/reports") return await reportRoute(request, env, null, text, sig);
+      const rm = /^\/reports\/([^/]{1,40})$/.exec(path);
+      if (rm) return await reportRoute(request, env, rm[1], text, sig);
       if (path === "/ice" || path === "/turn") return fail(410, "ICE servers are for a room's members: POST /rooms/<code>/ice");
       const m = /^\/rooms\/([^/]{1,16})(?:\/(join|signal|settings|leave|ice))?$/.exec(path);
       if (m) return await roomRoute(request, env, m[1].toUpperCase(), m[2] || "", text, sig);

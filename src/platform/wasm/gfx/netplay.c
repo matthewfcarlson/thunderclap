@@ -724,6 +724,19 @@ void hulk_wasm_net_apply(int value) {
     }
     gi_net_menu((uint32_t)value, "");
 }
+/* (wlog1) the report rows (port_settings.c; docs/multiplayer.md 18.3): Send Co-op Report (the runner posts a report of
+ * this peer's session log to the lobby: menu 10) and Share Co-op Reports (menu 11 off / 12 on: a DESYNC or a stall then
+ * sends one by itself). Both are the player's own (never in hulk_settings_line), off at start, only a change calls. */
+void hulk_wasm_report_send(void) {
+    if (ff_replay_active()) return;
+    gi_net_menu(10, "");
+}
+void hulk_wasm_report_share_apply(int value) {
+    static int last;
+    if (ff_replay_active()) return;
+    if ((value != 0) != (last != 0)) gi_net_menu(value ? 12 : 11, "");
+    last = value;
+}
 /* a code typed on the keyboard in join mode (fe_options.c): 1 when it names a room (the join is under way), 0 not a
  * code, and when this peer already has a room the runner would refuse (w2c_hulk_net_menu: "already hosting"), which
  * left the screen saying "Joining..." with nothing under way (wjoin4): -1 hosting a room, -2 a join is under way,
@@ -759,6 +772,7 @@ uint32_t hulk_wasm_net_status(char* buf, uint32_t cap) {
     else if (st == ST_HOSTING || st == ST_IN) snprintf(buf, cap, "Co-op: room %s, waiting for players", code);
     else if (st == ST_JOINING) snprintf(buf, cap, "Co-op: joining %s...", code);
     else if (st == ST_FAILED) snprintf(buf, cap, "Co-op: %s", t);
+    else if (st == ST_IDLE && t[0]) snprintf(buf, cap, "Co-op: %.120s", t);      /* (wlog1) "report sent: ID" for a minute */
     else if (g_join_hint) snprintf(buf, cap, "Co-op: join from the main menu (Story Mode)");
     else buf[0] = 0;
     return (uint32_t)strlen(buf);

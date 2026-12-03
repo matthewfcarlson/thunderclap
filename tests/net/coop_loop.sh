@@ -52,6 +52,9 @@ SRV=$!
 trap 'kill $SRV ${P0:-} ${P1:-} ${P2:-} ${NEGPIDS:-} 2>/dev/null || true' EXIT INT TERM
 for i in 1 2 3 4 5 6 7 8 9 10; do grep -q listening "$OUT/server.log" && break; sleep 0.3; done
 export HULK_NET_WORKER=http://127.0.0.1:$PORT HULK_COOP_SHIM="$SHIM" HULK_COOP_TMP="$OUT" HULK_COOP_LOG=${HULK_COOP_LOG:-0}
+# (wlog1) REPORT=1: Share Co-op Reports on and a forced DESYNC on the host's first check at or after frame DESYNC_AT: each
+# peer must send a report (the id is in its log), and the lobby must hand it back to tools/coop_report.py fetch
+if [ -n "${REPORT:-}" ]; then export HULK_COOP_SHARE_REPORTS=1 HULK_COOP_FORCE_DESYNC=${DESYNC_AT:-900}; fi
 rm -f "$OUT/code.txt" "$OUT"/peer*.out
 R=""; [ "$RELAY" = 1 ] && R=$RP
 HULK_COOP_HOST=1 HULK_COOP_CODE_FILE="$OUT/code.txt" HULK_COOP_RELAY=$R \
@@ -116,6 +119,33 @@ grep -h 'co-op' "$OUT"/peer*.err | sort | uniq -c | sort -rn | head -40
 # (wlife1) FREEZE=1: peer 1 (HULK_LOOP_FREEZE in its environment) hangs; the host must drop it and play on, the frozen
 # guest must have said goodbye (a leave, a clear status), not hung the host
 # (wlife1) HOSTFRAMES=N: the host quits at frame N while the guest is connected: the guest must say so and play on
+if [ -n "${REPORT:-}" ]; then
+  R=0
+  for e in "$OUT"/peer0.err "$OUT"/peer1.err; do
+    ID=$(sed -n 's/.*report sent: \([a-z2-7]\{12\}\).*/\1/p' "$e" | head -1)
+    if [ -z "$ID" ]; then echo "coop_loop: FAIL (no report sent in $e)"; grep -h "report\|DESYNC" "$e" | head -5; R=1; continue; fi
+    ${PY:-python3} "$ROOT/tools/coop_report.py" fetch "$ID" --out "$OUT/report-$ID.json" > /dev/null || { echo "coop_loop: FAIL (fetch $ID)"; R=1; continue; }
+    ${PY:-python3} - "$OUT/report-$ID.json" "$OUT/code.txt" "$KEY" <<'PYEOF' || R=1
+import json, os, sys
+r = json.load(open(sys.argv[1]))
+text = open(sys.argv[1]).read()
+code = open(sys.argv[2]).read().strip().lstrip("@")
+bad = []
+if r.get("kind") != "desync": bad.append("kind %r" % r.get("kind"))
+if not r.get("hashes"): bad.append("no hash lines")
+if not r.get("log"): bad.append("no log lines")
+for k in ("build", "platform", "arch", "role", "frames", "status", "settings", "pairs"):
+    if k not in r: bad.append("missing " + k)
+home = os.environ.get("HOME", "")
+for what, v in (("home", home), ("room code", code), ("app key", sys.argv[3])):
+    if len(v) > 3 and v in text: bad.append("report holds the " + what)
+print("report %s: %s (%d hashes, %d log lines, %d bytes)" % (os.path.basename(sys.argv[1]), "BAD " + "; ".join(bad) if bad else "ok", len(r.get("hashes", [])), len(r.get("log", [])), len(text)))
+sys.exit(1 if bad else 0)
+PYEOF
+  done
+  if [ "$R" = 0 ]; then echo "coop_loop: PASS (a DESYNC report from each peer, fetched back)"; exit 0; fi
+  exit 1
+fi
 if [ -n "${HOSTFRAMES:-}" ]; then
   if grep -q "the host has gone: playing on alone" "$OUT/peer1.err" && grep -q "coop_loop 1: frame $FRAMES" "$OUT/peer1.out"; then
     echo "coop_loop: PASS (host quit, guest played on alone)"; exit 0; fi

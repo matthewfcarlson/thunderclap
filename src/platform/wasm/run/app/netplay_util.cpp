@@ -555,3 +555,6 @@ std::string temp_root() {
 }
 
 }  // namespace coopnet
+
+// (wlog1) the runner's tap on the module's stderr lines (native.c): netplay.cpp sets it once a session object exists
+extern "C" void (*hulk_stderr_tap)(const char*, unsigned) = nullptr;

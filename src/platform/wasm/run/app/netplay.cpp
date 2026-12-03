@@ -84,6 +84,7 @@ static const unsigned char kNetBakedUrl[1] = {0}, kNetBakedKey[1] = {0};
 using namespace coopnet;
 
 extern "C" uint8_t* hulk_run_memory(void);    // run/native.c
+extern "C" void (*hulk_stderr_tap)(const char*, unsigned);   // run/native.c fd_write calls it (netplay_util.cpp)
 extern "C" uint32_t hulk_app_weather_seed(void);                  // run/app/weather.cpp (wweather2)
 extern "C" void hulk_app_weather_session_seed(uint32_t seed);
 extern "C" int hulk_coopmenu_pad(uint8_t* pad18, int in_game, const char* code, int players);   // run/app/coopmenu.cpp (wcoopmenu1)
@@ -92,6 +93,7 @@ static uint8_t* M(u32 a) { return a ? hulk_run_memory() + a : nullptr; }
 namespace {
 
 // ------------------------------------------------------------------------------------------------ constants
+void report_auto(const char* kind, const char* why);     // (wlog1) a DESYNC or stall: send the report when the player allows
 constexpr u32 kProto = 5;                 // (2: the hello and welcome carry MACs, wnet2; 3: SNAPACK's window, wcoop3b;
                                           //  4: prediction and rollback, T_SYNC's frame advantage, wroll3;
                                           //  5: T_PART, the host relays each pad as it arrives, wnet3)
@@ -121,6 +123,7 @@ int env_int(const char* name, int dflt) {
     return v && *v ? atoi(v) : dflt;
 }
 int g_log = -1;
+void hulk_rl_add(const char* s, size_t n);       // (wlog1) the report's log ring, below
 #define LOG(lvl, ...)                                         \
     do {                                                      \
         if (g_log < 0) g_log = env_int("HULK_COOP_LOG", 0);   \
@@ -130,6 +133,7 @@ int g_log = -1;
             n_ = n_ < 0 ? 0 : n_ > (int)sizeof line_ - 2 ? (int)sizeof line_ - 2 : n_; \
             line_[n_] = '\n';                                 \
             fwrite(line_, 1, n_ + 1, stderr);                 \
+            if ((lvl) == 0) hulk_rl_add(line_, (size_t)n_);   \
         }                                                     \
     } while (0)
 #define SAY(...) LOG(0, __VA_ARGS__)
@@ -307,6 +311,11 @@ struct State {
     bool in_step = false;                  // (wlife1) the module is inside step() (it waits there for remote pads)
     double last_step_at = 0;               // (wlife1) the last frame end's entry or exit
     std::string drop_why;                  // (wlife1) why the stall / freeze watchdog ended the session
+    // (wlog1) co-op reports (docs/multiplayer.md 18.3)
+    bool share = false;                    // the player's "Share Co-op Reports" row (menu 11 / 12)
+    bool reported = false;                 // this session's automatic report went out (or is on its way)
+    std::string report_note;               // "report sent: ID", shown outside a session for a minute
+    double report_until = 0;
 };
 State* S;
 
@@ -628,6 +637,12 @@ void compare_hash(Peer* p, u32 u, uint64_t h) {
     static bool forced = false;
     bool force_now = force && u >= force && !forced;
     if (force_now) forced = true;
+    {
+        char b[120];
+        int n = snprintf(b, sizeof b, "hulk: co-op: frame %u slot %d guest hash %016llx host %016llx", u, p->slot,
+                         (unsigned long long)h, (unsigned long long)S->hashes[u % kRing]);
+        hulk_rl_add(b, (size_t)n);
+    }
     if (!force_now && S->hashes[u % kRing] == h) {
         S->hashes_ok++;
         LOG(1, "frame %u: slot %d's state hash agrees", u, p->slot);
@@ -640,6 +655,7 @@ void compare_hash(Peer* p, u32 u, uint64_t h) {
     put32(r, u);
     send_pkt(p, r);
     S->desync = true;
+    report_auto("desync", "the state hashes of the host and a guest differ");     // (before the guest counts as gone)
     if (!p->left) p->left = true, p->left_at = S->last_final + 1;
 }
 
@@ -871,6 +887,7 @@ void handle(Peer* p, const uint8_t* d, size_t n) {
         SAY("DESYNC reported by the host at frame %u: this game leaves the session", get32(q));
         S->desync = true;
         p->st = P_GONE;
+        report_auto("desync", "the host reported a state hash mismatch");
         return;
     }
 }
@@ -1098,6 +1115,7 @@ void pump_main() {
             for (int k = 0; k <= kMaxGuests; k++)
                 if (S->peers[k]) S->peers[k]->st = P_GONE;
             if (S->role == R_GUEST) S->drop_why = "this game stopped responding: left the room";
+            report_auto("stall", "freeze watchdog: this game played no frames");
             S->last_step_at = now;
             S->cv.notify_all();
             continue;
@@ -1594,6 +1612,259 @@ void net_config(std::string& url, std::vector<uint8_t>& key) {
     if (!ks.empty() && key.empty()) key.assign(ks.begin(), ks.end());    // (a key that is not hex: its bytes, as the Worker)
 }
 
+// ------------------------------------------------------------------------------------------------ co-op reports (wlog1)
+// A report is one JSON object POSTed to the Worker (POST /reports; net/worker/src/index.js, docs/multiplayer.md 18.3):
+// the build, platform, role, frame numbers, this peer's status, the session's settings, the last ~2 minutes of state
+// hash lines (and the module's per-tag digests, which its stderr carries: native.c's tap) and of this runner's own event
+// lines. Home folders, the user's name, the room's code and keys, IP addresses and long hex runs are scrubbed; no save
+// data, token or key is ever in it. It goes out when the player chooses Send Co-op Report, or on a DESYNC or a stall
+// watchdog while Share Co-op Reports is On (default Off), once a session.
+constexpr double kRlKeepMs = 150000;      // a little over two minutes
+constexpr size_t kRlMaxLines = 700, kRlMaxBytes = 160 * 1024, kReportMax = 230 * 1024;
+struct RlLine { double t; std::string s; };
+std::mutex g_rl_mu;
+std::deque<RlLine> g_rl;
+size_t g_rl_bytes = 0;
+std::deque<std::pair<u32, uint64_t>> g_rl_hashes;
+
+void rl_trim(double now) {            // (g_rl_mu held)
+    while (!g_rl.empty() && (now - g_rl.front().t > kRlKeepMs || g_rl.size() > kRlMaxLines || g_rl_bytes > kRlMaxBytes)) {
+        g_rl_bytes -= g_rl.front().s.size();
+        g_rl.pop_front();
+    }
+}
+void hulk_rl_add(const char* s, size_t n) {
+    if (!n) return;
+    double now = now_ms();
+    std::lock_guard<std::mutex> lk(g_rl_mu);
+    g_rl.push_back({now, std::string(s, std::min<size_t>(n, 400))});
+    g_rl_bytes += g_rl.back().s.size();
+    rl_trim(now);
+}
+void hash_note(u32 update, uint64_t hash) {
+    std::lock_guard<std::mutex> lk(g_rl_mu);
+    g_rl_hashes.push_back({update, hash});
+    while (g_rl_hashes.size() > 120) g_rl_hashes.pop_front();
+}
+// the module's stderr (native.c fd_write): only its co-op lines (the tag digests, joins, rollbacks)
+void stderr_tap(const char* s, unsigned n) {
+    static const char kPre[] = "hulk: co-op:";
+    if (n < sizeof kPre || memcmp(s, kPre, sizeof kPre - 1)) return;
+    while (n && (s[n - 1] == '\n' || s[n - 1] == '\r')) n--;
+    hulk_rl_add(s, n);
+}
+
+void replace_all(std::string& t, const std::string& a, const std::string& b) {
+    if (a.empty()) return;
+    for (size_t at = 0; (at = t.find(a, at)) != std::string::npos; at += b.size()) t.replace(at, a.size(), b);
+}
+bool isword(char c) { return isalnum((unsigned char)c) || c == '_' || c == '-' || c == '.'; }
+std::string hex_str(const std::vector<uint8_t>& v) {
+    static const char* d = "0123456789abcdef";
+    std::string o;
+    for (uint8_t b : v) o += d[b >> 4], o += d[b & 15];
+    return o;
+}
+// what must never leave the machine: the home folder and user name, the room's code and keys, addresses, long hex
+std::string scrub(std::string t, const std::vector<std::string>& secrets) {
+    for (const std::string& x : secrets) if (x.size() >= 6) replace_all(t, x, "<secret>");
+    const char* home = getenv("HOME");
+    if (home && strlen(home) > 3) replace_all(t, home, "~");
+    for (const char* v : {"USER", "LOGNAME", "USERNAME"}) {
+        const char* u = getenv(v);
+        if (u && strlen(u) >= 3) replace_all(t, u, "<user>");
+    }
+    for (const char* pre : {"/Users/", "/home/", "\\Users\\", "/data/user/0/", "/data/data/", "/var/mobile/"}) {
+        size_t pl = strlen(pre);
+        for (size_t at = 0; (at = t.find(pre, at)) != std::string::npos;) {
+            size_t e = at + pl;
+            while (e < t.size() && t[e] != '/' && t[e] != '\\' && t[e] != ' ' && t[e] != '"' && t[e] != ')' && t[e] != ',') e++;
+            t.replace(at + pl, e - at - pl, "<user>");
+            at += pl + 6;
+        }
+    }
+    std::string o;                     // IPv4 addresses and hex runs of 32 digits or more
+    for (size_t i = 0; i < t.size();) {
+        size_t j = i;
+        if (isdigit((unsigned char)t[i]) && (i == 0 || !isword(t[i - 1]))) {
+            int parts = 0;
+            while (j < t.size() && parts < 4) {
+                size_t d = j;
+                while (d < t.size() && isdigit((unsigned char)t[d]) && d - j < 4) d++;
+                if (d == j) break;
+                parts++;
+                j = d;
+                if (parts < 4 && j < t.size() && t[j] == '.') j++;
+                else break;
+            }
+            if (parts == 4 && (j >= t.size() || !isdigit((unsigned char)t[j]))) {
+                o += "<ip>";
+                i = j;
+                continue;
+            }
+        }
+        if (isxdigit((unsigned char)t[i])) {
+            j = i;
+            while (j < t.size() && isxdigit((unsigned char)t[j])) j++;
+            if (j - i >= 32) {
+                o += "<hex>";
+                i = j;
+                continue;
+            }
+        }
+        o += t[i++];
+    }
+    return o;
+}
+
+const char* platform_name() {
+#if defined(__ANDROID__)
+    return "android";
+#elif defined(__APPLE__)
+    return "macos";
+#elif defined(__linux__)
+    return "linux";
+#else
+    return "other";
+#endif
+}
+const char* arch_name() {
+#if defined(__aarch64__) || defined(__arm64__)
+    return "arm64";
+#elif defined(__x86_64__)
+    return "x86_64";
+#else
+    return "other";
+#endif
+}
+
+bool share_on() { return S->share || env_int("HULK_COOP_SHARE_REPORTS", 0) > 0; }
+
+// (S->mu held) the report's fixed part, as the members of a JSON object; SECRETS: the strings to scrub from the rest
+std::string report_head(const char* kind, const char* why, std::vector<std::string>& secrets) {
+    secrets.clear();
+    if (!S->code.empty()) {
+        secrets.push_back(S->code);
+        char typed[16];
+        if (room_code_typed(S->code.c_str(), typed)) secrets.push_back(typed);
+    }
+    for (const std::string* k : {&S->token, &S->room_key, &S->peer_key}) if (!k->empty()) secrets.push_back(*k);
+    if (!S->app_key.empty()) secrets.push_back(hex_str(S->app_key));
+    int players = 1;
+    std::string pairs;                 // a tag two peers' reports share, unguessable without the session's peer key
+    auto add_pair = [&](const std::vector<uint8_t>& key) {
+        if (key.empty()) return;
+        if (!pairs.empty()) pairs += ",";
+        pairs += json_quote(hmac_hex(key.data(), key.size(), "report").substr(0, 12));
+    };
+    if (S->role == R_HOST) {
+        for (int k = 1; k <= kMaxGuests; k++)
+            if (S->peers[k] && !S->peers[k]->left) players++, add_pair(S->peers[k]->key);
+    } else if (S->role == R_GUEST) {
+        players = 2;
+        add_pair(unhex(S->peer_key));
+    }
+    auto q = [&](const std::string& x) { return json_quote(scrub(x, secrets)); };
+    const std::string& host_settings = S->role == R_GUEST ? S->guest_settings : S->settings_json;
+    return "\"v\":1,\"kind\":" + q(kind) + ",\"why\":" + q(why) +
+           ",\"build\":" + q(build_id()) + ",\"proto\":" + std::to_string(kProto) +
+           ",\"platform\":" + q(platform_name()) + ",\"arch\":" + q(arch_name()) +
+           ",\"role\":" + q(S->role == R_HOST ? "host" : S->role == R_GUEST ? "guest" : "none") +
+           ",\"slot\":" + std::to_string(S->my_slot) + ",\"players\":" + std::to_string(players) +
+           ",\"pairs\":[" + pairs + "],\"time\":" + std::to_string((long long)time(nullptr)) +
+           ",\"frames\":{\"now\":" + std::to_string(S->f_now) + ",\"settled\":" + std::to_string(S->settled) +
+           ",\"last_final\":" + std::to_string(S->last_final) + ",\"delay\":" + std::to_string(S->delay) +
+           ",\"hash_every\":" + std::to_string(S->hash_every) + ",\"window\":" + std::to_string(S->window) +
+           ",\"played\":" + std::to_string((unsigned long long)S->n_frames) +
+           ",\"predicted\":" + std::to_string((unsigned long long)S->n_predicted) +
+           ",\"stalls\":" + std::to_string((unsigned long long)S->n_stalls) +
+           ",\"rollbacks\":" + std::to_string((unsigned long long)S->n_rollbacks) +
+           ",\"hashes_ok\":" + std::to_string(S->hashes_ok) + "}" +
+           ",\"status\":{\"state\":" + std::to_string(S->status) + ",\"why\":" + q(S->why) +
+           ",\"drop_why\":" + q(S->drop_why) + ",\"desync\":" + (S->desync ? "true" : "false") +
+           ",\"session\":" + (S->session ? "true" : "false") + ",\"share\":" + (share_on() ? "true" : "false") +
+           ",\"note\":" + q(S->report_note) + "}" +
+           ",\"settings\":{\"session\":" + q(host_settings) + "}";
+}
+
+// a report's id goes on the Online Co-op row (outside a session: it is game state in one) and in the log
+void report_done(bool ok, const std::string& id, const std::string& why) {
+    std::lock_guard<std::mutex> lk(S->mu);
+    if (ok) {
+        S->report_note = "report sent: " + id;
+        S->report_until = now_ms() + 60000;
+        if (S->status == ST_FAILED) S->why += " (report sent: " + id + ")";
+        SAY("report sent: %s", id.c_str());
+    } else {
+        S->report_note = "report not sent: " + why;
+        S->report_until = now_ms() + 20000;
+        SAY("report not sent: %s", why.c_str());
+    }
+}
+
+void report_launch(const char* kind, const char* why, int wait_ms) {      // (S->mu held)
+    std::string worker = S->worker;
+    std::vector<uint8_t> key = S->app_key;
+    if (worker.empty()) net_config(worker, key);
+    if (worker.empty()) {
+        S->report_note = "report not sent: no lobby server";
+        S->report_until = now_ms() + 20000;
+        SAY("report not sent: no lobby server");
+        return;
+    }
+    std::vector<std::string> secrets;
+    std::string head = report_head(kind, why, secrets);
+    std::thread([worker, key, head, secrets, wait_ms] {
+        // (the tag line of the frame that failed is printed after the check returns)
+        std::this_thread::sleep_for(std::chrono::milliseconds(wait_ms));
+        std::string hashes, log;
+        {
+            std::lock_guard<std::mutex> lk(g_rl_mu);
+            rl_trim(now_ms());
+            for (auto& h : g_rl_hashes) {
+                char b[48];
+                snprintf(b, sizeof b, "%s[%u,\"%016llx\"]", hashes.empty() ? "" : ",", h.first, (unsigned long long)h.second);
+                hashes += b;
+            }
+            for (auto& l : g_rl) log += (log.empty() ? "" : ",") + json_quote(scrub(l.s, secrets));
+        }
+        std::string body = "{" + head + ",\"hashes\":[" + hashes + "],\"log\":[" + log + "]}";
+        while (body.size() > kReportMax && !log.empty()) {      // (the oldest lines go until it fits the Worker's cap)
+            size_t cut = log.find("\",\"", log.size() / 4);
+            log = cut == std::string::npos ? std::string() : log.substr(cut + 2);
+            if (!log.empty() && log[0] == ',') log.erase(0, 1);
+            body = "{" + head + ",\"hashes\":[" + hashes + "],\"log\":[" + log + "]}";
+        }
+        HttpReply r = signed_http(worker, key, "POST", "/reports", body, "", 15000);
+        Json j;
+        if (r.status == 201 && json_parse(r.body, j) && !j["id"].s.empty()) {
+            report_done(true, j["id"].s, "");
+        } else {
+            std::string why2 = !r.status ? "the lobby server did not answer" : refusal(r);
+            if (r.status == 503) why2 = "the lobby does not take reports yet";
+            report_done(false, "", why2);
+        }
+    }).detach();
+}
+
+// (S->mu held, from a watchdog or a hash check) a DESYNC or a stall, with the player's Share Co-op Reports On
+void report_auto(const char* kind, const char* why) {
+    if (!share_on() || S->reported) return;
+    S->reported = true;
+    SAY("sending a co-op report (%s): Share Co-op Reports is on", kind);
+    report_launch(kind, why, 2000);
+}
+// the Send Co-op Report row (menu 10). In a session every peer's menu follows the host's pad: a guest sends only when
+// its own player has Share Co-op Reports on
+void report_manual() {
+    std::lock_guard<std::mutex> lk(S->mu);
+    if (S->role == R_GUEST && S->session && !share_on()) {
+        SAY("the host chose Send Co-op Report: not sent from this guest (Share Co-op Reports is off here)");
+        return;
+    }
+    report_launch("manual", "the player chose Send Co-op Report", 300);
+}
+
 // once: the pump thread, the folder, the knobs
 void start_infra() {
     if (S->started) return;
@@ -1705,6 +1976,7 @@ void stop() {
 void init_once() {
     if (S) return;
     S = new State();
+    hulk_stderr_tap = stderr_tap;                // (wlog1) the module's co-op log lines, for reports
     for (u32 i = 0; i < kRing; i++) S->mine_u[i] = S->hash_u[i] = ~0u;
     g_log = env_int("HULK_COOP_LOG", 0);
     // (wroll3) prediction and rollback, on unless HULK_COOP_ROLLBACK=0; the local input delay 0 (1 as an option)
@@ -2020,6 +2292,7 @@ int step(u32 f, u32 how, SetRec& o, u32* info) {
             if (h) {
                 SAY("the host sent no set for %.0f ms: leaving the session", now_ms() - t0);
                 S->drop_why = "the host's game stopped responding";
+                report_auto("stall", "stall watchdog: the host sent no set");
                 raw_send(h, pkt(T_BYE));
                 h->st = P_GONE;
             } else {
@@ -2120,6 +2393,7 @@ void w2c_hulk_net_host_ready(struct w2c_hulk*, u32 ok, u32 next_update, u32 sett
     {
         std::lock_guard<std::mutex> lk(S->mu);
         S->join_prepared = false;
+        S->settings_json = set;               // (wlog1: the session's settings, for a report)
         p = S->peers[S->join_slot];
         if (!ok || !p || p->st != P_PREPARING) {
             if (p) p->st = P_GONE;
@@ -2131,6 +2405,7 @@ void w2c_hulk_net_host_ready(struct w2c_hulk*, u32 ok, u32 next_update, u32 sett
             if (d <= 0) d = p->rtt > 0 ? (int)(p->rtt / 16.7) + 2 : 3;    // (frames: up to 60 a second)
             S->delay = (u32)std::min(std::max(d, 2), 12);
             S->session = true, S->drop_why.clear(), S->last_step_at = now_ms();
+            S->reported = false;
             memcpy(S->local.b, M(pad18), 18);
             for (u32 v = next_update; v < next_update + S->delay; v++) {
                 S->mine[v % kRing] = S->local;
@@ -2201,6 +2476,7 @@ void w2c_hulk_net_guest_ready(struct w2c_hulk*, u32 ok, u32 next_update) {
         return;
     }
     S->session = true, S->drop_why.clear(), S->last_step_at = now_ms();
+    S->reported = false;
     S->status = ST_IN;
     S->mine_acked = S->guest_start + S->delay;
     S->mine_last = S->guest_start + S->delay - 1;
@@ -2259,6 +2535,7 @@ void w2c_hulk_net_hash(struct w2c_hulk*, u32 update, u64 hash) {
     S->hashes[update % kRing] = hash;
     S->hash_u[update % kRing] = update;
     LOG(2, "frame %u state hash %016llx", update, (unsigned long long)hash);
+    hash_note(update, hash);
     if (S->role == R_HOST)
         for (int k = 1; k <= kMaxGuests; k++) {
             Peer* p = S->peers[k];
@@ -2285,6 +2562,14 @@ void w2c_hulk_net_menu(struct w2c_hulk*, u32 what, u32 code) {
         std::lock_guard<std::mutex> lk(S->mu);
         busy = S->role != R_NONE && S->status != ST_FAILED;
     }
+    if (what >= 10) {           // (wlog1) 10: send a report now, 11 / 12: Share Co-op Reports off / on
+        if (what == 10) report_manual();
+        else {
+            std::lock_guard<std::mutex> lk(S->mu);
+            S->share = what == 12;
+        }
+        return;
+    }
     if (what == 0) stop();
     else if (busy) SAY("co-op: already %s", S->role == R_HOST ? "hosting" : "joining or in a game");
     else begin(what == 1 ? R_HOST : R_GUEST, c);
@@ -2293,7 +2578,10 @@ void w2c_hulk_net_menu(struct w2c_hulk*, u32 what, u32 code) {
 u32 w2c_hulk_net_status(struct w2c_hulk*, u32 buf, u32 cap) {
     init_once();
     std::lock_guard<std::mutex> lk(S->mu);
-    const std::string& t = S->status == ST_FAILED ? S->why : S->code;
+    static const std::string none;
+    // (wlog1) idle: only the report's note (S->code may be stale), for a minute
+    const std::string& t = S->status == ST_FAILED ? S->why
+                           : S->status == ST_IDLE ? (now_ms() < S->report_until ? S->report_note : none) : S->code;
     if (cap) {
         size_t n = std::min<size_t>(t.size(), cap - 1);
         memcpy(M(buf), t.data(), n);

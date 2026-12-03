@@ -153,7 +153,13 @@ u32 W(clock_time_get)(wasi* w, u32 id, u64 precision, u32 out) {
    a torn game event as a difference. A piece without its newline waits here (to the next newline, 1 KB, or exit). */
 static char line_buf[2][1024];
 static u32 line_len[2];
+#ifdef HULK_APP
+extern void (*hulk_stderr_tap)(const char*, unsigned);     /* run/app/netplay_util.cpp (wlog1): co-op reports keep its co-op lines */
+#endif
 static int line_flush(int k) {
+#ifdef HULK_APP
+    if (k == 1 && line_len[k] && hulk_stderr_tap) hulk_stderr_tap(line_buf[k], line_len[k]);
+#endif
     int ok = !line_len[k] || write(k + 1, line_buf[k], line_len[k]) >= 0;
     line_len[k] = 0;
     return ok;

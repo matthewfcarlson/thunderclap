@@ -9,7 +9,7 @@
 // --turn, with no servers at all (host candidates only: loopback and LAN). Prints "listening <port>" when ready.
 import http from "node:http";
 import fs from "node:fs";
-import worker, { Room, Quota, hooks } from "../src/index.js";
+import worker, { Room, Quota, Reports, hooks } from "../src/index.js";
 
 if (!globalThis.crypto) globalThis.crypto = (await import("node:crypto")).webcrypto;
 
@@ -49,13 +49,14 @@ function namespace(Cls, env) {
     },
   };
 }
-const env = { ROOM_REQUEST_CAP: "100000", ROOM_DAILY_CAP: "100000" };
+const env = { ROOM_REQUEST_CAP: "100000", ROOM_DAILY_CAP: "100000", IP_REPORTS_PER_HOUR: "1000", REPORT_DAILY_CAP: "100000" };
 {
   const cfgPath = opt("--config", null);
   const cfg = cfgPath ? JSON.parse(fs.readFileSync(cfgPath, "utf8")) : {};
   const key = opt("--key", cfg.app_key || "");
   const spots = opt("--spots", null);
   if (key) env.APP_KEY = key;
+  if (cfg.report_read_key) env.REPORT_READ_KEY = cfg.report_read_key;
   else if (args.includes("--unsigned")) env.ALLOW_UNSIGNED = "1";
   if (spots) env.DISC_SPOTS = fs.readFileSync(spots, "utf8");
   else if (cfg.disc_spots) env.DISC_SPOTS = JSON.stringify(cfg.disc_spots);
@@ -70,6 +71,7 @@ hooks.iceServers = async () => {
 };
 env.ROOMS = namespace(Room, env);
 env.QUOTA = namespace(Quota, env);
+env.REPORTS = namespace(Reports, env);
 
 const server = http.createServer(async (req, res) => {
   const chunks = [];

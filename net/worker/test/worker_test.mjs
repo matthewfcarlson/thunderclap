@@ -1,7 +1,7 @@
 // The netplay Worker, in plain node (18+): node net/worker/test/worker_test.mjs
 // Durable Objects are an in-memory stub (storage get/put/deleteAll/setAlarm); Cloudflare's TURN API is
 // a mocked fetch; time is a fake clock. No network, no wrangler.
-import worker, { Room, Quota, udpOnly, hmacHex, sha256Hex } from "../src/index.js";
+import worker, { Room, Quota, Reports, udpOnly, hmacHex, sha256Hex } from "../src/index.js";
 
 if (!globalThis.crypto) globalThis.crypto = (await import("node:crypto")).webcrypto;   // (node 18)
 
@@ -52,6 +52,7 @@ function makeEnv(vars = {}) {
   const env = { APP_KEY, ...vars };
   env.ROOMS = namespace(Room, env);
   env.QUOTA = namespace(Quota, env);
+  env.REPORTS = namespace(Reports, env);
   return env;
 }
 
@@ -94,6 +95,7 @@ async function call(env, method, path, body, token, opts = {}) {
   if (body !== undefined) headers["Content-Type"] = "application/json";
   if (token) headers.Authorization = `Bearer ${token}`;
   headers["CF-Connecting-IP"] = opts.ip || "198.51.100.7";
+  if (opts.adminKey) headers["X-Hulk-Admin"] = opts.adminKey;
   if (opts.headers) Object.assign(headers, opts.headers);
   else if (!opts.unsigned) {
     const t = String(Math.floor(Date.now() / 1000) + (opts.skew || 0));
@@ -475,6 +477,71 @@ const CODE_RE = /^[0-9]{8}$/;
   check(is.join() === "200,200,429", `ICE credentials per room: ${is}`);
   clock += 3600 * 1000;
   check((await call(env, "POST", "/rooms", undefined, undefined, { ip: "203.0.113.1" })).status === 201, "the limit resets an hour later");
+}
+
+// ---- co-op reports (wlog1) ----
+{
+  const env = makeEnv({ IP_REPORTS_PER_HOUR: "4", REPORT_DAILY_CAP: "6", IP_REPORT_READS_PER_HOUR: "5" });
+  const rep = { v: 1, build: "test", hashes: [[60, "00ff"]], log: ["hulk: co-op: frame 60 tags 00000001"] };
+  const a = await call(env, "POST", "/reports", rep);
+  check(a.status === 201 && /^[a-z2-7]{12}$/.test(a.body.id), `a report is accepted with a 12-character id: ${a.status}`);
+  check(Math.abs(a.body.expiresAt - (clock + 14 * 86400 * 1000)) < 1000, "kept 14 days");
+  const g = await call(env, "GET", `/reports/${a.body.id}`);
+  check(g.status === 200 && JSON.stringify(g.body) === JSON.stringify(rep), "a signed GET returns the report as sent");
+  check((await call(env, "GET", `/reports/${a.body.id}`, undefined, undefined, { unsigned: true })).status === 401, "an unsigned GET: 401");
+  check((await call(env, "GET", `/reports/${a.body.id}`, undefined, undefined, { key: "ff".repeat(32) })).status === 401, "a GET under another key: 401");
+  check((await call(env, "POST", "/reports", rep, undefined, { key: "ff".repeat(32) })).status === 401, "a POST under another key: 401");
+  check((await call(env, "POST", "/reports", rep, undefined, { unsigned: true })).status === 401, "an unsigned POST: 401");
+  check((await call(env, "GET", "/reports")).status === 404, "there is no listing: GET /reports is 404");
+  check((await call(env, "GET", "/reports/aaaaaaaaaaaa")).status === 404, "an unknown id: 404");
+  check((await call(env, "GET", "/reports/..%2Frooms")).status === 404, "a malformed id: 404");
+  check((await call(env, "POST", "/reports", "not json")).status === 400, "a body that is not JSON: 400");
+  check((await call(env, "POST", "/reports", [1])).status === 400, "a body that is an array: 400");
+  // sizes: 256 KB, in bytes
+  const big = (n) => ({ log: ["x".repeat(n)] });
+  const ok200 = await call(makeEnv(), "POST", "/reports", big(200 * 1024), undefined, { ip: "203.0.113.50" });
+  check(ok200.status === 201, `200 KB: accepted (${ok200.status})`);
+  const bigId = ok200.body.id;
+  check((await call(makeEnv(), "POST", "/reports", big(300 * 1024), undefined, { ip: "203.0.113.51" })).status === 413, "300 KB: 413");
+  const multi = { log: ["\u00e9".repeat(150 * 1024)] };       // 150K characters, 300 KB as UTF-8
+  check((await call(makeEnv(), "POST", "/reports", JSON.stringify(multi).replace(/\\u00e9/g, "\u00e9"), undefined, { ip: "203.0.113.52" })).status === 413,
+        "the cap counts bytes, not characters");
+  check((await call(env, "POST", "/rooms", big(20 * 1024), undefined, { ip: "203.0.113.53" })).status === 413, "other routes keep their 16 KB cap");
+  // per-IP and daily caps
+  const ip = [];
+  for (let i = 0; i < 5; i++) ip.push((await call(env, "POST", "/reports", rep, undefined, { ip: "203.0.113.60" })).status);
+  check(ip.join() === "201,201,201,201,429", `4 reports an hour per IP: ${ip}`);
+  check((await call(env, "POST", "/reports", rep, undefined, { ip: "203.0.113.61" })).status === 201, "another IP may");
+  const day = await call(env, "POST", "/reports", rep, undefined, { ip: "203.0.113.62" });
+  check(day.status === 429 && day.body.code === "daily", `the daily cap (6; ${day.status} ${day.body.code})`);
+  // reads per IP
+  const rd = [];
+  for (let i = 0; i < 6; i++) rd.push((await call(env, "GET", `/reports/${a.body.id}`, undefined, undefined, { ip: "203.0.113.70" })).status);
+  check(rd.join() === "200,200,200,200,200,429", `reads per IP: ${rd}`);
+  // a replayed request
+  const p1 = await call(makeEnv(), "POST", "/reports", rep, undefined, { ip: "203.0.113.80" });
+  const e2 = makeEnv();
+  await call(e2, "POST", "/reports", rep, undefined, { ip: "203.0.113.81" });
+  const again = await call(e2, "POST", "/reports", rep, undefined, { headers: lastSigned, ip: "203.0.113.81" });
+  check(again.status === 401 && again.body.code === "replay", "a replayed report request: 401");
+  // retrieval needs REPORT_READ_KEY when the Worker has one
+  const keyed = makeEnv({ REPORT_READ_KEY: "maintainer-secret" });
+  const k = await call(keyed, "POST", "/reports", rep);
+  check((await call(keyed, "GET", `/reports/${k.body.id}`)).status === 404, "with REPORT_READ_KEY: a player (app key only) gets 404");
+  const kk = await call(keyed, "GET", `/reports/${k.body.id}`, undefined, undefined, { adminKey: "maintainer-secret" });
+  check(kk.status === 200, `with the read key: 200 (${kk.status})`);
+  // expiry: 14 days
+  clock += 13 * 86400 * 1000;
+  check((await call(env, "GET", `/reports/${a.body.id}`, undefined, undefined, { ip: "203.0.113.90" })).status === 200, "still there on day 13");
+  clock += 2 * 86400 * 1000;
+  await env.REPORTS.fireAlarms();
+  check((await call(env, "GET", `/reports/${a.body.id}`, undefined, undefined, { ip: "203.0.113.91" })).status === 404, "gone after 14 days");
+  check(env.REPORTS.objects.get(a.body.id).state.storage.map.size === 0, "the alarm emptied its storage");
+  // a server without the binding says so
+  const bare = makeEnv();
+  delete bare.REPORTS;
+  check((await call(bare, "POST", "/reports", rep)).body.code === "noreports", "without the REPORTS binding: 503 noreports");
+  void bigId, void p1;
 }
 
 // ---- misc ----

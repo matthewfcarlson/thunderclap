@@ -11,6 +11,9 @@
 // netplay.local.json and piped from it (never typed, never in a file here), from the checkout's root:
 //   build/venv/bin/python tools/netplay_keys.py secret APP_KEY | (cd net/worker && npx wrangler secret put APP_KEY)
 //   build/venv/bin/python tools/netplay_keys.py secret DISC_SPOTS | (cd net/worker && npx wrangler secret put DISC_SPOTS)
+// Reports (wlog1): the maintainer's read key, optional but advised (only the app key opens a report otherwise, and it is in
+// every app; the 12-character id is then the secret):
+//   build/venv/bin/python tools/netplay_keys.py secret REPORT_READ_KEY | (cd net/worker && npx wrangler secret put REPORT_READ_KEY)
 // Without APP_KEY every request but GET / is refused (503); without DISC_SPOTS no disc proof is asked for.
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
@@ -21,11 +24,15 @@
   "durable_objects": {
     "bindings": [
       { "name": "ROOMS", "class_name": "Room" },   // one per room code
-      { "name": "QUOTA", "class_name": "Quota" }   // one, the daily counters
+      { "name": "QUOTA", "class_name": "Quota" },  // one, the daily counters
+      { "name": "REPORTS", "class_name": "Reports" }   // one per co-op report, named by its id (wlog1)
     ]
   },
   // SQLite-backed Durable Objects: the kind the Workers Free plan has
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room", "Quota"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Room", "Quota"] },
+    { "tag": "v2", "new_sqlite_classes": ["Reports"] }    // wlog1: co-op reports (never edit v1)
+  ],
   "vars": {
     "ICE_TTL_S": "14400",          // TURN credential life (4 h; Cloudflare allows up to 48 h)
     "ICE_DAILY_CAP": "2000",       // TURN credentials minted per UTC day, all players; past it STUN only
@@ -40,6 +47,10 @@
     "IP_CHALLENGES_PER_10MIN": "40",   // per-IP limits (CF-Connecting-IP)
     "IP_JOINS_PER_10MIN": "30",
     "IP_ROOMS_PER_HOUR": "12",
-    "IP_ICE_PER_HOUR": "30"
+    "IP_ICE_PER_HOUR": "30",
+    "REPORT_DAILY_CAP": "300",     // co-op reports stored per UTC day, all players (each up to 256 KB)
+    "REPORT_TTL_S": "1209600",     // a report is deleted 14 days after it arrived
+    "IP_REPORTS_PER_HOUR": "6",
+    "IP_REPORT_READS_PER_HOUR": "60"
   }
 }

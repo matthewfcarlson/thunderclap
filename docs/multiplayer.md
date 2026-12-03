@@ -1126,6 +1126,55 @@ join an hour into a session would gain little; it pays only for a join right aft
 the user's decision (it needs the guest to load the level first, both peers to agree on that baseline state, and the
 loads to be deterministic across machines).
 
+### 18.3 Co-op reports (wlog1, 2026-12-03)
+
+A field DESYNC or stall is only diagnosable from both peers' logs, which players do not have to hand. A player can send
+the log to the maintainer, who reads it by id.
+
+- **Worker** (`net/worker/src/index.js`). `POST /reports` (signed like every route; a JSON object of at most 256 KB, counted
+  in bytes; other routes keep 16 KB) answers `201 {id, expiresAt}`: a 12-character id from `a-z2-7` (60 random bits). Each
+  report is its own Durable Object (class `Reports`, SQLite-backed, named by the id: nothing indexes them, so nothing can
+  list them; `GET /reports` is 404) and deletes itself by alarm after `REPORT_TTL_S` (14 days). Caps: `IP_REPORTS_PER_HOUR`
+  (6) per address and `REPORT_DAILY_CAP` (300 a UTC day, all players; 429 `daily`), so the store holds at most
+  300 x 14 x 256 KB in the worst case (a real report is 5-60 KB). `GET /reports/<id>` is signed too and limited per address
+  (`IP_REPORT_READS_PER_HOUR`, 60); the app key is in every app, so the id is the read secret, and with the optional secret
+  `REPORT_READ_KEY` set the read also needs header `X-Hulk-Admin: <key>` (a wrong id, key or expired report all answer 404).
+  No R2: a Durable Object per report needs no new paid binding.
+- **Game.** Gameplay Options has two rows, each player's own (never taken from the host: `hulk_settings_line` leaves them
+  out), remastered only: **Send Co-op Report** (a one-shot: Send, then back to Ready) and **Share Co-op Reports** (default
+  Off, saved). With Share On, a DESYNC (the host's hash check, or the host's notice to a guest) or a stall / freeze watchdog
+  sends one report a session by itself, with no question. In a session every peer's menu follows the host's pad: a guest
+  sends on the host's Send only when its own Share is On. The module reaches the runner through the existing `net_menu`
+  import (10 send, 11 / 12 Share off / on); no new import. The id shows as `Co-op: report sent: ID` on the Online Co-op row
+  for a minute **outside a session** (the row's text is game state in one, and a per-peer id would desync it); the log has
+  `hulk: co-op: report sent: ID` (a failure says why) wherever the player is.
+- **Contents** (runner, `netplay.cpp` "co-op reports"): build id, protocol, platform and arch, role, slot, players, the
+  frame numbers (now, settled, last final, played, predicted, stalls, rollbacks), the status (state, why, drop reason),
+  the session's settings line (the host's: what every peer runs; a player's own rows are not in it), the last ~2 minutes
+  of state hash lines (frame, digest) and of the runner's event lines, and the module's `hulk: co-op:` lines from its
+  stderr (the per-tag digests of wdesync5, joins, rollbacks; native.c's `hulk_stderr_tap`). `pairs` holds
+  HMAC(peer key, "report")[:12], the same on both peers' reports of a session and not reversible to the room. Scrubbed from
+  every string: the home folder and user name (also `/Users/x`, `/home/x`, Android data paths), the room's code in digits
+  and typed form, the room's and peer keys, the token and the app key, IPv4 addresses and any hex run of 32+ digits. Never
+  included: save data, the settings file, the room secrets. The log shrinks from its oldest end to fit 230 KB.
+- **Reading one** (the maintainer): `build/venv/bin/python tools/coop_report.py fetch ID [--out FILE] [--summary]` (signed with
+  the app key from netplay.local.json, and its `report_read_key` when there is one). Diff the two peers' `hashes` and
+  `tags` lines (matching `pairs`) as for any DESYNC.
+- **Tests.** `node net/worker/test/worker_test.mjs` (accept, bad key, unsigned, replay, no listing, unknown id, 200 KB ok / 300 KB and
+  multibyte over-cap 413, per-IP, daily and read caps, the read key, 14-day expiry by alarm, a Worker without the
+  binding); `REPORT=1 tests/net/coop_loop.sh OUT 2 2400` forces a DESYNC (`HULK_COOP_FORCE_DESYNC`) with
+  `HULK_COOP_SHARE_REPORTS=1`: each peer must send, the report must come back through coop_report.py with hashes, log and
+  no home folder, room code or app key.
+- **Deploying** (the user, once; the new Durable Object class needs its migration, which `wrangler deploy` applies from
+  wrangler.jsonc's `v2`): from the checkout's root,
+  1. `build/venv/bin/python tools/netplay_keys.py init --report-key` (adds `report_read_key` to netplay.local.json),
+  2. `build/venv/bin/python tools/netplay_keys.py secret REPORT_READ_KEY | (cd net/worker && npx wrangler secret put REPORT_READ_KEY)`
+     (optional, advised),
+  3. `(cd net/worker && npx wrangler deploy)` (the `REPORTS` binding and migration `v2` come from wrangler.jsonc; the
+     other secrets stay),
+  4. rebuild the apps (the runner sends reports; the app key is unchanged, so older builds keep working without reports).
+  Until then a report is answered 503 (`noreports`) and the row says "the lobby does not take reports yet".
+
 ## 19. Memory and streaming for co-op (wstream1, 2026-11-25)
 
 **The game heaps.** The "game heap" behind 0x00266e00 is a set of core::MemoryDlAllocator heaps carved at start-up

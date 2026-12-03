@@ -7,11 +7,11 @@ another, e.g. a test's under build/<lane>/), beside the Worker's address the lea
 The app builds (tools/wasm_app.py, wasm_android.py, wasm_linux.py, wasm_build_job.py) compile worker_url and app_key
 into the runner (never module memory); disc_spots go only to the Worker (a secret), never into the app.
 
-  build/venv/bin/python tools/netplay_keys.py init [--disc SRC] [--spots 15] [--new-key] [--new-spots]
+  build/venv/bin/python tools/netplay_keys.py init [--disc SRC] [--spots 15] [--new-key] [--new-spots] [--report-key]
         adds what the file lacks (merging: other fields stay; mode 0600) and prints the wrangler commands
   build/venv/bin/python tools/netplay_keys.py check SRC [SRC ...]
         every spot read from each disc source (the extracted folder, an .iso, a .hulkdisc pack) must hash as recorded
-  build/venv/bin/python tools/netplay_keys.py secret APP_KEY|DISC_SPOTS
+  build/venv/bin/python tools/netplay_keys.py secret APP_KEY|DISC_SPOTS|REPORT_READ_KEY
         writes one value to stdout, for a pipe into `npx wrangler secret put NAME` (never into a log)
   build/venv/bin/python tools/netplay_keys.py status
         what the file holds (no values)
@@ -121,6 +121,8 @@ def cmd_init(a):
     add = {}
     if a.new_key or not cfg.get("app_key"):
         add["app_key"] = secrets.token_hex(32)
+    if a.report_key and (a.new_key or not cfg.get("report_read_key")):       # (wlog1: the maintainer's key for GET /reports/ID)
+        add["report_read_key"] = secrets.token_hex(24)
     if a.new_spots or not cfg.get("disc_spots"):
         src = disc_pack.open_source(a.disc)
         add["disc_spots"] = sample(src, a.spots)
@@ -163,6 +165,8 @@ def cmd_secret(a):
     cfg = load()
     if a.name == "APP_KEY":
         v = cfg.get("app_key")
+    elif a.name == "REPORT_READ_KEY":
+        v = cfg.get("report_read_key")
     else:
         v = json.dumps(cfg.get("disc_spots"), separators=(",", ":")) if cfg.get("disc_spots") else None
     if not v:
@@ -191,12 +195,14 @@ def main(argv=None):
     q.add_argument("--spots", type=int, default=15)
     q.add_argument("--new-key", action="store_true", help="replace the app key (every app must be rebuilt)")
     q.add_argument("--new-spots", action="store_true", help="sample a new spot table")
+    q.add_argument("--report-key", action="store_true", help="also make report_read_key (wlog1: the maintainer's key for "
+                   "GET /reports/ID; tools/coop_report.py sends it)")
     q.set_defaults(fn=cmd_init)
     q = sub.add_parser("check")
     q.add_argument("src", nargs="+")
     q.set_defaults(fn=cmd_check)
     q = sub.add_parser("secret")
-    q.add_argument("name", choices=["APP_KEY", "DISC_SPOTS"])
+    q.add_argument("name", choices=["APP_KEY", "DISC_SPOTS", "REPORT_READ_KEY"])
     q.set_defaults(fn=cmd_secret)
     q = sub.add_parser("status")
     q.set_defaults(fn=cmd_status)
