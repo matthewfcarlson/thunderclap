@@ -80,6 +80,12 @@
                                            * placements, 99.9% at 250; teleport runs at 250 and 300: every target room
                                            * resident); at 400 the slots run out (16 of 70 placements in rooms that were
                                            * not resident, 6 put back). docs/multiplayer.md 19 */
+#define SOFT_FRAC 0.8f                  /* (wguest1) from this share of the leash an extra Hulk is drawn back, not snapped */
+#define SOFT_STEP 1.2f                  /* units an update at the leash itself (the Hulk runs at about 0.6) */
+#define HD_WINDOW 20.0f                 /* (wguest1) seconds a downed host can be revived; then the original's death runs */
+#define HD_REVIVE 2.0f                  /* seconds a partner stays within HD_RADIUS */
+#define HD_RADIUS 8.0f
+#define HD_INPUT_BYTES 0xf0             /* the input block's buttons and sticks (CH_INPUT) */
 #define FALL_Y -45.0f                   /* below this: put back (the engine's own limit for the main actor is -50) */
 #define HOLD_MAX 60                     /* updates an extra Hulk is held at the edge of the resident rooms (stream.c puts him back
                                            * at 45 away) */
@@ -190,6 +196,13 @@ static struct {
     /* (wfloor2) the last place each extra Hulk stood in a resident room, and the updates he has been held there */
     float safe[MAXP][3];
     int32_t safe_ok[MAXP], hold_n[MAXP];
+    /* (wguest1) the leash's soft zone: an extra Hulk past SOFT_FRAC of the leash is drawn towards the main actor, harder
+     * the farther he is (game state: the same on every peer); tether[k] is 1 while he is in it */
+    int32_t tether[MAXP];
+    /* (wguest1) the host's down: his health fell to 0 or less while a partner is up; he stands, held, until a partner
+     * stays near him for HD_REVIVE seconds (half health, a few seconds of invulnerability) or HD_WINDOW runs out */
+    int32_t hd, hd_inv;
+    float hd_t, hd_prog, hd_inv_t;
 } g_co GAME_STATE;
 
 void hulk_wasm_coop_apply(int value) {
@@ -409,17 +422,19 @@ static void camera_clear(int k, float cam[16]) {
  * character the logic view's matrix is his camera's while it runs */
 void ffgo_000fd0f0(uint32_t, uint32_t, void*, void*);
 void hulk_wasm_coop_ctrl_agent(uint32_t ecx, uint32_t edx, void* st, void* rb) {
-    int k = 0, n = coop_n();
+    int k = 0, n = coop_n(), held = 0;
     if (n >= 2) {
         uint32_t obj = rd(ecx + 0x58);
         uint32_t ch = obj ? ff_call_this(rd(rd(obj) + 6 * 4), obj, 0) : 0;
         for (int j = 1; j < n; j++)
             if (ch && ch == g_co.p[j].ch && !g_co.p[j].down) k = j;
+        if (g_co.hd && ch && ch == hulk_wasm_coop_player(0)) held = ch;
     }
     float cam[16], keep[16];
     uint32_t v = rd(VIEW_PTR);
     if (!k || !v || !player_camera(k, cam, 0)) {
         ffgo_000fd0f0(ecx, edx, st, rb);
+        if (held) memset(PTR(held + CH_INPUT), 0, HD_INPUT_BYTES);      /* (wguest1) a downed host's pad does nothing */
         return;
     }
     memcpy(keep, PTR(v + LV_MATRIX), 64);
@@ -456,7 +471,7 @@ void ffh_hulk_app_coop_acquire(uint32_t ecx, uint32_t edx, void* st, void* rb) {
         float bd = 1e30f;
         for (int k = 0; k < n; k++) {
             uint32_t ch = k ? (g_co.p[k].down ? 0 : g_co.p[k].ch) : mainch;
-            if (!ch || rd(ch + CH_LIFE) != 0 || !actor_pos(ch, q)) continue;
+            if (!ch || (k == 0 && g_co.hd) || rd(ch + CH_LIFE) != 0 || !actor_pos(ch, q)) continue;
             float dx = q[0] - ps[0], dy = q[1] - ps[1], dz = q[2] - ps[2], d = dx * dx + dy * dy + dz * dz;
             if (d < bd) bd = d, best = ch;
         }
@@ -658,9 +673,128 @@ static void floor_watch(int k, uint32_t ch, const float pk[3], const float p0[3]
     }
 }
 
+/* (wguest1) the leash's feedback: between SOFT_FRAC * leash and the leash an extra Hulk is moved towards the main actor
+ * by a step that grows with the distance (the hard put-back at the leash stays as the backstop that keeps his rooms
+ * resident), only while his room is resident (the hold at the edge of the rooms is stream's own). The straying player's
+ * own pad gets a short tug every 20 updates (rumble.c; picture/feel only). Game state only: pos, dx, dz come from it. */
+void hulk_wasm_rumble_leash(int k, uint32_t key, float s);
+static void leash_soft(int k, uint32_t ch, const float pk[3], float dx, float dz, float leash) {
+    float soft = leash * SOFT_FRAC, d2 = dx * dx + dz * dz;
+    if (d2 <= soft * soft) {
+        g_co.tether[k] = 0;
+        return;
+    }
+    int room = 0;
+    int rs = hulk_wasm_stream_room_state(pk, &room);
+    if (rs != 1 && rs != 3) return;
+    float d = sqrtf(d2), f = (d - soft) / (leash - soft);
+    if (f > 1) f = 1;
+    float step = SOFT_STEP * f, pos[3] = {pk[0] - dx / d * step, pk[1], pk[2] - dz / d * step};
+    ff_call_this(FN_SET_POS, ch, 1, A(pos));
+    if (!g_co.tether[k] && log_level())
+        hulk_coop_logf("hulk: coop: frame %u: player %d pulled back (%.0f units from the main actor, leash %.0f)\n", SIM->frame, k,
+                (double)d, (double)leash);
+    g_co.tether[k] = 1;
+    if (SIM->frame % 20 == 0) hulk_wasm_rumble_leash(k, ch ^ 0x4c454153u, 0.25f + 0.5f * f);
+}
+
+/* (wguest1) the host's down. SetHealth 0x0003b1c0 (combat.c's hook calls this first): the main actor's health falling to
+ * 0 or less while a partner is up is held at 1 and he is down: the game never posts the zero-health event that fails
+ * the mission (docs/multiplayer.md 8.1: the script's reaction to it). Script and fall kills do not come through here and
+ * still fail the mission. HULK_COOP_HD=0 turns it off; HULK_COOP_HD_WINDOW=S and HULK_COOP_HD_RADIUS=U override the window
+ * and radius (tests). */
+static float hd_knob(const char* name, float dflt) {
+    const char* e = getenv(name);
+    return e && *e ? (float)atof(e) : dflt;
+}
+static int hd_enabled(void) {
+    static int v = -1;
+    if (v < 0) v = hd_knob("HULK_COOP_HD", 1) != 0;
+    return v;
+}
+static int partner_up(void) {
+    for (int k = 1; k < coop_n(); k++)
+        if (want(k) && g_co.p[k].ch && !g_co.p[k].down && rd(g_co.p[k].ch + CH_LIFE) == 0) return 1;
+    return 0;
+}
+int hulk_wasm_coop_host_is_down(void) { return g_co.hd; }
+void hulk_wasm_coop_host_down(uint32_t ch, float* health) {
+    if (g_co.hd || !hd_enabled() || coop_n() < 2 || ch != hulk_wasm_coop_player(0) || !(*health <= 0)) return;
+    if (rd(ch + CH_LIFE) != 0 || (int32_t)rd(ch + CH_SLOT) != 0 || !partner_up()) return;
+    *health = rf(ch + 0x1b10) * hd_knob("HULK_COOP_HD_SHARE", 0.3f);     /* (a health of 5% froze the tutorial's updates, 30% does not: wguest1) */
+    if (!(*health >= 1.0f)) *health = 1.0f;
+    g_co.hd = 1, g_co.hd_t = g_co.clock, g_co.hd_prog = 0, g_co.hd_inv = 0;
+    if (!getenv("HULK_COOP_HD_NOINV")) {
+        ff_call_this(FN_INV_A, ch, 1, 1u);
+        ff_call_this(FN_INV_B, ch, 1, 1u);
+    }
+    if (log_level()) hulk_coop_logf("hulk: coop: frame %u: the host is down (revive window %.0f s)\n", SIM->frame,
+            (double)hd_knob("HULK_COOP_HD_WINDOW", HD_WINDOW));
+}
+/* every update while the host is down: the partners' nearness revives him, the window or the last partner's fall ends it */
+static void host_down_update(float dt, uint32_t mainch, int in_game) {
+    if (g_co.hd_inv && g_co.clock >= g_co.hd_inv_t) {           /* a revive's invulnerability ends */
+        g_co.hd_inv = 0;
+        ff_call_this(FN_INV_A, mainch, 1, 0u);
+        ff_call_this(FN_INV_B, mainch, 1, 0u);
+    }
+    if (!g_co.hd) return;
+    float p0[3], pk[3];
+    uint32_t life = rd(mainch + CH_LIFE);
+    if (log_level() >= 2 && SIM->frame % 30 == 0)
+        hulk_coop_logf("hulk: coop: frame %u: host down: life %u slot %d health %.0f clock %.1f of %.1f, revive %.1f, partner %d, camera %d\n",
+                SIM->frame, life, (int)(int32_t)rd(mainch + CH_SLOT), (double)rf(mainch + CH_HEALTH), (double)(g_co.clock - g_co.hd_t),
+                (double)hd_knob("HULK_COOP_HD_WINDOW", HD_WINDOW), (double)g_co.hd_prog, partner_up(), in_game);
+    int near = 0;
+    if (life == 0 && in_game && actor_pos(mainch, p0)) {
+        float r = hd_knob("HULK_COOP_HD_RADIUS", HD_RADIUS);
+        for (int k = 1; k < coop_n(); k++) {
+            player* p = &g_co.p[k];
+            if (!want(k) || !p->ch || p->down || !actor_pos(p->ch, pk)) continue;
+            float dx = pk[0] - p0[0], dy = pk[1] - p0[1], dz = pk[2] - p0[2];
+            if (dx * dx + dy * dy + dz * dz <= r * r) near = 1;
+        }
+    }
+    g_co.hd_prog = near ? g_co.hd_prog + dt : (g_co.hd_prog > dt ? g_co.hd_prog - dt : 0);
+    uint32_t zero = 0;
+    if (life == 0 && g_co.hd_prog >= HD_REVIVE) {               /* revived: half health, a few seconds of invulnerability */
+        float half = rf(mainch + 0x1b10) * 0.5f;
+        uint32_t hb;
+        memcpy(&hb, &half, 4);
+        g_co.hd = 0;
+        ff_call_this(0x0003b1c0u, mainch, 2, hb, 1u);
+        g_co.hd_inv = 1, g_co.hd_inv_t = g_co.clock + INV_SECONDS;
+        if (log_level()) hulk_coop_logf("hulk: coop: frame %u: the host is revived after %.1f s (health %.0f)\n", SIM->frame,
+                (double)(g_co.clock - g_co.hd_t), (double)rf(mainch + CH_HEALTH));
+    } else if (life != 0 || !partner_up() || g_co.clock - g_co.hd_t >= hd_knob("HULK_COOP_HD_WINDOW", HD_WINDOW)) {
+        g_co.hd = 0;                                            /* the window is out: the original's death runs */
+        ff_call_this(FN_INV_A, mainch, 1, 0u);
+        ff_call_this(FN_INV_B, mainch, 1, 0u);
+        if (log_level()) hulk_coop_logf("hulk: coop: frame %u: the host's revive window is over: he dies\n", SIM->frame);
+        if (life == 0) ff_call_this(0x0003b1c0u, mainch, 2, zero, 1u);
+    }
+}
+
+/* HULK_COOP_TEST_HOSTDOWN=F (tests): at the first update from frame F the host's health is set to 0 as damage would */
+static void host_down_test(uint32_t mainch) {
+    static int f = -2;
+    if (f == -2) f = getenv("HULK_COOP_TEST_HOSTDOWN") ? atoi(getenv("HULK_COOP_TEST_HOSTDOWN")) : -1;
+    if (f < 0 || (int)SIM->frame < f || g_co.hd || !g_co.p[1].ch) return;
+    static int done;
+    if (done) return;
+    done = 1;
+    float h = 0;
+    if (getenv("HULK_COOP_TEST_HP")) h = (float)atof(getenv("HULK_COOP_TEST_HP"));    /* (diagnosis: a plain health set) */
+    else hulk_wasm_coop_host_down(mainch, &h);
+    uint32_t hb;
+    memcpy(&hb, &h, 4);
+    ff_call_this(0x0003b1c0u, mainch, 2, hb, 1u);
+}
+
 static void players_update(float dt) {
     uint32_t mainch = hulk_wasm_coop_player(0);
     if (!mainch) {
+        if (g_co.hd && log_level()) hulk_coop_logf("hulk: coop: frame %u: no main actor while the host is down\n", SIM->frame);
         g_co.settle = 0;
         return;
     }
@@ -670,6 +804,8 @@ static void players_update(float dt) {
         for (int k = 1; k < MAXP; k++) g_co.p[k].ch = 0, g_co.p[k].down = 0, g_co.p[k].spawned = 0;
         g_co.main_health = rf(mainch + CH_HEALTH);
         g_co.calm_t = g_co.clock;
+        g_co.hd = g_co.hd_inv = 0;
+        g_co.tether[1] = g_co.tether[2] = 0;
     }
     float h = rf(mainch + CH_HEALTH);
     if (h < g_co.main_health) g_co.calm_t = g_co.clock;
@@ -680,6 +816,8 @@ static void players_update(float dt) {
     float p0[3];
     int have0 = actor_pos(mainch, p0);
     int n = coop_n();
+    host_down_update(dt, mainch, g_co.hd ? game_camera() : 0);
+    host_down_test(mainch);
     if (n > 1 && in_play && have0) floor_watch(0, mainch, p0, p0, have0);
     /* (wcoop3b) a player above the highest one still wanted (slot 2 leaving while slot 1 plays on) is past n: the
        loop below never saw him, and his Hulk stayed in the world */
@@ -759,6 +897,7 @@ static void players_update(float dt) {
             if (pk[1] < FALL_Y) put_back(k, ch, "fell");
             else if (dx * dx + dz * dz > leash * leash) put_back(k, ch, "leash");
             else if (hulk_wasm_stream_put_back(k)) put_back(k, ch, "stream");
+            else leash_soft(k, ch, pk, dx, dz, leash);
         }
         spread_test(k, ch, p0, have0 && in_play);
         update_camera(k, ch, dt);
@@ -1275,6 +1414,15 @@ void hulk_wasm_coop_update(int kind, float dt) {
     if (coop_n() < 2) {                                         /* (the last guest left: his Hulk goes too) */
         for (int k = 1; k < MAXP; k++)
             if (g_co.p[k].ch && kind != 6 && kind != 7) remove_player(k);
+        if (g_co.hd && kind != 6 && kind != 7) {               /* (wguest1) the last partner left while the host was down */
+            uint32_t mc = hulk_wasm_coop_player(0);
+            g_co.hd = 0;
+            if (mc && rd(mc + CH_LIFE) == 0) {
+                ff_call_this(FN_INV_A, mc, 1, 0u);
+                ff_call_this(FN_INV_B, mc, 1, 0u);
+                ff_call_this(0x0003b1c0u, mc, 2, 0u, 1u);
+            }
+        }
         hulks_note();
         return;
     }

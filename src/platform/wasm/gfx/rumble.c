@@ -180,6 +180,11 @@ static void push(int kind, int k, uint32_t id, float s) {
                 (double)s, ff_ring_resim() ? " (resimulated)" : "");
 }
 
+/* (wguest1) a tug on the pad of an extra Hulk k the co-op leash is drawing back (coop.c) */
+void hulk_wasm_rumble_leash(int k, uint32_t key, float s) {
+    if (enhanced()) push(RB_HURT, k, key, s);
+}
+
 /* ------------------------------------------------------------------------------------------- the polled history */
 static struct {
     uint32_t ch[MAXK];

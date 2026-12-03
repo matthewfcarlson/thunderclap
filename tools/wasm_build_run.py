@@ -916,6 +916,22 @@ def test_coop(t, exes, base, spec):
             res[role]["fill"] = {f: (v[0], v[1], list(v[2])) if v else None for f, v in fl.items()}
             res[role]["fills_window"] = bool(fl) and all(fills_window(v) for v in fl.values())
             ok = ok and res[role]["fills_window"]
+    tenv = t.get("env", {})
+    if tenv.get("HULK_COOP_TEST_HOSTDOWN") and "host" in res:
+        # (wguest1) the host's health is set to 0 at that frame: he is down (the mission does not fail), and a partner
+        # near him revives him (HULK_COOP_TEST_EXPECT=revive, default) or the window runs out (=expire, with a
+        # HULK_COOP_HD_WINDOW and HULK_COOP_HD_RADIUS that make it so); the guests' events equal the host's (above)
+        want_end = "revived" if tenv.get("HULK_COOP_TEST_EXPECT", "revive") == "revive" else "window is over"
+        d = [l for l in hev if "the host is down" in l]
+        e = [l for l in hev if want_end in l]
+        res["host"]["host_down"] = {"down": d[:1], "end": e[:1]}
+        ok = ok and bool(d) and bool(e)
+    if tenv.get("HULK_COOP_TEST_LEASH") and "host" in res:
+        # (wguest1) the soft leash: a guest placed in the soft zone is pulled back (the log line) and never snapped
+        pulled = [l for l in hev if "pulled back" in l]
+        snapped = [l for l in hev if "put back (leash)" in l]
+        res["host"]["leash"] = {"pulled": pulled[:1], "snapped": snapped[:2]}
+        ok = ok and bool(pulled) and not snapped
     if leave_at and "host" in res:
         gone = [l for l in hev if "player %s removed" % res.get("guest2", {}).get("slot") in l]
         res["host"]["leaver_removed"] = gone[:1]

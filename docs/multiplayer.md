@@ -1864,6 +1864,29 @@ from the local Hulk's numbers while the shared overlay state stays untouched; sw
 would desync. (2) A thrown car or prop hitting the partner: not tested (no scripted throw at a partner exists and the damage
 path of a thrown prop on a character is not traced), so no filter was added.
 
+**wguest1 status (2026-12-03), what landed and what did not.**
+
+- **Landed: the host's down.** `coop.c` (`hulk_wasm_coop_host_down`, called first by combat.c's SetHealth hook 0x0003b1c0):
+  in a session, the main actor's health falling to 0 or less while a partner is up is held at 30% of the maximum (a health of
+  5% or less freezes the tutorial's updates, also without co-op; 30% does not), the invulnerability counters are raised, enemies
+  stop choosing him (`ffh_hulk_app_coop_acquire`) and his input block is zeroed after the controller agent. A partner within
+  8 units for 2 s revives him at half health with 3 s of invulnerability; after 20 s, or when no partner is up, the original's
+  death runs (SetHealth 0). Game state in `hulk_game_state`, so joins and rollbacks carry it. Script and fall kills (0x28840,
+  y < -50) do not come through SetHealth and still fail the mission. `HULK_COOP_HD=0` turns it off; tests:
+  `HULK_COOP_TEST_HOSTDOWN=F`, `HULK_COOP_HD_RADIUS`, `HULK_COOP_HD_WINDOW`, `HULK_COOP_TEST_EXPECT=expire` (jobs 115696 revive,
+  115697 expiry; coop:5000:2). No on-screen "downed" text (no text overlay exists): log lines only.
+- **Landed: the soft leash.** From 80% of the leash an extra Hulk is moved towards the host by up to 1.2 units an update (only
+  in a resident room), his own pad gets a short tug (rumble.c `hulk_wasm_rumble_leash`), and the hard put-back at 300 stays as
+  the backstop. Test: `HULK_COOP_TEST_LEASH=1 HULK_COOP_LEASH=60 HULK_COOP_SPREAD=55:48` expects a "pulled back" line and no
+  "put back (leash)" (job 115671). No edge-of-screen text indicator.
+- **Already true, now stated:** rumble is per peer (rumble.c `pad_of`: only the peer's own Hulk reaches its pad); Spatial Audio's
+  listener follows the local Hulk (section 25 and `hulk_wasm_coop_listen_xform`). The non-spatial mix was not changed.
+- **Desync/drop:** a dropped or desynced guest plays on alone and can leave to the front end (wexit1's `HULK_COOP_TEST_DROPEXIT`);
+  a silent peer times out after 10 s. A resync from the host was not built (a re-join would need a fresh slot key and a new
+  snapshot); the guest has no on-screen notice either.
+- **Not landed:** the guest's own HUD (still section 27's findings), "Waiting for host" on Mission Success / pause screens and
+  a guest vote (no text overlay and no protocol message for it), the resync offer.
+
 ## 27. Partner damage filter and the guest's HUD (waudit3, 2026-12-02)
 
 - **Thrown props and any other damage between Hulks.** The smart prop's collision with a character (0x001da540) calls the

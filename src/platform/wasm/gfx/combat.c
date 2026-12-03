@@ -729,7 +729,9 @@ void ffh_hulk_app_hit_push(uint32_t ecx, uint32_t edx, void* st, void* rb) {
 /* the health's set 0x0003b1c0 (thiscall (float health, char c)), from 0x00043350 (another TU): the tank swing's
  * armour lets SWING_DAMAGE of a loss through */
 void ffgo_0003b1c0(uint32_t, uint32_t, void*, void*);
+void hulk_wasm_coop_host_down(uint32_t ch, float* health);     /* coop.c (wguest1) */
 void ffh_hulk_app_health(uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    hulk_wasm_coop_host_down(ecx, &ARGF(0));
     int k = on() ? hulk_index(ecx) : -1;
     float h = k >= 0 ? rf(ecx + CH_HEALTH) : 0, want = ARGF(0);
     if (k < 0 || !g_cb.sw[k].on || g_cb.sw[k].ch != ecx || !(want < h)) {
