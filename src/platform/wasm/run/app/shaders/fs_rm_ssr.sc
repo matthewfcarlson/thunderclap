@@ -8,6 +8,7 @@ $input v_texcoord0
 //   u_rmSsr0  the projection: x c4.x, y c5.y, z c4.z, w c5.z
 //   u_rmSsr1  x c6.z, y c6.w, z c7.z, w c7.w (D3D depth: d = (c6.z z + c6.w) / (c7.z z + c7.w))
 //   u_rmSsr2  x c4.w, y c5.w, z the longest ray (view units), w the steps
+//   u_rmSsr5  x 1: a hit must face the ray and end on the surface (wrefl2)
 //   u_rmSsr3  x the thickness (a fraction of the depth), y 1: textures have v = 0 at the bottom, zw the G-buffer texel
 #include <bgfx_shader.sh>
 
@@ -18,6 +19,7 @@ uniform vec4 u_rmSsr0;
 uniform vec4 u_rmSsr1;
 uniform vec4 u_rmSsr2;
 uniform vec4 u_rmSsr3;
+uniform vec4 u_rmSsr5;          // x 0: the hit checks of wrefl2 off (HULK_SSR_HITCHECK=0, for A/B), y the largest dot(hit normal, ray) taken
 
 vec2 texUv(vec2 s) { return u_rmSsr3.y > 0.5 ? vec2(s.x, 1.0 - s.y) : s; }
 float viewZ(float d) { return (u_rmSsr1.y - d * u_rmSsr1.w) / min(d * u_rmSsr1.z - u_rmSsr1.x, -1e-7); }
@@ -102,9 +104,21 @@ void main()
                 else
                     lo = m;
             }
-            tHit = hi;
-            hit = 1.0;
-            break;
+            // wrefl2: a hit is a surface the ray can see. (1) Its normal faces the ray: a ray turned back to the camera
+            // by a wall or window crosses the Hulk's (or a thug's) camera-facing side, seen from behind, which showed
+            // as a faint ghost copy of him in the buildings; a glow carries no normal (0, 0) and passes. (2) The
+            // bisection ended on the surface: a ray that went behind a thin or moving silhouette without touching it
+            // converges on the depth jump, the long streaks of the Hulk's arms and the shock rings.
+            vec2 hsb = mix(a.xy, b.xy, hi);
+            vec4 gh = texture2DLod(s_rmTex1, texUv(hsb), 0.0);
+            float szh = sceneZ(hsb);
+            float rzh = mix(qa, qb, hi) / mix(a.z, b.z, hi);
+            bool facing = (gh.x == 0.0 && gh.y == 0.0) || dot(octDecode(gh.xy), r) < u_rmSsr5.y;
+            if (u_rmSsr5.x < 0.5 || (facing && abs(rzh - szh) < max(0.3, 0.04 * szh))) {
+                tHit = hi;
+                hit = 1.0;
+                break;
+            }
         }
         t0 = t;
         rz0 = rz;

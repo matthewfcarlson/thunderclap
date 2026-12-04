@@ -73,6 +73,29 @@ the G-buffer (grey-blue wet ground, green buildings and glass, red metal-like; b
 confidence, or the reflection alone; `HULK_SSR_LOG=1` (G-buffer draws a frame, glows, the fog and night);
 `HULK_SSR_AB=N` (cost turns).
 
+## Hit checks (wrefl2)
+
+User, 12-03: "a faint ghostly copy of the hulk in the sky as he's punching, as well as long lines". In the night city
+nearly every building facade is a reflector (`HULK_SSR_SHOW=1`: all green, the sky and characters black), and a window
+or wall seen at an angle turns its rays back towards the camera, where the Hulk (a thug, the shock rings) stands between
+the camera and the wall. The march took the first depth the ray passed behind, so it hit the camera-facing side of the
+Hulk, which the ray can never see (a ray going to the camera reaches a surface that faces the camera from behind), and
+showed it in the buildings above him as a faint copy that moves with every punch; a ray that went behind a thin or
+moving silhouette without touching it converged on the depth jump and smeared the arm's or the ring's colour along
+the ray. fs_rm_ssr.sc now takes a hit only when (1) the G-buffer's normal there faces the ray (`dot(n, r) < 0`; a glow
+has no normal, xy 0, and passes) and (2) the bisection ended on the surface (`|ray depth - scene depth| < max(0.3,
+4%)`); a refused hit goes on marching. `HULK_SSR_HITCHECK=0` turns both off (A/B), `HULK_SSR_HITDOT=x` moves (1)'s
+limit (default 0). `HULK_INTERP_SHOT=A:B` now writes into `HULK_GFX_SHOT_DIR` when it is set, so a queue Metal job
+returns the in-between presents too (60 fps, `frame_rate=60` pinned: the shots of `HULK_GFX_SHOT_GAME` are own presents).
+
+Checks: play3 frames 15,600-16,200 (the fight in the alley and the street), Reflections On against Off, over the upper
+55% of the picture: the reflection's mean difference from the Off picture falls 6.2% over 16 shots (up to 19% in
+single shots, none worse; the green Hulk-coloured patches on the walls of 15,600 and 15,800 are gone), on mac2 with
+the same exe (`tests/wasm/refl_hitcheck_shots.sh`, which fails when a shot gets worse or the total gains under 3%).
+Reflections in the street and windows that show real hits are unchanged. Output only: play3's records equal a control's.
+Not found: a ghost from the in-between presents' kept G-buffer (the old pose of a skinned draw stays in it): a G-buffer
+view at 60 fps (play3 15,598-15,602, `HULK_SSR_SHOW=1`) shows one silhouette only.
+
 ## SSR interface (for other runner passes)
 
 wlook0's interior-mapped windows (and any later pass) read the reflection through run/app/ssr.h:

@@ -4895,3 +4895,17 @@ queue shots, the player's settings, TAA, 1280x960):
   string-table capacity are boot-time) desynced at frame 1,860, 60 frames after the join (115650). A field DESYNC at 2,100
   on a guest that did not boot remastered would look the same; not fixed here (co-op joins pin the host's settings after boot).
 - Regression test kept: `coop:9000:2` with `--test-env HULK_COOP_TEST_DROPEXIT=1` (docs/multiplayer.md knobs).
+
+## 2026-12-03 wrefl2: reflections took hits the ray cannot see (ghost Hulk in the buildings, streaks)
+
+- User: "a faint ghostly copy of the hulk in the sky as he's punching, as well as long lines". Cause found from play3's
+  night-city fights (frames 15,600-16,200, Metal, mac2): the facades are reflectors and turn rays back to the camera; the
+  march accepted any depth the ray passed behind, so the Hulk's camera-facing side (and a thug's, the shock rings')
+  showed as a ghost in the glass, and rays behind thin silhouettes converged on the depth jump (streaks). Hits now need
+  a normal facing the ray and a bisection that ended on the surface (docs/reflections.md "Hit checks"). Upper-picture
+  reflection energy -6.2% over the 16 shots, no shot worse; the fix is modest on play3's frames: the user's own
+  sequence may show more. Ruled out: stale G-buffer pixels at in-between presents (one silhouette in the G-buffer view
+  at 60 fps).
+- Lesson: `HULK_SETTINGS=remastered=1,quality_preset=4` changes the game (play3 diverges at frame 2160 and stays in the
+  desert): pin the renderer rows only. A queue shot's path is capped at 300 characters, and the test name carries the
+  shot list: name long ones (`--test NAME=metal:...`), or no shot is written.

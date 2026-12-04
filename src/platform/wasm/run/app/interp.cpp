@@ -654,7 +654,7 @@ void dumpStream(const Stream& s)
     }
 }
 
-// HULK_INTERP_SHOT=A:B: a screenshot of every present of updates A..B (interp_UPDATE_K.tga; local only)
+// HULK_INTERP_SHOT=A:B: a screenshot of every present of updates A..B (interp_UPDATE_K.tga, in HULK_GFX_SHOT_DIR when set)
 void shotMaybe(int k)
 {
     static long a = -2, b;
@@ -667,8 +667,9 @@ void shotMaybe(int k)
     long f = (long)s_st.frames;
     if (a < 0 || f < a || f > b)
         return;
-    char path[64];
-    snprintf(path, sizeof path, "interp_%05ld_%d.tga", f, k);
+    char path[300];
+    const char* dir = getenv("HULK_GFX_SHOT_DIR");              // (wrefl2: a queue job's shots folder, else the cwd)
+    snprintf(path, sizeof path, "%s%sinterp_%05ld_%d.tga", dir ? dir : "", dir ? "/" : "", f, k);
     hulk_gfx_sink_request_screenshot(path);
 }
 

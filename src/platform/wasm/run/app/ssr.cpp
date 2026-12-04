@@ -506,6 +506,10 @@ class SsrPass final : public rm::Pass {
         rm::uniform("u_rmSsr1", u1);
         rm::uniform("u_rmSsr2", u2);
         rm::uniform("u_rmSsr3", u3);
+        static const float hitCheck = getenv("HULK_SSR_HITCHECK") && atoi(getenv("HULK_SSR_HITCHECK")) == 0 ? 0.0f : 1.0f;
+        static const float hitDot = getenv("HULK_SSR_HITDOT") ? (float)atof(getenv("HULK_SSR_HITDOT")) : 0.0f;
+        float u5[4] = {hitCheck, hitDot, 0, 0};                         // (wrefl2: HULK_SSR_HITCHECK=0 turns the checks off)
+        rm::uniform("u_rmSsr5", u5);
         rm::quad(v[0], trace, BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
         // the composite over the scene
         static const int show = getenv("HULK_SSR_SHOW") ? atoi(getenv("HULK_SSR_SHOW")) : 0;
