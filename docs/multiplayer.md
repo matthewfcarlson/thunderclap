@@ -2070,3 +2070,18 @@ skipped: no `--x86-app`), `play3:30000` records identical to control 115725 (mai
 deliberate DESYNC (`--test-env HULK_COOP_FORCE_DESYNC=2400`) fails `on-on` ("guest1: DESYNC", job 115724).
 Rebased again onto 3e973f5a1 (the soak bot, the status overlay): job 115745, `play3:30000` records identical to control
 115741 (gate 0) and the quick, loss, rejoin, freeze, freeze-drop, play and strict cells ok.
+
+**The Android emulator as a co-op peer** (wandemu1, 2026-12-03; `sh tests/android/coop_emu.sh OUTDIR SECONDS [RENDERER]`).
+The APK takes every `HULK_*` string extra of the launch intent (`am start -n org.thunderclap.hulkud/.SetupActivity --es
+HULK_BOT 1 --es HULK_COOP_JOIN CODE --es HULK_MOVIES 0 ...`), so no hook was needed. Steps: boot the arm64 AVD (`avdmanager
+create avd -k "system-images;android-35;google_apis_ps16k;arm64-v8a"`; `emulator -avd NAME -no-window -no-audio -no-snapshot
+-gpu swiftshader_indirect`), `wasm_android.py install --apk A --game PACK` (`disc_pack.py build isos/extracted P --level 3`
+takes seconds), then the script starts a Mac host with the bot and a code file, joins from the emulator, waits, and compares
+the per-tag `co-op: frame N tags` lines of the host log and logcat (exit 1 on DESYNC or a differing tag). Both peers must use
+the same kind of renderer: a `null` host refuses a rendered guest and the reverse ("a headless game and one with a renderer
+cannot play together"). Result (build 248bb93, both `null`): host + emulator 7.5 min, ~405,000 frames at 650-1,000 frames/s,
+6,442 tag lines compared, none differ, no DESYNC or stall; a second Mac guest joined at frame 355,000 (3 peers, 835 lines,
+none differ). With a rendered guest (`gles` on swiftshader, host on Metal) the emulator makes under 1 frame/s: the host's 15 s
+watchdog drops it (`HULK_COOP_STALL_MS=200000` keeps it, with rollbacks of 17-32 frames): a rendered emulator soak needs a
+GPU-backed AVD. Not exercised on the emulator: touch (none: gamepad only), a real controller (the bot's pad bytes replace it),
+audio (`-no-audio`, `SDL_AUDIO_DRIVER dummy`), the device's thermal and CPU speed.
