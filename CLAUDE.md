@@ -1415,7 +1415,8 @@ Wasm builds and their tests go through `tools/wasm_build_job.py` (`--needs wasm`
 docs/compute.md "Wasm builds and tests"): `submit --name ME --target app|aot [--bundle] [--workspace DIR|--files P...]
 [--test play3:N|rolltest:A:B|input:N[:E]] [--control JOB|PATH]` (also metal*, coop:..., REC:FRAMES;
 `tools/wasm_build_job.py --help`), `wait`, `fetch ID --dest build/ME/...`; `test --exe JOB
---control JOB --test ...` runs a candidate and its control on one host. A cold app build is ~100 s there against ~24 min
+--control JOB --test ...` runs a candidate and its control on one host. The Linux app also builds there as an AppImage (`--target appimage`, cross-compiled against a pinned Debian sysroot by
+tools/linux_cross.py; wappimg1); the game is never inside it. A cold app build is ~100 s there against ~24 min
 on the laptop: local `wasm_port.py compile` / `wasm_app.py build` only for a single quick debug build. Tree edits need
 `--inputs make`; pddi shader edits are compiled locally first (`--shaders-ok`;
 runner shaders are compiled for the job). A standalone play3 test fails past ~5,875 (the

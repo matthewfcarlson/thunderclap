@@ -5170,3 +5170,16 @@ queue shots, the player's settings, TAA, 1280x960):
   400, 600 from 13,000 to 30,000 and 250 from 15,000 / 38,000 clean, up to 32 slots held (116313-116329);
   coop:12000:2 MISPREDICT=5 (116330), coop-sprint:24000:3 MISPREDICT=5 TAGS=1 (116331) and the session matrix (116332)
   agree; walks with the real leash (116333/116334) and without it (116338/116339, three Hulks up to 40 slots); Metal look at downtown (116335); verify 116336.
+
+## 2026-12-08 wappimg1: the Linux app as an AppImage, cross-built on the queue Macs (2402d5178)
+
+- `wasm_build_job.py submit --target appimage` gives `Hulk-x86_64.AppImage` (~21 MB) and `linux-check.json` in ~6 min
+  on mac2/studio, no Linux box: tools/linux_cross.py fetches by pinned SHA-256 a Debian trixie amd64 sysroot (96 .debs
+  against Debian 13.8's Release), cmake/ninja/pkgconf wheels, builds wayland-scanner and squashfs-tools from source and
+  the type-2 runtime (20251108), all under ~/hulk-jobs/wasm/linux; the hosts' ~/llvm 22.1.8 has the x86-64 target.
+- Against the Bazzite's container build of 4398709: same NEEDED, RUNPATH, interpreter, GLIBC versions (max 2.38), the
+  same 33 run-time sonames, 18,391 of 18,408 object symbols equal in name and size; lld binds `environ` where GNU ld
+  binds `__environ`. Not yet run on Linux (the user's checks: FUSE launch, game beside the AppImage, Vulkan city
+  scene, movies, Game Mode, a play3 replay of the extracted binary against the macOS records: clang 22, not 19).
+- Pitfall: Homebrew's FFmpeg headers on the laptop are libavcodec 63 now; a Linux build against them loads
+  libavcodec.so.63, which Bazzite lacks. The job builds against the Android build's FFmpeg 8 (62) headers and checks.
