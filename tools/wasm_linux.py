@@ -8,6 +8,13 @@ loaded at run time), bgfx (Vulkan) and the player's game.
   python3 tools/wasm_linux.py sdl|bgfx [--jobs N]                              # (Linux) SDL3 / bx, bimg, bgfx
   python3 tools/wasm_linux.py build [--jobs N]                                 # (Linux) -> <out>/hulk-app
   python3 tools/wasm_linux.py bundle --out DIR [--with-game PACK|ISO] [--with-texpack F.hulkpack] [--ffmpeg-from D]
+  ... appimage --out Hulk-x86_64.AppImage --runtime R        # (wappimg1) <out>/hulk-app as an AppImage (no game)
+  ... check <out>/hulk-app [--appimage F] [--json F]         # needed libraries, GLIBC versions, dlopen sonames
+
+Cross mode (wappimg1; docs/wasm-port.md "The AppImage"): with HULK_LINUX_SYSROOT (tools/linux_cross.py sysroot, Debian
+trixie amd64) sdl / bgfx / build cross-compile on a Mac with the LLVM in HULK_LLVM_BIN (clang --target
+x86_64-linux-gnu, lld, llvm-ar; cmake, ninja, pkg-config and wayland-scanner on PATH from tools/linux_cross.py tools).
+`wasm_build_job.py submit --target appimage` runs it all on the queue.
 
 `prep` runs wasm2c on <wasm-dir>/hulk.wasm (the HULK_WASM_GFX=1 module a `tools/wasm_app.py build` or a wasm_build_job
 made: the macOS app's, so all the runners run the same module) into <out>/aot, embeds the sink's and the runner's
@@ -34,6 +41,7 @@ import concurrent.futures
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -46,8 +54,21 @@ TP = os.path.join(ROOT, "build/third_party")
 OUT = os.path.abspath(os.environ.get("HULK_LINUX_OUT") or os.path.join(ROOT, "build/wlinux1/linux"))
 HOST = os.path.join(ROOT, "src/platform/wasm")
 SDLDIR = os.path.join(ROOT, "src/platform/sdl")
-CC = [os.environ.get("CC") or "clang"]
-CXX = [os.environ.get("CXX") or "clang++"]
+# (wappimg1) cross mode: HULK_LINUX_SYSROOT (tools/linux_cross.py sysroot) builds for x86-64 Linux on any host with
+# the LLVM in HULK_LLVM_BIN (else clang's directory on PATH): clang --target x86_64-linux-gnu --sysroot, lld, llvm-ar
+SYSROOT = os.environ.get("HULK_LINUX_SYSROOT")
+if SYSROOT:
+    _llvm = os.environ.get("HULK_LLVM_BIN") or os.path.dirname(shutil.which("clang") or "clang")
+    _tgt = ["--target=x86_64-linux-gnu", "--sysroot=" + SYSROOT]
+    CC = [os.path.join(_llvm, "clang")] + _tgt
+    CXX = [os.path.join(_llvm, "clang++")] + _tgt
+    AR = os.path.join(_llvm, "llvm-ar")
+    LDFLAGS = ["-fuse-ld=lld"]
+else:
+    CC = [os.environ.get("CC") or "clang"]
+    CXX = [os.environ.get("CXX") or "clang++"]
+    AR = os.environ.get("AR") or "ar"
+    LDFLAGS = []
 SDL_OUT = os.path.join(OUT, "sdl")
 BGFX_OUT = os.path.join(OUT, "bgfx")
 AOT = os.path.join(OUT, "aot")
@@ -187,10 +208,32 @@ def cmd_sdl(a):
     """SDL3 static for the app: X11 and Wayland video (libdecor), PipeWire / PulseAudio / ALSA audio, udev, HIDAPI and
     D-Bus (the portal file dialog of the first-launch chooser), every back end's library loaded at run time (SDL's
     *_SHARED defaults), so the one binary runs on desktops without some of them."""
+    if reuse(SDL_OUT, a.key, os.path.join(SDL_OUT, "lib/libSDL3.a")):
+        print("sdl: %s (kept: key %s)" % (os.path.join(SDL_OUT, "lib/libSDL3.a"), a.key))
+        return
     bd = os.path.join(SDL_OUT, "cmake")
+    shutil.rmtree(bd, ignore_errors=True)
     os.makedirs(bd, exist_ok=True)
-    cfg = ["cmake", "-S", os.path.join(TP, "src/SDL"), "-B", bd, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
-           "-DCMAKE_C_COMPILER=" + CC[0], "-DCMAKE_POSITION_INDEPENDENT_CODE=ON", "-DCMAKE_INSTALL_PREFIX=" + SDL_OUT,
+    env = None
+    if SYSROOT:     # (wappimg1) cross: a toolchain file, and pkg-config reading only the sysroot's .pc files
+        tcf = os.path.join(SDL_OUT, "toolchain.cmake")
+        with open(tcf, "w") as f:
+            f.write("\n".join([
+                "set(CMAKE_SYSTEM_NAME Linux)", "set(CMAKE_SYSTEM_PROCESSOR x86_64)", "set(CMAKE_SYSROOT %s)" % SYSROOT,
+                "set(CMAKE_C_COMPILER %s)" % CC[0], "set(CMAKE_C_COMPILER_TARGET x86_64-linux-gnu)",
+                "set(CMAKE_CXX_COMPILER %s)" % CXX[0], "set(CMAKE_CXX_COMPILER_TARGET x86_64-linux-gnu)",
+                "set(CMAKE_AR %s)" % AR, "set(CMAKE_RANLIB %s)" % os.path.join(os.path.dirname(AR), "llvm-ranlib"),
+                'set(CMAKE_EXE_LINKER_FLAGS_INIT "-fuse-ld=lld")', 'set(CMAKE_SHARED_LINKER_FLAGS_INIT "-fuse-ld=lld")',
+                "set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)", "set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)",
+                "set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)", "set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)", ""]))
+        env = dict(os.environ, PKG_CONFIG_SYSROOT_DIR=SYSROOT, PKG_CONFIG_PATH="", PKG_CONFIG_LIBDIR=":".join(
+            os.path.join(SYSROOT, d) for d in ("usr/lib/x86_64-linux-gnu/pkgconfig", "usr/share/pkgconfig",
+                                                "usr/lib/pkgconfig")))
+        cross = ["-DCMAKE_TOOLCHAIN_FILE=" + tcf]
+    else:
+        cross = ["-DCMAKE_C_COMPILER=" + CC[0]]
+    cfg = ["cmake", "-S", os.path.join(TP, "src/SDL"), "-B", bd, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release"] + cross + [
+           "-DCMAKE_POSITION_INDEPENDENT_CODE=ON", "-DCMAKE_INSTALL_PREFIX=" + SDL_OUT,
            "-DSDL_SHARED=OFF", "-DSDL_STATIC=ON", "-DSDL_TEST_LIBRARY=OFF", "-DSDL_TESTS=OFF", "-DSDL_EXAMPLES=OFF",
            "-DSDL_VIDEO=ON", "-DSDL_X11=ON", "-DSDL_WAYLAND=ON", "-DSDL_WAYLAND_LIBDECOR=ON", "-DSDL_KMSDRM=OFF",
            "-DSDL_OPENGL=ON", "-DSDL_OPENGLES=ON", "-DSDL_VULKAN=ON", "-DSDL_GPU=OFF", "-DSDL_RENDER=OFF",
@@ -200,10 +243,37 @@ def cmd_sdl(a):
            "-DSDL_DBUS=ON", "-DSDL_IBUS=OFF", "-DSDL_LIBURING=OFF"]
     with open(os.path.join(OUT, "sdl-build.log"), "w") as f:
         for cmd in (cfg, ["cmake", "--build", bd, "-j", str(a.jobs)], ["cmake", "--install", bd]):
-            if subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT).returncode:
+            f.write("$ " + " ".join(cmd) + "\n")
+            f.flush()
+            if subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, env=env).returncode:
                 raise SystemExit("SDL3 failed at %s (log %s/sdl-build.log)" % (cmd[1], OUT))
+    # the back ends the configure enabled (its "Options:" table): the container build has every one of these; a cross
+    # build missing a sysroot package would silently leave one out (FriBiDi, libthai and libusb are off in both)
+    log = open(os.path.join(OUT, "sdl-build.log")).read()
+    got = dict(re.findall(r"^--\s+SDL_(\w+)\s+\(Wanted: \w+\): (\w+)$", log, re.M))
+    miss = [n for n in ("X11", "X11_SHARED", "WAYLAND", "WAYLAND_SHARED", "WAYLAND_LIBDECOR", "PIPEWIRE",
+                        "PULSEAUDIO", "ALSA", "LIBUDEV", "DBUS", "HIDAPI", "VULKAN", "OPENGL", "OPENGLES")
+            if got.get(n) != "ON"]
+    print("sdl: dynamic back ends %s" % ", ".join(sorted(set(re.findall(r"dynamic lib\S+ -> (\S+)", log)))))
+    if miss:
+        raise SystemExit("SDL3: configure left out %s (log %s/sdl-build.log)" % (", ".join(miss), OUT))
     shutil.rmtree(bd, ignore_errors=True)
+    stamp(SDL_OUT, a.key)
     print("sdl: %s" % os.path.join(SDL_OUT, "lib/libSDL3.a"))
+
+
+def reuse(d, k, product):
+    """--key K: the output of an earlier run with the same key is kept (the caller's key covers sources and flags)."""
+    try:
+        return bool(k) and os.path.exists(product) and open(os.path.join(d, ".key")).read() == k
+    except OSError:
+        return False
+
+
+def stamp(d, k):
+    if k:
+        with open(os.path.join(d, ".key"), "w") as f:
+            f.write(k)
 
 
 def prep_info():
@@ -217,6 +287,9 @@ def prep_info():
 
 def cmd_bgfx(a):
     common, units = prep_info()
+    if reuse(BGFX_OUT, a.key, os.path.join(BGFX_OUT, "lib/bgfx.a")):
+        print("bgfx: %s (kept: key %s)" % (os.path.join(BGFX_OUT, "lib"), a.key))
+        return
     os.makedirs(os.path.join(BGFX_OUT, "obj"), exist_ok=True)
     os.makedirs(os.path.join(BGFX_OUT, "lib"), exist_ok=True)
     cxx = CXX + ["-std=c++20", "-O2", "-fPIC", "-fno-exceptions", "-fno-rtti", "-Wno-deprecated-declarations",
@@ -236,8 +309,9 @@ def cmd_bgfx(a):
         out = os.path.join(BGFX_OUT, "lib", lib + ".a")
         if os.path.exists(out):
             os.remove(out)
-        subprocess.run(["ar", "rcs", out] + objs, check=True)
+        subprocess.run([AR, "rcs", out] + objs, check=True)
     shutil.rmtree(os.path.join(BGFX_OUT, "obj"), ignore_errors=True)
+    stamp(BGFX_OUT, a.key)
     print("bgfx linux-x64: %s in %.0f s" % (os.path.join(BGFX_OUT, "lib"), time.time() - t))
 
 
@@ -306,7 +380,7 @@ def cmd_build(a):
     cmd = CXX + ["-o", out + ".tmp"] + [j[1] for j in jobs] + \
         [os.path.join(lib, n + ".a") for n in ("bgfx", "bimg", "bx")] + [os.path.join(SDL_OUT, "lib/libSDL3.a")] + \
         ["-static-libstdc++", "-static-libgcc", "-lm", "-ldl", "-lpthread", "-lrt", "-Wl,--gc-sections",
-         "-Wl,-rpath,$ORIGIN/lib", "-Wl,--enable-new-dtags"]
+         "-Wl,-rpath,$ORIGIN/lib", "-Wl,--enable-new-dtags", "-Wl,--build-id"] + LDFLAGS
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode:
         raise SystemExit("link: " + r.stderr[-4000:])
@@ -378,6 +452,160 @@ def cmd_bundle(a):
     print("bundle: %s (%s)" % (dst, "with " + ", ".join(extra) if extra else "the game: chosen at first launch"))
 
 
+# --------------------------------------------------------------------------------------------- AppImage (wappimg1)
+APPRUN = """#!/bin/sh
+# Hulk UD as an AppImage (tools/wasm_linux.py appimage). The game is never inside: it is game.hulkdisc (or game.iso)
+# beside the AppImage when it is started with no arguments, else the one remembered in <app dir>/game.txt, else <app dir>/disc, else a chooser
+# at first launch. <app dir>: $XDG_DATA_HOME/HulkUD or ~/.local/share/HulkUD (saves in <app dir>/save, texture packs
+# in <app dir>/mods; the last run's log in <app dir>/hulk.log; HULK_APP_DIR, when set, is <app dir>). Arguments go
+# to hulk-app (--choose-game: ask again). The working directory stays the caller's (relative arguments keep working).
+here=$(dirname "$(readlink -f "$0")")
+d="${HULK_APP_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/HulkUD}"; mkdir -p "$d"
+if [ $# -eq 0 ] && [ -z "$HULK_XBE$HULK_DATA_DIR" ] && [ -n "$APPIMAGE" ]; then
+    beside=$(dirname "$APPIMAGE")
+    for g in "$beside/game.hulkdisc" "$beside/game.iso"; do
+        if [ -f "$g" ]; then export HULK_DATA_DIR="$g"; break; fi
+    done
+fi
+[ -f "$d/hulk.log" ] && mv -f "$d/hulk.log" "$d/hulk.log.prev"
+exec "$here/usr/bin/hulk-app" "$@" > "$d/hulk.log" 2>&1
+"""
+APPIMAGE_DESKTOP = """[Desktop Entry]
+Type=Application
+Name=Hulk UD
+Comment=The Incredible Hulk: Ultimate Destruction (the player's own game)
+Exec=hulk-app
+Icon=hulkud
+Terminal=false
+Categories=Game;ActionGame;
+"""
+
+
+def icon_png(n=256):
+    """The AppImage's icon, drawn here (no game art): a green rounded square with a dark H."""
+    import struct
+    import zlib
+    rows = []
+    r, bar = n * 0.18, n // 7
+    for y in range(n):
+        row = bytearray([0])
+        for x in range(n):
+            cx, cy = min(max(x, r), n - 1 - r), min(max(y, r), n - 1 - r)
+            inside = (x - cx) ** 2 + (y - cy) ** 2 <= r * r
+            h = (n * 0.28 <= x < n * 0.28 + bar or n * 0.72 - bar <= x < n * 0.72) and n * 0.22 <= y < n * 0.78 or \
+                (n * 0.28 <= x < n * 0.72 and n * 0.5 - bar / 2 <= y < n * 0.5 + bar / 2)
+            row += bytes((24, 40, 24, 255) if inside and h else (76, 175, 80, 255) if inside else (0, 0, 0, 0))
+        rows.append(bytes(row))
+
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", n, n, 8, 6, 0, 0, 0)) + \
+        chunk(b"IDAT", zlib.compress(b"".join(rows), 9)) + chunk(b"IEND", b"")
+
+
+def elf_end(data):
+    """Where an ELF64 file's section headers end: the AppImage runtime finds its squashfs there."""
+    import struct
+    if data[:4] != b"\x7fELF" or data[4] != 2:
+        raise SystemExit("not an ELF64 file")
+    shoff, = struct.unpack_from("<Q", data, 0x28)
+    shentsize, shnum = struct.unpack_from("<HH", data, 0x3a)
+    return shoff + shentsize * shnum
+
+
+def cmd_appimage(a):
+    """AppDir (AppRun, hulk-app, .desktop, icon, licences) -> squashfs (mksquashfs on PATH) -> runtime + squashfs."""
+    exe = a.exe or os.path.join(OUT, "hulk-app")
+    if not os.path.exists(exe):
+        raise SystemExit("no %s (wasm_linux.py build)" % exe)
+    runtime = open(a.runtime, "rb").read()
+    if elf_end(runtime) != len(runtime) or runtime[8:11] != b"AI\x02":
+        raise SystemExit("%s: not a type-2 AppImage runtime (ELF end %d, size %d)" % (a.runtime, elf_end(runtime),
+                                                                                     len(runtime)))
+    mk = shutil.which("mksquashfs")
+    if not mk:
+        raise SystemExit("no mksquashfs on PATH (tools/linux_cross.py tools)")
+    t = time.time()
+    ad = os.path.join(OUT, "AppDir")
+    shutil.rmtree(ad, ignore_errors=True)
+    os.makedirs(os.path.join(ad, "usr/bin"))
+    shutil.copy2(exe, os.path.join(ad, "usr/bin/hulk-app"))
+    os.chmod(os.path.join(ad, "usr/bin/hulk-app"), 0o755)
+    for name, text, mode in (("AppRun", APPRUN, 0o755), ("hulkud.desktop", APPIMAGE_DESKTOP, 0o644)):
+        with open(os.path.join(ad, name), "w") as f:
+            f.write(text)
+        os.chmod(os.path.join(ad, name), mode)
+    with open(os.path.join(ad, "hulkud.png"), "wb") as f:
+        f.write(icon_png())
+    os.symlink("hulkud.png", os.path.join(ad, ".DirIcon"))
+    lic = os.path.join(ad, "usr/share/licenses/hulkud")
+    os.makedirs(lic)
+    for f in ("LICENSES-SDL.txt", "LICENSES-FFMPEG.txt", "COPYING.LGPLv2.1-FFMPEG"):
+        if os.path.exists(os.path.join(TP, "out", f)):
+            shutil.copy2(os.path.join(TP, "out", f), lic)
+    with open(os.path.join(lic, "README.txt"), "w") as f:
+        f.write("Hulk UD for x86-64 Linux, built from the decompilation's sources and the builder's own game files.\n"
+                "Third-party code: SDL3 (zlib licence), bgfx / bx / bimg (BSD-2-Clause), zstd (BSD), wasm2c's runtime\n"
+                "(Apache-2.0), libjuice (MPL-2.0); FFmpeg is not included (the system's is loaded at run time).\n"
+                "The AppImage runtime is AppImage/type2-runtime (MIT; libfuse LGPL-2.1, squashfuse BSD-2-Clause).\n")
+    sq = os.path.join(OUT, "hulk.squashfs")
+    if os.path.exists(sq):
+        os.remove(sq)
+    r = subprocess.run([mk, ad, sq, "-all-root", "-noappend", "-comp", "gzip", "-no-xattrs", "-mkfs-time", "0",
+                        "-all-time", "0", "-no-progress", "-quiet"], capture_output=True, text=True)
+    if r.returncode:
+        raise SystemExit("mksquashfs: " + (r.stdout + r.stderr)[-2000:])
+    out = os.path.abspath(a.out)
+    with open(out + ".tmp", "wb") as f:
+        f.write(runtime)
+        with open(sq, "rb") as g:
+            shutil.copyfileobj(g, f)
+    os.chmod(out + ".tmp", 0o755)
+    os.replace(out + ".tmp", out)
+    os.remove(sq)
+    print("appimage: %s %d MB (runtime %d B + squashfs) in %.0f s" % (out, os.path.getsize(out) >> 20, len(runtime),
+                                                                     time.time() - t))
+
+
+def cmd_check(a):
+    """What the binary needs on the player's machine (llvm-readelf), and the AppImage's layout (unsquashfs), as JSON:
+    needed libraries, RUNPATH, interpreter, GLIBC/GLIBCXX symbol versions, the sonames loaded at run time."""
+    llvm = os.environ.get("HULK_LLVM_BIN") or os.path.dirname(shutil.which("llvm-readelf") or shutil.which("clang") or "")
+    re_ = os.path.join(llvm, "llvm-readelf")
+    rep = {}
+    for exe in a.exe:
+        data = open(exe, "rb").read()
+        dyn = subprocess.run([re_, "-d", "-l", "-V", "--dyn-syms", exe], capture_output=True, text=True).stdout
+        vers = sorted(set(re.findall(r"\b((?:GLIBC|GLIBCXX|CXXABI|GCC)_[0-9.]+)\b", dyn)),
+                      key=lambda v: (v.split("_")[0], [int(x) for x in v.split("_", 1)[1].split(".") if x.isdigit()]))
+        glibc = [v for v in vers if v.startswith("GLIBC_")]
+        rep[exe] = {
+            "size": len(data),
+            "needed": re.findall(r"\(NEEDED\)\s+Shared library: \[(\S+)\]", dyn),
+            "runpath": re.findall(r"\((?:RUNPATH|RPATH)\)\s+Library \w+: \[(\S+)\]", dyn),
+            "interpreter": re.findall(r"Requesting program interpreter: (\S+)\]", dyn),
+            "versions": vers, "glibc_max": glibc[-1] if glibc else None,
+            "undefined": len(re.findall(r"\bUND\b", dyn)),
+            "dlopen_sonames": sorted(set(x.decode() for x in re.findall(rb"\blib[A-Za-z0-9_+.-]*\.so\.[0-9]+", data))),
+            "machine": (subprocess.run([re_, "-h", exe], capture_output=True, text=True).stdout.split("Machine:") + [""])[1]
+            .split("\n")[0].strip(),
+        }
+    if a.appimage:
+        data = open(a.appimage, "rb").read()
+        off = elf_end(data)
+        lst = ""
+        un = shutil.which("unsquashfs")
+        if un:
+            lst = subprocess.run([un, "-o", str(off), "-lls", a.appimage], capture_output=True, text=True).stdout
+        rep["appimage"] = {"size": len(data), "squashfs_offset": off, "magic_AI2": data[8:11] == b"AI\x02",
+                           "hsqs_at_offset": data[off:off + 4] == b"hsqs", "listing": lst.strip().split("\n")}
+    js = json.dumps(rep, indent=1)
+    if a.json:
+        with open(a.json, "w") as f:
+            f.write(js)
+    print(js)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sp = ap.add_subparsers(dest="cmd", required=True)
@@ -389,6 +617,7 @@ def main(argv=None):
     for n in ("sdl", "bgfx"):
         c = sp.add_parser(n)
         c.add_argument("--jobs", type=int, default=4)
+        c.add_argument("--key", help="keep an earlier output built with this key (sources and flags; queue jobs)")
     c = sp.add_parser("build")
     c.add_argument("--jobs", type=int, default=4)
     c.add_argument("--opt", default="-O2")
@@ -398,9 +627,17 @@ def main(argv=None):
     c.add_argument("--with-game", help="the player's disc pack (.hulkdisc) or .iso: resources/game.*")
     c.add_argument("--with-texpack", help="a one-file texture pack (.hulkpack): resources/")
     c.add_argument("--ffmpeg-from", help="a directory with FFmpeg's shared libraries to put in lib/")
+    c = sp.add_parser("appimage", help="(wappimg1) <out>/hulk-app as an AppImage (mksquashfs on PATH)")
+    c.add_argument("--exe")
+    c.add_argument("--out", required=True)
+    c.add_argument("--runtime", required=True, help="the type-2 runtime (tools/linux_cross.py runtime)")
+    c = sp.add_parser("check", help="(wappimg1) needed libraries, symbol versions, sonames; the AppImage's layout")
+    c.add_argument("exe", nargs="+")
+    c.add_argument("--appimage")
+    c.add_argument("--json")
     a = ap.parse_args(argv)
     {"prep": cmd_prep, "pack": cmd_pack, "sdl": cmd_sdl, "bgfx": cmd_bgfx, "build": cmd_build,
-     "bundle": cmd_bundle}[a.cmd](a)
+     "bundle": cmd_bundle, "appimage": cmd_appimage, "check": cmd_check}[a.cmd](a)
 
 
 if __name__ == "__main__":

@@ -1394,6 +1394,65 @@ folder holds everything: the binary needs only libc and libm (libstdc++ and libg
   screen off (DPMS) KWin throttles presentation to ~20 updates a second and never maps an X11 window (SDL's
   `X11_ShowWindow` waits for MapNotify forever): measure speed and test X11 with the screen on.
 
+## The AppImage (wappimg1)
+
+The Linux app as one file, `Hulk-x86_64.AppImage`, cross-built on the queue's Macs: no Linux box, container or
+Bazzite needed. The binary is the same as the container build's (below), built by our LLVM against a Debian trixie
+sysroot.
+
+```sh
+build/venv/bin/python tools/wasm_build_job.py submit --name ME --target appimage [--workspace DIR] [--inputs ...]
+build/venv/bin/python tools/wasm_build_job.py wait ID
+build/venv/bin/python tools/wasm_build_job.py fetch ID --dest build/ME/appimage   # Hulk-x86_64.AppImage, linux-check.json
+```
+
+- **What the job does.** The macOS app's module build (`wasm_app.py build`, as `--target app`; its hulk.wasm), then
+  `wasm_linux.py prep` (wasm2c, SPIR-V shaders, FFmpeg 8's headers), `sdl`, `bgfx`, `build` in cross mode
+  (`HULK_LINUX_SYSROOT`: clang `--target x86_64-linux-gnu --sysroot`, lld, llvm-ar), `appimage` and `check`.
+  About 6 minutes on studio with the wasm inputs made in the job (inputs 2.7 min, app 2.2 min, the Linux side
+  ~70 s; later jobs keep SDL and bgfx in the lineage while their key holds). Submit ships, beside the usual inputs, a
+  tarball of what the Linux side reads from build/third_party (SDL, bx / bimg / bgfx sources, the pddi SPIR-V shaders,
+  the Android build's FFmpeg 8 headers, ~26 MB, build/jobs/wb-linux-tp/KEY.tgz; unpacked once per host) and the
+  runner's SPIR-V shaders compiled with its Metal ones (wtool1). Homebrew's FFmpeg headers are not used: they are
+  newer (libavcodec 63) and the app would look for `libavcodec.so.63`.
+- **Host pieces** (`tools/linux_cross.py`, cached in `~/hulk-jobs/wasm/linux/`, nothing installed on the hosts; all
+  fetched by pinned SHA-256): the sysroot (96 Debian trixie packages: glibc 2.41, GCC 14's libstdc++ / libgcc, the
+  container build's -dev packages and the runtime libraries they point to, so SDL's configure finds every back end's
+  soname; the Packages index pinned from Debian 13.8's Release, fetched by hash from deb.debian.org or from
+  snapshot.debian.org; .debs unpacked in Python), cmake / ninja / pkgconf from PyPI wheels, wayland-scanner 1.23.1
+  (Debian's source, the SDK's expat) and mksquashfs / unsquashfs 4.7.5 built from source (gzip only), and the type-2
+  AppImage runtime (AppImage/type2-runtime release 20251108, x86_64, static with FUSE 3 built in). The hosts' LLVM
+  (~/llvm/bin, 22.1.8) has the x86-64 target.
+- **Same binary as the container's** (job 116341 against the container build of main 4398709): NEEDED libm / libc /
+  ld-linux only, RUNPATH `$ORIGIN/lib`, interpreter `/lib64/ld-linux-x86-64.so.2`, PIE; the same GLIBC symbol versions
+  (2.2.5 .. 2.38, so glibc 2.38 or newer, as before); the same 33 sonames loaded at run time (X11, Wayland, libdecor,
+  xkbcommon, PipeWire, PulseAudio, ALSA, udev, D-Bus, Vulkan, EGL / GL / GLES); the same undefined dynamic symbols
+  (`environ` for GNU ld's `__environ`). SDL's configure must enable X11, Wayland, libdecor, PipeWire, PulseAudio, ALSA,
+  udev, D-Bus, HIDAPI, Vulkan and GL / GLES, or `sdl` fails (FriBiDi, libthai and libusb are off in both builds). The
+  compiler differs (clang 22 against the container's Debian clang 19), so play3's records on Linux need checking
+  again on the device (below).
+- **Inside** (`unsquashfs -o OFFSET -l`, OFFSET the runtime's ELF end; `check` reports it): AppRun, hulkud.desktop,
+  hulkud.png (an icon drawn by the tool, no game art) and .DirIcon, usr/bin/hulk-app, usr/share/licenses/hulkud (SDL,
+  FFmpeg's notices, a README naming the other pieces). ~20 MB (hulk-app 59 MB with its debug information). The
+  module is the game built from the player's own XBE: the AppImage is derived content, like Hulk.app. It stays
+  under build/, is shared only privately and is never committed, published or attached to a release.
+- **The game is never inside.** Started with no arguments, AppRun takes `game.hulkdisc` (or `game.iso`) lying
+  beside the AppImage (as `HULK_DATA_DIR`, unless `HULK_XBE` or `HULK_DATA_DIR` is set; it is not checked first, so a
+  bad file there fails the launch), else start.cpp's order: `<app dir>/game.txt` (remembered), `<app dir>/disc`
+  (or disc.hulkdisc / disc.iso), else the first-launch chooser (SDL's message box and file dialog: the desktop portal
+  or zenity). `<app dir>` is `$XDG_DATA_HOME/HulkUD` or `~/.local/share/HulkUD` (saves, settings, mods, the last run's
+  hulk.log and hulk.log.prev; `HULK_APP_DIR` when set). AppRun keeps the caller's working directory (the mount is
+  read-only; only scripted runs without `HULK_SAVE_DIR` write relative to it, as with hulk-app itself). Arguments go to
+  hulk-app (`--choose-game` asks again). Movies load the system's FFmpeg 8 by soname (Bazzite's full FFmpeg 8.1; else they play
+  black and can be skipped).
+- **On the device.** `chmod +x Hulk-x86_64.AppImage`, then run it, or add it in Steam (Add a Non-Steam Game, Browse to
+  the AppImage) for Game Mode. The runtime mounts the image with FUSE (it needs `fusermount3` or `fusermount` on the device:
+  not yet checked on SteamOS or Bazzite). Where FUSE is missing or blocked: `./Hulk-x86_64.AppImage --appimage-extract-and-run` (or
+  `APPIMAGE_EXTRACT_AND_RUN=1`), which unpacks into /tmp each time, or `--appimage-extract` once and run
+  `squashfs-root/AppRun`. Determinism on the device, as for the container build: `--appimage-extract`, then
+  `tools/native_replay.py run --exe squashfs-root/usr/bin/hulk-app --data <pack> --rec play3.hrp --env
+  HULK_GFX_RENDERER=null` against the macOS app's records.
+
 ## Status
 
 - 2026-11-22 (wr2, D236 item 4): **Far Field (experimental)**: a prototype of remaster.md 3.3 (4) as a runner pass

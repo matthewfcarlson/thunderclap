@@ -1170,7 +1170,7 @@ def build(spec, summ, inputs):
     j = str(spec["jobs"])
     sys.path.insert(0, os.path.join(RUN, "tools"))
     import wasm_app
-    if spec["target"] == "app":
+    if spec["target"] in ("app", "appimage"):
         env["HULK_WASM_GFX"] = "1"
         stamp = wasm_app.inputs_stamp(env)
         try:
@@ -1207,6 +1207,10 @@ def build(spec, summ, inputs):
     if summ["compile"] == "every TU":
         prune_ir(env, out)
     os.makedirs(OUTD, exist_ok=True)
+    if spec["target"] == "appimage":
+        dst = linux_appimage(spec, summ, env, out, lin)
+        lock.close()
+        return dst
     dst = os.path.join(OUTD, os.path.basename(exe))
     shutil.copy2(exe, dst)
     summ["exe_sha1"] = sha_file(exe)
@@ -1223,6 +1227,93 @@ def build(spec, summ, inputs):
         run([PY, "tools/wasm_app.py", "bundle", "--exe", exe, "--out", app], env, summ, "bundle")
         shutil.move(app, os.path.join(OUTD, "Hulk.app"))
     lock.close()            # (the tests run on the copy in OUTD: the lineage is free for the next build)
+    return dst
+
+
+def linux_tp(spec, summ):
+    """(wappimg1) wbrun/linux-tp.tgz (the Linux build's third-party sources, wasm_build_job.linux_tp) unpacked once per
+    host into WB/linux/tp-KEY; the 3 most recently used kept."""
+    tgz = os.path.join(RUN, "wbrun/linux-tp.tgz")
+    base = os.path.join(WB, "linux")
+    os.makedirs(base, exist_ok=True)
+    d = os.path.join(base, "tp-" + spec["linux_tp"])
+    with open(os.path.join(base, ".tp.lock"), "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        if not os.path.exists(os.path.join(d, ".complete")):
+            t = time.time()
+            shutil.rmtree(d + ".tmp", ignore_errors=True)
+            with tarfile.open(tgz) as tf:
+                tf.extractall(d + ".tmp")
+            open(os.path.join(d + ".tmp", ".complete"), "w").close()
+            shutil.rmtree(d, ignore_errors=True)
+            os.replace(d + ".tmp", d)
+            log("linux third-party sources %s unpacked in %.0f s" % (spec["linux_tp"], time.time() - t))
+        os.utime(d)
+        old = sorted((os.path.getmtime(os.path.join(base, n)), n) for n in os.listdir(base)
+                     if n.startswith("tp-") and not n.endswith(".tmp"))
+        for _, n in old[:-3]:
+            shutil.rmtree(os.path.join(base, n), ignore_errors=True)
+    return d
+
+
+def overlay_dirs(dst, srcs):
+    """DST: a directory of symlinks joining the trees SRCS (a name in several is joined again when all are
+    directories, else the first's)."""
+    os.makedirs(dst)
+    names = sorted({n for s in srcs if os.path.isdir(s) for n in os.listdir(s)})
+    for n in names:
+        have = [os.path.join(s, n) for s in srcs if os.path.lexists(os.path.join(s, n))]
+        if len(have) > 1 and all(os.path.isdir(h) for h in have):
+            overlay_dirs(os.path.join(dst, n), have)
+        else:
+            os.symlink(have[0], os.path.join(dst, n))
+
+
+def linux_appimage(spec, summ, env, out, lin):
+    """(wappimg1; docs/wasm-port.md "The AppImage") the x86-64 Linux app cross-built from the app build's hulk.wasm
+    (tools/wasm_linux.py with HULK_LINUX_SYSROOT) and packed as wb-out/Hulk-x86_64.AppImage. Sysroot, build-host tools
+    and the AppImage runtime come from tools/linux_cross.py's cache, WB/linux; SDL and bgfx are kept in the lineage's
+    linux/ while their key holds."""
+    tpd = linux_tp(spec, summ)
+    b = os.path.join(RUN, "build", "third_party")
+    inputs_tp = os.path.realpath(b)
+    os.unlink(b)
+    overlay_dirs(b, [tpd, inputs_tp])       # (the Linux sources first: full bx / bimg / bgfx over the inputs' headers)
+    cache = os.path.join(WB, "linux")
+    run([PY, "tools/linux_cross.py", "all", "--cache", cache], env, summ, "linux-cross")
+    sys.path.insert(0, os.path.join(RUN, "tools"))
+    import linux_cross
+    sysroot, tools, runtime = linux_cross.sysroot(cache), linux_cross.tools(cache), linux_cross.runtime(cache)
+    lenv = dict(env, HULK_LINUX_SYSROOT=sysroot, HULK_LINUX_OUT=os.path.join(lin, "linux"),
+                PATH=os.path.join(tools, "bin") + os.pathsep + env.get("PATH", ""))
+    for k in ("HULK_FFMPEG_INCLUDE", "CC", "CXX", "AR"):
+        lenv.pop(k, None)
+    summ["linux"] = {"sysroot": os.path.basename(sysroot), "tools": os.path.basename(tools),
+                     "runtime": os.path.basename(runtime), "tp": spec["linux_tp"]}
+    j = str(spec["jobs"])
+    run([PY, "tools/wasm_linux.py", "prep", "--wasm-dir", out], lenv, summ, "linux-prep")
+    ffv = os.path.join(lin, "linux/ffmpeg/include/libavcodec/version_major.h")
+    if not (os.path.exists(ffv) and re.search(r"LIBAVCODEC_VERSION_MAJOR\s+62\b", open(ffv).read())):
+        fail(summ, "linux prep: FFmpeg's headers are not FFmpeg 8's (%s)" % ffv, 4)
+    kb = "%s %s %s" % (spec["linux_tp"], os.path.basename(sysroot), sha_file(os.path.join(RUN, "tools/wasm_linux.py")))
+    run([PY, "tools/wasm_linux.py", "sdl", "--jobs", j, "--key", hashlib.sha1(("sdl " + kb).encode()).hexdigest()[:16]],
+        lenv, summ, "linux-sdl")
+    kg = kb + " " + sha_file(os.path.join(RUN, "tools/wine_gfx.py"))
+    run([PY, "tools/wasm_linux.py", "bgfx", "--jobs", j, "--key", hashlib.sha1(("bgfx " + kg).encode()).hexdigest()[:16]],
+        lenv, summ, "linux-bgfx")
+    run([PY, "tools/wasm_linux.py", "build", "--jobs", j], lenv, summ, "linux-build")
+    dst = os.path.join(OUTD, "Hulk-x86_64.AppImage")
+    run([PY, "tools/wasm_linux.py", "appimage", "--out", dst, "--runtime", runtime], lenv, summ, "appimage")
+    run([PY, "tools/wasm_linux.py", "check", os.path.join(lin, "linux/hulk-app"), "--appimage", dst, "--json",
+         os.path.join(OUTD, "linux-check.json")], lenv, summ, "linux-check")
+    for f in ("sdl-build.log", "build.json"):
+        p = os.path.join(lin, "linux", f)
+        if os.path.exists(p):
+            shutil.copy2(p, os.path.join(OUTD, "linux-" + f))
+    summ["exe_sha1"] = sha_file(dst)
+    rep = json.load(open(os.path.join(out, "compile.json")))
+    with open(os.path.join(OUTD, "compile-summary.json"), "w") as f:
+        json.dump({k: rep.get(k) for k in ("tus", "compiled", "functions", "failed")}, f, indent=1)
     return dst
 
 

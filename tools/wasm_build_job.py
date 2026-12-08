@@ -6,7 +6,7 @@ builds"; docs/wasm-port.md "Build the app on the queue").
   build/venv/bin/python tools/wasm_build_job.py submit --name ME --target app|aot [--bundle]
         [--inputs auto|make|JOB|FILE.tgz|DIR] [--workspace DIR | --dirty | --files PATH ...] [--env HULK_WASM_X=V ...]
         [--host mac2|studio] [--lineage L] [--slots 8] [--limit S] [--prio N] [--keep-wasm] [--rm-shaders DIR]
-        # prints the job id
+        # prints the job id; --target appimage: the x86-64 Linux app as wb-out/Hulk-x86_64.AppImage (wappimg1)
   build/venv/bin/python tools/wasm_build_job.py test --name ME --exe JOB|PATH [--control JOB|PATH] --test KIND:... \
         [--test-env HULK_X=V ...] [--workspace DIR | --files P ...] [--host H]   # tests only (play3, rolltest, input,
         metal, metal-input, metal-ab); the overlay ships a harness change
@@ -83,7 +83,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import jobq  # noqa: E402
 
 WB = "~/hulk-jobs/wasm"
-TARGETS = ("app", "aot")
+TARGETS = ("app", "aot", "appimage")
+APP_TARGETS = ("app", "appimage")       # (the macOS app's module build: appimage builds it, then the Linux app; wappimg1)
+LINUX_TP = os.path.join(jobq.JOBS, "wb-linux-tp")       # (wappimg1) the Linux build's third-party sources, by key
+KEEP_LINUX_TP = 2
 # overlay paths a build from shipped inputs would not see: what the wasm inputs are made from (INPUT_PATHS, below) and
 # the pddi shader sources (the Metal binaries are this machine's build/third_party/out/shaders/metal)
 SHADER_PREFIX = ("src/platform/sdl/pddi/shaders/", "src/platform/wasm/run/app/shaders/")   # (+ the runner's)
@@ -526,33 +529,34 @@ def job_shader_blobs(commit, files, dele):
     return blobs
 
 
-def job_rm_shaders(a, commit, files, dele):
-    """(wtool1) (directory whose metal/ ships with the job, or None for the inputs' shared one; note)."""
+def job_rm_shaders(a, commit, files, dele, profiles=("metal",)):
+    """(wtool1) (directory whose <profile>/ dirs ship with the job, or None for the inputs' shared one; note). The
+    AppImage (wappimg1) takes spirv too; the inputs carry only the shared metal/, so spirv always ships."""
     import rm_shaders
     blobs = job_shader_blobs(commit, files, dele)
     want = rm_shaders.source_key(blobs)
     if a.rm_shaders:
         d = os.path.abspath(a.rm_shaders)
-        k = rm_shaders.read_key(os.path.join(d, "metal"))
-        if k is None:
-            sys.exit("--rm-shaders %s: no metal/%s (tools/rm_shaders.py - --out %s)" % (d, rm_shaders.KEY, d))
-        if k.get("sources") != want:
-            sys.exit("--rm-shaders %s: compiled from other shader sources (key %s) than the job's (%s)"
-                     % (d, k.get("sources"), want))
+        for prof in profiles:
+            k = rm_shaders.read_key(os.path.join(d, prof))
+            if k is None:
+                sys.exit("--rm-shaders %s: no %s/%s (tools/rm_shaders.py - --out %s)" % (d, prof, rm_shaders.KEY, d))
+            if k.get("sources") != want:
+                sys.exit("--rm-shaders %s: %s compiled from other shader sources (key %s) than the job's (%s)"
+                         % (d, prof, k.get("sources"), want))
         return d, "--rm-shaders %s" % os.path.relpath(d, ROOT)
     shared = os.path.join(tp("out/rm-shaders"), "metal")
-    if (rm_shaders.read_key(shared) or {}).get("sources") == want:
+    if profiles == ("metal",) and (rm_shaders.read_key(shared) or {}).get("sources") == want:
         return None, "shared (key %s)" % want
     d = os.path.join(RM_CACHE, want)
-    k = rm_shaders.read_key(os.path.join(d, "metal"))
-    if not (k and k.get("sources") == want):
+    if not all((rm_shaders.read_key(os.path.join(d, prof)) or {}).get("sources") == want for prof in profiles):
         tmp = tempfile.mkdtemp(prefix="rmsrc-", dir=jobq.JOBS)
         try:
             for rel, b in blobs.items():
                 os.makedirs(os.path.dirname(os.path.join(tmp, rel)), exist_ok=True)
                 with open(os.path.join(tmp, rel), "wb") as f:
                     f.write(b)
-            rm_shaders.build(None, ("metal",), src_root=tmp, out=d)
+            rm_shaders.build(None, profiles, src_root=tmp, out=d)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
     os.utime(d)
@@ -561,6 +565,49 @@ def job_rm_shaders(a, commit, files, dele):
         shutil.rmtree(os.path.join(RM_CACHE, n), ignore_errors=True)
     return d, "the job's own (key %s; the shared directory's is %s)" % (
         want, (rm_shaders.read_key(shared) or {}).get("sources"))
+
+
+LINUX_TP_ITEMS = ["src/SDL", "src/bx", "src/bimg", "src/bgfx/include", "src/bgfx/src", "src/bgfx/3rdparty",
+                  "out/shaders/spirv", "out/ffmpeg-android-arm64/install/include", "out/LICENSES-SDL.txt",
+                  "out/LICENSES-FFMPEG.txt", "out/COPYING.LGPLv2.1-FFMPEG"]
+
+
+def linux_tp():
+    """(wappimg1) (tarball, key) of what the Linux build reads from build/third_party beyond the wasm inputs: SDL's,
+    bx / bimg / bgfx's sources, the pddi SPIR-V shaders and FFmpeg 8's headers (the Android build's: the libraries are
+    loaded by FFmpeg 8's sonames; Homebrew's may be newer). Cached in build/jobs/wb-linux-tp/KEY.tgz; the host unpacks
+    each key once (~/hulk-jobs/wasm/linux/tp-KEY)."""
+    items = [(rel, tp(rel)) for rel in LINUX_TP_ITEMS]
+    miss = [rel for rel, p in items if not os.path.exists(p)]
+    if miss:
+        sys.exit("the AppImage needs build/third_party/%s here (tools/wine_sdl.py fetch, wine_gfx.py, the Android "
+                 "FFmpeg build)" % ", ".join(miss))
+    ff = open(tp("out/ffmpeg-android-arm64/install/include/libavcodec/version_major.h")).read()
+    if not re.search(r"LIBAVCODEC_VERSION_MAJOR\s+62\b", ff):
+        sys.exit("build/third_party/out/ffmpeg-android-arm64's headers are not FFmpeg 8's (libavcodec 62)")
+    key = hashlib.sha1(json.dumps(sorted(hashes(items).items())).encode()).hexdigest()[:16]
+    out = os.path.join(LINUX_TP, key + ".tgz")
+    if not os.path.exists(out):
+        os.makedirs(LINUX_TP, exist_ok=True)
+        skip = {".git", "__pycache__", ".DS_Store"}
+
+        def filt(ti):
+            if os.path.basename(ti.name) in skip:
+                return None
+            ti.uid = ti.gid = 0
+            ti.uname = ti.gname = ""
+            ti.mtime = 0
+            return ti
+        with tarfile.open(out + ".tmp", "w:gz", compresslevel=6) as tf:
+            for rel, p in items:
+                tf.add(p, arcname=rel, filter=filt)
+        os.replace(out + ".tmp", out)
+        print("linux third-party sources %s: %d MB" % (key, os.path.getsize(out) >> 20), file=sys.stderr)
+    os.utime(out)
+    olds = sorted((os.path.getmtime(os.path.join(LINUX_TP, n)), n) for n in os.listdir(LINUX_TP) if n.endswith(".tgz"))
+    for _, n in olds[:-KEEP_LINUX_TP]:
+        os.remove(os.path.join(LINUX_TP, n))
+    return out, key
 
 
 def is_input_path(rel):
@@ -774,7 +821,7 @@ def submit_job(a, spec, ov, slots, limit, label):
     # (wtool1) the job's own runner: the overlay's tools/wasm_build_run.py (a workspace's harness change), else this
     # checkout's
     runner = ov.get("tools/wasm_build_run.py") or os.path.join(ROOT, "tools/wasm_build_run.py")
-    if spec["target"] == "app":
+    if spec["target"] in APP_TARGETS:
         old = [rel for rel, p in (("tools/wasm_build_run.py", runner), ("tools/rm_shaders.py", ov.get("tools/rm_shaders.py")))
                if p and b"HULK_RM_SHADERS" not in open(p, "rb").read()]
         if old:
@@ -830,7 +877,7 @@ def cmd_submit(a):
                  "--tree-ok (the inputs already hold the change)" % (len(tree), tree[0], note))
     # (the runner's shaders are compiled for the job: job_rm_shaders; the faithful ones are this machine's)
     shaders = sorted(f for f in list(files) + dele if f.startswith(SHADER_PREFIX[0]))
-    if shaders and a.target == "app" and not a.shaders_ok:
+    if shaders and a.target in APP_TARGETS and not a.shaders_ok:
         sys.exit("refused: the overlay changes pddi shader sources (%s ...), but the app embeds this machine's compiled "
                  "Metal shaders (build/third_party/out/shaders/metal): compile them here first "
                  "(tools/wine_gfx.py shaders) and pass --shaders-ok" % shaders[0])
@@ -841,7 +888,9 @@ def cmd_submit(a):
             sys.exit("--env %s: only HULK_WASM_* / HULK_PDDI_* build knobs (not %s)" % (k, ", ".join(sorted(ENV_NO))))
         env[k] = v
     names = {i[0] for i in input_items()}
-    if a.target == "app":
+    if a.target == "appimage" and (a.test or a.bundle or a.keep_wasm):
+        sys.exit("--target appimage builds Hulk-x86_64.AppImage only (no --test, --bundle or --keep-wasm)")
+    if a.target in APP_TARGETS:
         for need in ("third_party/out/sdl-video", "third_party/out/host/lib", "third_party/out/shaders/metal"):
             if need not in names:
                 sys.exit("the app needs %s here (tools/wasm_app.py sdl; tools/wine_gfx.py)" % need)
@@ -851,16 +900,23 @@ def cmd_submit(a):
             "env": env, "deletions": dele, "keep_wasm": bool(a.keep_wasm), "macos_min": a.macos_min,
             "ffmpeg_libdir": os.path.join(ffmpeg_prefix() or "/opt/homebrew/opt/ffmpeg", "lib"), "overlay": len(files)}
     ov = dict(files)
-    if a.target == "app":
-        rmd, rm_note = job_rm_shaders(a, commit, files, dele)
+    if a.target in APP_TARGETS:
+        profiles = ("metal", "spirv") if a.target == "appimage" else ("metal",)
+        rmd, rm_note = job_rm_shaders(a, commit, files, dele, profiles)
         spec["rm_shaders_note"] = rm_note
         if rmd:
             spec["rm_shaders"] = "wbrun/rm-shaders"
-            md = os.path.join(rmd, "metal")
-            for f in sorted(os.listdir(md)):
-                if f.endswith(".bin") or f == ".rm-key.json":
-                    ov["wbrun/rm-shaders/metal/" + f] = os.path.join(md, f)
+            for prof in profiles:
+                md = os.path.join(rmd, prof)
+                for f in sorted(os.listdir(md)):
+                    if f.endswith(".bin") or f == ".rm-key.json":
+                        ov["wbrun/rm-shaders/%s/%s" % (prof, f)] = os.path.join(md, f)
         note += "; runner shaders " + rm_note
+    if a.target == "appimage":
+        tgz, tp_key = linux_tp()
+        ov["wbrun/linux-tp.tgz"] = tgz
+        spec["linux_tp"] = tp_key
+        note += "; Linux third-party sources %s" % tp_key
     if tgz:
         ov["wbrun/wasm-in.tgz"] = tgz
     np = netplay_ship(a)
@@ -870,7 +926,8 @@ def cmd_submit(a):
     if cr:
         ov["wbrun/credits.json"] = cr
     a.exe = None
-    limit = a.limit or (5400 if tgz is None else 3600) + (len(a.test or []) * (2 if a.control else 1) * a.test_timeout)
+    limit = a.limit or (5400 if tgz is None else 3600) + (len(a.test or []) * (2 if a.control else 1) * a.test_timeout) + \
+        (1800 if a.target == "appimage" else 0)
     return submit_job(a, spec, ov, a.slots, limit, "wasm %s build at %s: %d overlay files, %d deletions, inputs %s, "
                       "lineage %s, %d slots" % (a.target, commit[:12], len(files), len(dele), note, lineage, a.slots))
 
@@ -991,7 +1048,10 @@ def cmd_fetch(a):
     os.replace(FETCHED + ".tmp", FETCHED)
     print("%s: %s (job %s, %s on %s)" % (dest, ", ".join(sorted(os.listdir(dest))), a.id, summ["commit"][:12],
                                          summ["host"]))
-    if summ["target"] in TARGETS:
+    if summ["target"] == "appimage":
+        print("the AppImage: %s (docs/wasm-port.md \"The AppImage\"; game content: never published)"
+              % os.path.relpath(os.path.join(dest, "Hulk-x86_64.AppImage"), ROOT))
+    elif summ["target"] in TARGETS:
         exe = "hulk-app" if summ["target"] == "app" else "hulk-aot"
         print("run: build/venv/bin/python tools/native_replay.py run --exe %s ... -- $PWD/isos/extracted/default.xbe"
               % os.path.relpath(os.path.join(dest, exe), ROOT))
