@@ -864,6 +864,12 @@ GFX_APP_HOOKS = {0x000df9e0: "ffh_hulk_app_fe_callback", 0x000f8e70: "ffh_hulk_a
                  0x001c4010: "ffh_hulk_app_coop_vis", 0x0007e680: "ffh_hulk_app_coop_spawn_cars",
                  0x0007e740: "ffh_hulk_app_coop_spawn_cows", 0x00080820: "ffh_hulk_app_coop_spawn_peds",
                  0x001841a0: "ffh_hulk_app_coop_throw",
+                 # (wsnd1) the sound objects: an object's distance (CSoundVoiceManager 0x001f42d0, from
+                 # CSoundRealTimeManager's TU) to the nearest Hulk, and the voice update 0x001f5c20 (from
+                 # CSoundVoiceManager.GS's TU) with type 1's count for every Hulk
+                 0x001f42d0: "ffh_hulk_app_coop_snd_obj", 0x001f5c20: "ffh_hulk_app_coop_snd_voices",
+                 # (wsnd1) the sound objects' update 0x001ed320 (from UpdateSimulation's TU): every Hulk's footsteps
+                 0x001ed320: "ffh_hulk_app_coop_snd_steps",
                  # (wdesync4) a pose's evaluation 0x00284820 and its bone reads 0x00284860 / 0x002848b0 (callers in
                  # other TUs): in a session what the drawing evaluates is saved first and put back after it
                  0x00284820: "ffh_hulk_app_coop_pose", 0x00284860: "ffh_hulk_app_coop_pose_bone",

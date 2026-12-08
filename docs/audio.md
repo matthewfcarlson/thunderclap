@@ -70,10 +70,17 @@ A measured set could be added later as another choice, behind the same `aud_spat
 
 With a local view on another player's Hulk (coop.c; online guests), `hulk_wasm_coop_listen_xform` gives the game
 camera's and the local camera's camera-to-world matrices; the module moves the game's listener with the picture's camera
-(the listener in the game camera's frame, put in the local camera's) and scales the voice by the emitter's distance and
-behind factors from there (`gain ratio`, the game's factor squared, at most x16). The game's own volumes stay the host
-camera's (they are game state). A sound beyond its max distance from the game's listener has no volume left to scale
-(silent, as in the original).
+(the listener in the game camera's frame, put in the local camera's). The game's own volumes stay the host camera's
+(they are game state), so since wsnd1 the module makes each positional voice's power again from the local listener and
+sends it absolute (`aud_spatial` positional word 2; the last word the power, not a ratio): the HAL's own sum
+(0x00258f90, stereo: per emitter gain^2 x (1 - +0x48) x amount^4 x (1 - +0x4c), times the channel's base^4 and the
+player's scale^4; checked against the game's bins from the game's listener to 0.01 dB) with each emitter's distance and
+behind factors from the local listener and its cone factor kept from the game's. The runner takes the voice's gain as
+that power's root times its volume. With the row at Original such a peer's runner is in mode 3: Speakers' pan (the
+game's own power pan) from the local direction, with no air or behind filter. A guest's own blows 85 units from the
+host's camera: -97 dB in the game's bins (silent before), -9 dB from his own camera (co-op test, job 115852). Centre /
+LFE bins and the I3DL2 send stay the game's. Before wsnd1 the voice was scaled by the ratio of the factors (at most
+x16), and a sound past its max distance from the host's camera stayed silent.
 
 ### Rollback, restores
 

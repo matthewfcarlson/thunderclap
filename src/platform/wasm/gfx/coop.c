@@ -1363,7 +1363,7 @@ static void hulks_note(void) {
     int n = coop_n();
     if (n >= 2 && log_level() >= 2 && SIM->frame % 600 == 0)
         fprintf(stderr, "hulk: coop rules: frame %u: seen by another Hulk %u, spawns for an extra Hulk %u, throws %u, "
-                "distances to an extra Hulk %u; target picks: calls %u, host %u, guest1 %u, guest2 %u\n", SIM->frame, g_rule_n[0], g_rule_n[1], g_rule_n[2], g_rule_n[3], g_pick_calls, g_pick_main, g_pick[1], g_pick[2]);
+                "distances to an extra Hulk %u, sound objects nearer another Hulk %u; target picks: calls %u, host %u, guest1 %u, guest2 %u\n", SIM->frame, g_rule_n[0], g_rule_n[1], g_rule_n[2], g_rule_n[3], g_rule_n[4], g_pick_calls, g_pick_main, g_pick[1], g_pick[2]);
     uint32_t v = rd(VIEW_PTR);
     for (int k = 0; k < MAXP; k++) {
         uint32_t ch = k < n ? hulk_wasm_coop_player(k) : 0;
@@ -1434,6 +1434,65 @@ void ffh_hulk_app_coop_vis(uint32_t ecx, uint32_t edx, void* st, void* rb) {
             RET(1);
             return;
         }
+}
+/* (wsnd1) The sound objects (CSoundVoiceManager): each frame 0x001f42d0 measures an object's distance (+0x6c) from the
+ * "hulk" sound object (the main actor; from its listener object outside the game camera, 0x000997a0), and the voice
+ * update 0x001f5c20 sorts the objects by it and gives voices only to those under their type's distance (0x004c7e10:
+ * 5000, 200, 100, 75, 50, 25 for types 1..6) while the type's count lasts (0x004c7dfc: 2, 12, 10, 10, 10, 1). Every
+ * Hulk's sound object is type 1 (0x001ed320: the "hulk" template), so the main actor's two voices took type 1's whole
+ * count and a co-op Hulk never made a sound (his blows, steps, voice), and the objects near a guest far from the host
+ * lost the other types' counts and distances. With co-op Hulks the distance is to the nearest Hulk (each Hulk's place
+ * at the update's end, game state) and type 1's count is the original's for each Hulk in play, during the voice
+ * update only. Every peer decides alike; one Hulk: both pass straight through. */
+#define SND_TYPE1_CAP 0x004c7dfcu       /* the voice update's count of type 1 (int; types 1..6 from here) */
+void ffgo_001f42d0(uint32_t, uint32_t, void*, void*);
+void ffgo_001f5c20(uint32_t, uint32_t, void*, void*);
+void ffh_hulk_app_coop_snd_obj(uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    uint32_t id = ARG(0);
+    ffgo_001f42d0(ecx, edx, st, rb);
+    uint32_t w = rd(WORLD_PTR), cmgr = w ? rd(w + 8) : 0;
+    if (coop_n() < 2 || !ecx || !id || !cmgr || (rd(cmgr + 4) & 0x5e)) return;
+    uint32_t node = ff_call_this(0x001f31a0u, ecx, 1, id);     /* (the object the original just placed) */
+    if (!node) return;
+    const float* p = (const float*)PTR(node + 0x30);
+    float d = rf(node + 0x6c);
+    int moved = 0;
+    for (int k = 1; k < MAXP; k++) {
+        if (!g_co.h_ok[k]) continue;
+        float dx = p[0] - g_co.h_pos[k][0], dy = p[1] - g_co.h_pos[k][1], dz = p[2] - g_co.h_pos[k][2];
+        float dk = sqrtf(dx * dx + dy * dy + dz * dz);
+        if (dk < d) d = dk, moved = 1;
+    }
+    if (moved) {
+        wf(node + 0x6c, d);
+        g_rule_n[4]++;
+    }
+}
+void ffh_hulk_app_coop_snd_voices(uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    int nh = 0;
+    if (coop_n() >= 2)
+        for (int k = 0; k < MAXP; k++) nh += g_co.h_ok[k];
+    if (nh < 2) {
+        ffgo_001f5c20(ecx, edx, st, rb);
+        return;
+    }
+    int32_t cap = *(int32_t*)PTR(SND_TYPE1_CAP);
+    *(int32_t*)PTR(SND_TYPE1_CAP) = cap * nh;
+    ffgo_001f5c20(ecx, edx, st, rb);
+    *(int32_t*)PTR(SND_TYPE1_CAP) = cap;
+}
+/* (wsnd1) The sound objects' update 0x001ed320 (UpdateSimulation's) plays footsteps (0x001ed0b0: a foot's ball bone
+ * reaching the ground) for the main actor only; with co-op Hulks it plays each extra Hulk's too, after the original. */
+void ffgo_001ed320(uint32_t, uint32_t, void*, void*);
+void ffh_hulk_app_coop_snd_steps(uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    uint32_t world = ARG(0);
+    ffgo_001ed320(ecx, edx, st, rb);
+    if (coop_n() < 2 || !ecx || !world || !*(uint8_t*)PTR(0x0049caa0u)) return;
+    for (int k = 1; k < MAXP; k++) {
+        uint32_t ch = hulk_wasm_coop_player(k);
+        float p[3];
+        if (ch && rd(ch + 0x120) && actor_pos(ch, p)) ff_call_this(0x001ed0b0u, ecx, 1, ch);
+    }
 }
 /* a spawner's call for the next Hulk in turn */
 static void focus_call(void (*orig)(uint32_t, uint32_t, void*, void*), uint32_t ecx, uint32_t edx, void* st, void* rb) {

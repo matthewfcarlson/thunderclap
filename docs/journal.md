@@ -4968,3 +4968,20 @@ queue shots, the player's settings, TAA, 1280x960):
   4:3 edge (where two of the model's segments meet).
 - **Not checked.** Android emulator (the AVD under build/android/avd is gone, and the laptop's disk was at 18 GB, under
   the 20 GB floor, so none was made) and Linux. No code change; scripted menu path in docs/wasm-port.md "The Android app".
+
+## 2026-12-07 wsnd1: a co-op guest's hits made no sound
+
+- Report (online co-op, Linux guest, cf40741): hitting things as the guest made no sound. Measured with a debug voice log
+  (every DirectSound Play with its emitter's place, and the voice manager's sound objects every 15 frames) in a scripted
+  coop:7600:2 (guest punching near the host, then 55 and 75 units away): 714 voices at the host's Hulk, none at the
+  guest's, on both peers. Not the listener: the simulation's voice manager. Every Hulk's sound object is type 1, whose
+  count (0x004c7dfc) is 2: the host's two voices held it, the guest's object asked for 2 and got 0 at 6.9 units (a debug
+  poke of the count to 4 on both peers gave him his voices: 115822). Distances to the "hulk" object (0x001f42d0) and the
+  type caps also starved props near a far guest; footsteps 0x001ed0b0 run for the main actor only.
+- Fix: coop.c entry hooks (game state, every peer alike): distance to the nearest Hulk, type 1's count times the Hulks in
+  play during the voice update, footsteps for every Hulk. The mix: the game's volumes are the host camera's (-38 to -100 dB
+  for the guest's blows 85 units away); a guest's runner now makes the positional power from his own camera (the HAL's
+  sum, matching the game's bins to 0.01 dB from the game's listener) and pans it Original-style (mode 3).
+  docs/multiplayer.md §26, docs/audio.md "Co-op".
+- Lesson: a sound that never plays may be the simulation's voice budget, not the mixer: log the voice manager's objects
+  (type +0x74, distance +0x6c, bindings +0x10, voices +0x20) before touching the listener.

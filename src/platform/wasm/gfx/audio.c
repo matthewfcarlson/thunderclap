@@ -148,10 +148,29 @@ static void check(void) {
  * read is of game memory as the game left it; nothing is written, and the model (dsound_null.c) never hears of it.
  * With a co-op local view on another player's Hulk (coop.c) the listener is moved with the picture's camera (the
  * game's listener in the game camera's frame, put in the local camera's), and the voice's gain follows the emitter's
- * distance and behind factors (0x0024cdd0, 0x0024ce50) from there; the game's own volumes stay the host camera's. */
+ * distance and behind factors (0x0024cdd0, 0x0024ce50) from there; the game's own volumes stay the host camera's.
+ * (wsnd1) There the voice's positional power is made again from the local listener (w[1] = 2, absolute: the HAL's own
+ * sum 0x00258f90 with each emitter's gain from there), so a sound past its max distance from the host's camera (the
+ * guest's own blows 80 units away: -40 to -100 dB) is heard as near as it is to the guest; and with the row at
+ * Original the runner pans such voices as the game would from the local listener (mode 3: Speakers' pan, no air or
+ * behind filter). */
 static int g_spatial, g_spatial_sent = -1;      /* the row's value; what the runner was last told (host state) */
 void hulk_wasm_spatial_apply(int value) { g_spatial = value >= 0 && value <= 2 ? value : 0; }
 int hulk_wasm_coop_listen_xform(float game[16], float local[16]);  /* coop.c */
+/* the co-op local listener (host state), looked up once a frame: 1 and the game camera's and the local camera's
+ * matrices while this peer's picture follows another player's Hulk */
+static int g_lx_ok;
+static float g_lx_game[16], g_lx_local[16];
+static uint32_t g_lx_frame = 0xffffffffu;
+static int listen_local(void) {
+    if (g_lx_frame != SIM->frame) {
+        g_lx_frame = SIM->frame;
+        g_lx_ok = hulk_wasm_coop_listen_xform(g_lx_game, g_lx_local);
+    }
+    return g_lx_ok;
+}
+/* the runner's mode: the row's, or 3 (Original's pan from the local listener) at Original with a co-op local view */
+static int sp_mode(void) { return g_spatial ? g_spatial : listen_local() ? 3 : 0; }
 
 #define DS_STATE 0x004e5ce0u        /* the radsound Xbox HAL's state: +0x1c the players' list, +0x38 the I3DL2 words */
 #define LISTENER_PTR 0x004e6200u    /* the positional listener */
@@ -214,7 +233,7 @@ static float emitter_gain(uint32_t e, const float* P, const float* F) {
  * when the channel has no positional source */
 static int spatial_words(uint32_t p, uint32_t ch, uint32_t* w) {
     memset(w, 0, 8 * 4);
-    w[0] = (uint32_t)g_spatial;
+    w[0] = (uint32_t)sp_mode();
     uint32_t e = 0;
     float best = 0;
     if (!okp(ch, 0x80)) return 0;
@@ -230,15 +249,30 @@ static int spatial_words(uint32_t p, uint32_t ch, uint32_t* w) {
     if (!e || !okp(L, 0x30)) return 0;
     float P[3] = {rdf(L, 0), rdf(L, 4), rdf(L, 8)}, F[3] = {rdf(L, 0x18), rdf(L, 0x1c), rdf(L, 0x20)},
           U[3] = {rdf(L, 0x24), rdf(L, 0x28), rdf(L, 0x2c)};
-    float ratio = 1.0f, gm[16], lm[16];
-    if (hulk_wasm_coop_listen_xform(gm, lm)) {        /* (a co-op local view: the picture's listener) */
-        float g0 = emitter_gain(e, P, F), P2[3], F2[3], U2[3];
+    float ratio = 1.0f;
+    int absolute = 0;
+    if (listen_local()) {                               /* (a co-op local view: the picture's listener) */
+        const float *gm = g_lx_game, *lm = g_lx_local;
+        float P2[3], F2[3], U2[3];
         xform(gm, lm, P, P2, 1), xform(gm, lm, F, F2, 0), xform(gm, lm, U, U2, 0);
+        /* (wsnd1) the channel's positional power as 0x00258f90 sums it (stereo: each emitter's left and right
+         * shares add up to its gain^2 x (1 - occlusion +0x48) x amount^4 x (1 - +0x4c), times base^4 x scale^4),
+         * each emitter's gain from the local listener: distance and behind, its cone kept from the game's own */
+        float bs = rdf(ch, 0x20), sc = rdf(p, 0x14), pw = 0;
+        for (int j = 0; j < 4; j++) {
+            uint32_t kind = rd32(ch, 4 * j), h;
+            if (kind < 8 || kind > 15 || !okp(h = rd32(p, 0x64 + 4 * (kind - 8)), 0x64)) continue;
+            float am = rdf(ch, 0x10 + 4 * j), g0 = rdf(h, 0x54), b0 = emitter_gain(h, P, F), cone = 1.0f;
+            if (b0 > 1e-4f) cone = g0 / b0;
+            if (!(cone >= 0.0f)) cone = 0.0f;
+            if (cone > 1.0f) cone = 1.0f;
+            float g1 = emitter_gain(h, P2, F2) * cone;
+            pw += g1 * g1 * (1.0f - rdf(h, 0x48)) * am * am * am * am * (1.0f - rdf(h, 0x4c));
+        }
+        pw *= bs * bs * bs * bs * sc * sc * sc * sc;
+        ratio = pw > 2.0f ? 2.0f : pw;                  /* (two bins at 0 dB at most) */
+        absolute = 1;
         memcpy(P, P2, 12), memcpy(F, F2, 12), memcpy(U, U2, 12);
-        float g1 = emitter_gain(e, P, F);
-        ratio = g0 > 1e-4f ? g1 / g0 : 0.0f;
-        ratio = ratio * ratio;                          /* (the game's volume takes the factor squared) */
-        if (ratio > 16.0f) ratio = 16.0f;
     }
     norm3(F);
     float k = dot3(U, F);
@@ -249,25 +283,26 @@ static int spatial_words(uint32_t p, uint32_t ch, uint32_t* w) {
     float v[5] = {dot3(d, R), dot3(d, U), dot3(d, F), sqrtf(dot3(d, d)), ratio};
     for (int i = 0; i < 5; i++)
         if (!(v[i] == v[i]) || v[i] > 1e7f || v[i] < -1e7f) return 0;     /* (no NaN or wild words to the mixer) */
-    w[1] = 1;
+    w[1] = absolute ? 2 : 1;
     memcpy(&w[2], v, sizeof v);
     return 1;
 }
 /* the runner's mode follows the row (checked at each advance) */
 static void spatial_mode(void) {
-    if (g_spatial == g_spatial_sent) return;
-    uint32_t w[8] = {(uint32_t)g_spatial};
+    int m = sp_mode();
+    if (m == g_spatial_sent) return;
+    uint32_t w[8] = {(uint32_t)m};
     ga_spatial(0, w);
-    g_spatial_sent = g_spatial;
+    g_spatial_sent = m;
 }
 /* SetMixBinVolumes(buffer, &channel->mixbins) was observed: the voice's direction with it */
 static void spatial_obs(uint32_t buffer, uint32_t mixbins) {
-    if (!g_spatial || !mixbins) return;
+    if (!mixbins || !sp_mode()) return;
     spatial_mode();
     uint32_t ch = mixbins - 0x24, c, w[8] = {0};
     uint32_t p = player_of(ch, 0, &c);
     if (!p || !spatial_words(p, ch, w)) w[1] = 0;
-    w[0] = (uint32_t)g_spatial;
+    w[0] = (uint32_t)sp_mode();
     ga_spatial(buffer, w);
 }
 
@@ -287,14 +322,14 @@ void ff_audio_restored(void) {
     uint32_t st = okp(DS_STATE, 4) ? rd32(DS_STATE, 0) : 0;
     if (okp(st, 0x68)) ga_listener(PTR(st + 0x38));
     g_spatial_sent = -1;
-    if (g_spatial) spatial_mode();
+    if (sp_mode()) spatial_mode();
     for (uint32_t v = SIM->ds_voices; v; v = *(const uint32_t*)PTR(v + 8)) {
         uint32_t ch, pairs[32], sw[8];
         uint32_t p = player_of(0, v, &ch);
         if (!p) continue;
         uint32_t n = bins(ch + 0x24, pairs);
         if (n) ga_bins(v, pairs, n);
-        if (g_spatial) {
+        if (sp_mode()) {
             if (!spatial_words(p, ch, sw)) sw[1] = 0;
             ga_spatial(v, sw);
         }

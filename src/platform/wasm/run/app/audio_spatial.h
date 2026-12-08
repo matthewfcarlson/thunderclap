@@ -18,6 +18,11 @@
 //      license, and ~40 operations a sample a voice instead of a 128-tap convolution per ear (docs/audio.md "Why a
 //      model").
 //   -> Speakers: the game's own power pan from the same direction, with the air and behind filter.
+//   -> (wsnd1) mode 3, the row at Original with a co-op local view on another player's Hulk: Speakers' pan with no
+//      filter (the game's own pan, from the picture's listener).
+// A voice's words with positional = 2 (co-op local views) carry its positional power from the local listener instead
+// of a ratio to the game's: its gain is then that power's root times the voice's volume (the game's bins, made from
+// the host's camera, may hold nothing: a sound past its max distance from it).
 // Parameters glide across each render call from the last words to the new (sub-blocks of 32 frames), so moving
 // sources and the listener's turns don't step. Nothing here reaches the module.
 #include <math.h>
@@ -29,6 +34,7 @@ enum { SP_SUB = 32, SP_DELAY = 64, SP_ER = 2048 };
 struct SpatialVoice {
     int on;                         // positional words received
     int init;                       // the current parameters hold a direction
+    int absolute;                   // (wsnd1) tratio / ratio is the positional power itself, not a ratio to the bins'
     float tdir[3], tdist, tratio;   // target (the last words)
     float dir[3], dist, ratio;      // current
     float dl[SP_DELAY];             // the filtered mono signal (headphones), for the pinna echoes
@@ -52,7 +58,7 @@ struct SpatialKnobs {
 };
 
 std::unordered_map<HulkVoice*, SpatialVoice*> s_sp;    // by the mirror's voice
-int s_sp_mode;                                  // 0 Original, 1 Headphones, 2 Speakers
+int s_sp_mode;                                  // 0 Original, 1 Headphones, 2 Speakers, 3 Original's pan (co-op)
 SpatialKnobs s_knob;
 bool s_knob_read;
 float s_er_ring[SP_ER];
@@ -120,8 +126,8 @@ void sub_params(const float* dir, float dist, float g, SubParams* p)
         fc *= 1.0f - s_knob.rear * back;
     if (fc < 300.0f)
         fc = 300.0f;
-    p->air = expf(-2.0f * 3.14159265f * fc / HULK_AUDIO_RATE);
-    if (s_sp_mode == 2) {       // Speakers: the game's power pan (x is its pan)
+    p->air = s_sp_mode == 3 ? 0.0f : expf(-2.0f * 3.14159265f * fc / HULK_AUDIO_RATE);
+    if (s_sp_mode >= 2) {       // Speakers (and mode 3): the game's power pan (x is its pan)
         float pan = x < -1 ? -1 : x > 1 ? 1 : x;
         p->gain[0] = g * sqrtf(0.5f - 0.5f * pan);
         p->gain[1] = g * sqrtf(0.5f + 0.5f * pan);
@@ -188,11 +194,13 @@ void voice_mono(HulkVoice* v, float* m, float* send, unsigned n)
     }
 }
 
-// a positional voice: power of its speaker bins (the positional part), centre / LFE (both sides, as voice_gains)
-void voice_parts(const HulkVoice* v, float* gp, float* gc)
+// a positional voice: power of its speaker bins (the positional part), centre / LFE (both sides, as voice_gains), and
+// its volume (headroom included)
+void voice_parts(const HulkVoice* v, float* gp, float* gc, float* gv)
 {
     float head = hulk_audio_mb_gain(-(int)v->headroom);
     float vol = hulk_audio_mb_gain(v->volume) * head;
+    *gv = vol;
     float p2 = 0, c = 0;
     for (unsigned i = 0; i < v->nbins; i++) {
         float g = hulk_audio_mb_gain(v->bins[i].volume) * vol;
@@ -376,11 +384,11 @@ void spatial_render(float* out, unsigned frames)
                 mix_voice(v, o, send, n);
                 continue;
             }
-            float gp, gc;
-            voice_parts(v, &gp, &gc);
+            float gp, gc, gv;
+            voice_parts(v, &gp, &gc, &gv);
             SDL_memset(s_mono, 0, n * sizeof(float));
             voice_mono(v, s_mono, send, n);
-            spatial_voice(s, s_mono, gp, gc, o, n);
+            spatial_voice(s, s_mono, s->absolute ? gv : gp, gc, o, n);
             s_sp_stat.voice_frames += n;
         }
         if (s_sp_mode == 1 && s_knob.er > 0)

@@ -161,13 +161,14 @@ void w2c_hulk_aud_release(struct w2c_hulk*, u32 voice)
     }
 }
 // (waudio1) a voice's spatial words W = {mode, positional, x, y, z (the listener's frame), distance, gain ratio}; voice 0:
-// the mode alone (0 Original: every voice as before)
+// the mode alone (0 Original: every voice as before; 3: Original's pan from a co-op local listener, wsnd1). Positional
+// 2 (wsnd1): the last word is the voice's positional power from the local listener, not a ratio
 void w2c_hulk_aud_spatial(struct w2c_hulk*, u32 voice, u32 words)
 {
     uint32_t w[8];
     memcpy(w, hulk_run_memory() + words, sizeof w);
     knobs();
-    int mode = w[0] <= 2 ? (int)w[0] : 0;
+    int mode = w[0] <= 3 ? (int)w[0] : 0;
     if (mode != s_sp_mode) {
         s_sp_mode = mode;
         for (auto& it : s_sp)             // (a change of mode starts every voice's filters afresh)
@@ -191,6 +192,10 @@ void w2c_hulk_aud_spatial(struct w2c_hulk*, u32 voice, u32 words)
         return;
     }
     s->on = 1;
+    if (s->absolute != (w[1] == 2)) {     // (wsnd1: the last word changed its meaning: no glide across it)
+        s->absolute = w[1] == 2;
+        s->init = s->primed = 0;
+    }
     float l = sqrtf(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
     if (l > 1e-3f) {
         s->tdir[0] = f[0] / l, s->tdir[1] = f[1] / l, s->tdir[2] = f[2] / l;

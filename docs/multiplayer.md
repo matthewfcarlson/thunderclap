@@ -849,7 +849,7 @@ same update on every instance because it depends only on game state.
 - **Skins and tints (6.5):** per-player skins done in section 20 (wskin1); the tint of a forced skin's extra copies
   too (wskin2: the runner draws an extra Hulk who wears player 0's skin with a tint of his own, knowing his draws by
   their bone matrices).
-- **One-player notions left:** the HUD, rumble and audio listener follow the main actor (P0) on every instance (the minimap is each peer's own since section 25);
+- **One-player notions left:** the HUD, rumble and audio listener follow the main actor (P0) on every instance (the minimap is each peer's own since section 25; a guest's mix is made from his own camera since wsnd1, section 26);
   attack tokens and the scripts' known-player positions mean the main actor; traversal.c's charge sprint follows one
   character (two players sprinting at once share its state).
 - **Heap:** each extra Hulk is a full CCharacter and its components on the game heap; the cost on a full city level is
@@ -1980,6 +1980,31 @@ path of a thrown prop on a character is not traced), so no filter was added.
   snapshot); the guest has no on-screen notice either.
 - **Not landed:** the guest's own HUD (still section 27's findings), "Waiting for host" on Mission Success / pause screens and
   a guest vote (no text overlay and no protocol message for it), the resync offer.
+
+**wsnd1 (2026-12-07): a guest's hits made no sound.** User report (online co-op, Linux guest, cf40741): hitting things as
+the guest made no sound on his screen. Measured (coop:7600:2, the guest punching near the host, then 55 and 75 units away,
+a voice log of every DirectSound Play with its emitter's place, jobs 115801-115822): on both peers 714 voices started at the
+host's Hulk and none at the guest's, near or far. The cause is the simulation's voice manager (CSoundVoiceManager): each
+sound object's distance is measured from the "hulk" object (the main actor, 0x001f42d0), the voice update 0x001f5c20
+sorts by it and starts a voice only under the type's distance (0x004c7e10: 5000, 200, 100, 75, 50, 25 for types 1..6) and
+while the type's count lasts (0x004c7dfc: 2, 12, 10, 10, 10, 1). Every Hulk's object is type 1 (the "hulk" template,
+0x001ed320), so the host's two voices held type 1's whole count and the guest's object never got one (2 bindings
+requested, 0 voices at 6.9 units); props and debris near a far guest lost type 5's 50 units and count to those near the
+host; and footsteps (0x001ed0b0) run for the main actor only. Fix (coop.c, entry hooks, game state, every peer alike; one
+Hulk passes straight through): an object's distance is to the nearest Hulk; during the voice update type 1's count is the
+original's times the Hulks in play; footsteps for every Hulk. The guest's own voices then started at his place on both
+peers, near and 82 units away (115835: 66 / 59 / 84 in the near, middle and far phases), and his steps while walking (110,
+before 0, 115843). The mix: the game's volumes are the host camera's (game state), so a guest 85 units away still heard his
+blows at -38 to -100 dB; the guest's runner now makes each positional voice's power from his own camera (docs/audio.md
+"Co-op"; -9 dB there). Gates (app build 115864, control 115863 at HEAD): play3:30000 records identical to the control's (gate
+0, 115867); coop:9000:2, coop-sprint:9000:2 (115864), coop-sprint:12000:3 (115868; its first run, in 115864, had guest 2
+never join and the wrong-peer-key peer refused as "repeated request", a harness timing failure, no desync) and coop:4000:2
+with `HULK_COOP_MISPREDICT=7` (115870): every tag agreeing. Local views 0 / 1 in a play3 replay with `dev_coop_local=2
+HULK_COOP_FROM=38000` to 44,000: the two records part at 38,372 (rng, then hulk), and HEAD's do at the same frames (115879 /
+115880), so that check is not view-identical in this setup today (open); the candidate's view-0 records differ from HEAD's
+in the sound and particle tags only, from 37,953 (the extra Hulk's sounds), every gameplay tag equal (115871).
+Open: whether the host hears the guest (his mix is his own camera's; the guest's voices now start on every peer, so a host
+near enough hears them); the reverb send and centre / LFE of a guest's voices stay the host camera's.
 
 ## 27. Partner damage filter and the guest's HUD (waudit3, 2026-12-02)
 
