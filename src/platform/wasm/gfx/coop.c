@@ -1453,6 +1453,13 @@ int hulk_coop_nearest_hulk(const float* pos, float* out) {
     memcpy(out, g_co.h_pos[best], 12);
     return 1;
 }
+/* (wroll4) Hulk K's (0..) place at the last update's end, from game state; 0 when he is not in play (netplay.c: how
+ * far a rollback's correction moved each Hulk) */
+int hulk_wasm_coop_hulk_pos(int k, float* out) {
+    if (k < 0 || k >= MAXP || !g_co.h_ok[k]) return 0;
+    memcpy(out, g_co.h_pos[k], 12);
+    return 1;
+}
 /* (wdesync5) co-op Hulk K's (1..) place at the last update's end, from game state; 0 when he is not in play
  * (tutorial_skip.c: any Hulk walking into the star ends the mission) */
 int hulk_wasm_coop_extra_hulk_pos(int k, float* out) {

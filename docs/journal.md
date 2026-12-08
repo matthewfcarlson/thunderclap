@@ -5074,3 +5074,23 @@ queue shots, the player's settings, TAA, 1280x960):
   level's load screen takes a START before the pause does (scripts that pressed START once stayed in gameplay). 115994:
   both peers log the same snapshots and Y toggles, hashes agree to 9,480; the seed's slot owned no move, so the mapping
   was the identity there.
+
+## 2026-12-07 wroll4: a five-second rollback window
+
+- The user asked for rollback over "a few seconds rather than a few frames". The window is 150 frames (5 s) by default
+  (`HULK_COOP_WINDOW` 1..300), docs/multiplayer.md §30.
+- Cost measured with HULK_ROLLDEEP: 1.4-1.5 ms a resimulated frame on play3 (2.1 with Metal in play4's c02m01 fights),
+  ring peaks 63 / 85 / 135 MB at 90 / 150 / 300 frames; keyframes older than the settled frame are now let go, so steady
+  play pays little (26 MB at a co-op session's end, 55 MB at most with 1-4 s gaps, 116008). A 4 s gap's 120-frame rollback took ~0.2 s (picture held) in paced Metal co-op; a handheld
+  is estimated at ~0.6-0.8 s.
+- Found on the way: a dead link froze the remote's T_SYNC frame and the frame-advantage throttle halved the game's speed
+  for the whole outage; the catch-up after a gap went one datagram a round trip (5-9 rollbacks instead of one); the
+  module's digest table (128) would have dropped desync checks silently past a 128-frame window.
+- Predictors for long gaps compared on play3's and play4's recorded input and in bot co-op: repeating the last pad
+  holds buttons the player let go (21-39 phantom button frames over a 3-5 s gap; `decay:15` cuts them to 2), but in
+  the game `last` gave the smallest corrections (first rollback of each 2 s gap: 8.9 units mean against 12.8 / 15.3)
+  and on play4 needs no rollback in half the gaps (A held for seconds): `last` stays the default, `decay:15` is a
+  knob to try with real players.
+- Remote Hulks snap 10-30 units when a 2-4 s gap is corrected; shallow rollbacks move them ~0.1.
+- The resync test's verdict still fails on HEAD too (115962): every hash agrees.
+

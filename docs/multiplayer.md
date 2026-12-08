@@ -1729,8 +1729,8 @@ tick paces a tick without drawing (the picture stays on the last frame shown) an
 new timeline as it is played. Saves are not suppressed: a frame that saves is not predicted, and a resimulated frame
 that writes writes the corrected timeline's bytes.
 
-**Limits and throttle.** A peer never plays more than `HULK_COOP_WINDOW` (30) frames past the newest confirmed set:
-beyond that it stalls. Each peer sends its newest frame and its own advantage every 15 ms (`T_SYNC`, protocol 4);
+**Limits and throttle.** A peer never plays more than `HULK_COOP_WINDOW` (30; 150 since wroll4, section 30) frames past
+the newest confirmed set: beyond that it stalls. Each peer sends its newest frame and its own advantage every 15 ms (`T_SYNC`, protocol 4);
 the frame advantage over the slowest remote is GGPO's ((our lead over what it last said) - (its lead over us)) / 2,
 which the latency cancels out of; while its average is over a frame the peer waits (at most 34 ms a frame,
 `HULK_COOP_THROTTLE_MS`), so neither side runs ahead and pushes the other into deeper rollbacks.
@@ -2272,3 +2272,192 @@ none differ). With a rendered guest (`gles` on swiftshader, host on Metal) the e
 watchdog drops it (`HULK_COOP_STALL_MS=200000` keeps it, with rollbacks of 17-32 frames): a rendered emulator soak needs a
 GPU-backed AVD. Not exercised on the emulator: touch (none: gamepad only), a real controller (the bot's pad bytes replace it),
 audio (`-no-audio`, `SDL_AUDIO_DRIVER dummy`), the device's thermal and CPU speed.
+
+## 30. A five-second window (wroll4, 2026-12-07)
+
+The user (12-07): "Can we support farther roll back? A few seconds rather than a few frames." Until now a peer predicted
+at most 30 frames (1 s) past the newest confirmed set and then stalled; a real session (a Bazzite guest over a TURN
+relay, ~1,650 rollbacks, mostly 2 deep) stalled 16 times for ~9 s in all, once for ~3.5 s. The simulation runs at 30
+updates a second at every display rate (60/120 fps are interpolated presents, D228a), so the window is in updates:
+**150 frames, 5 s, is the default now** (`HULK_COOP_WINDOW=1..300` overrides it), and a dead link of up to 5 s plays on
+and is corrected when it comes back.
+
+### 30.1 What a longer window costs (measured)
+
+`HULK_ROLLDEEP` at every frame end of its windows (the app, null renderer unless said; studio/mac2), all identical:
+
+| depth D | run | rollbacks | resimulation, a frame (saves included) | slowest rollback | ring peak (state 54-58 MB) |
+|---|---|---|---|---|---|
+| 90 | play3 10,000-10,600 (115930) | 601 | 1.46 ms | 274 ms | 62.9 MB |
+| 150 | play3 10,000-10,600 + 17,300-17,450 (a room load; 115931) | 752 | 1.52 ms | 399 ms (the load) | 85.0 MB |
+| 300 | play3 10,000-10,500 (115932) | 501 | 1.42 ms | 677 ms | 135.0 MB |
+| 150 | play4 with Metal: 60,000-60,300, 70,000-70,300, 80,000-80,300, 88,000-88,300 (outskirts, c02m01's fights; 115933) | 1,204 | 2.07 ms | 450 ms | 106.6 MB |
+
+(play4's first segment replays only with Metal past 64,475, so its deep test ran in a Metal replay; its records stayed
+play4.self.ckref's, `records_ok`.) Memory is not the limit: the ring holds the keyframes back to the oldest unsettled
+frame only (below), so steady play pays little and a long gap up to ~85-135 MB while it is open (the final build's
+co-op run with Remastered On and 1/2.5/4 s gaps, 116008: 26 MB at the session's end, 55 MB at most; the stats line
+prints both). The sets, pads and digests are small; `kRing` (8,192) was always enough.
+
+Time is the cost: a rollback of d frames is d x ~1.5-2.1 ms of resimulation on a Mac (more where the frames cross a
+load). Estimates for the slower targets with section 21.5's factors (Z2 Extreme ~1.6x measured, Deck / Android
+handhelds ~2.5x guessed):
+
+| a gap of | frames played again | studio / mac2 | Z2 Extreme | Deck / Android handheld |
+|---|---|---|---|---|
+| 1 s | 30 | ~60 ms | ~100 ms | ~150 ms |
+| 2.5 s | 75 | ~150 ms | ~240 ms | ~380 ms |
+| 4 s | 120 | ~250 ms | ~400 ms | ~620 ms |
+| 5 s (the window) | 150 | ~310 ms | ~500 ms | ~780 ms |
+
+Played-again frames never render, so the picture is held on the last frame shown while they run: the per-tick budget
+`HULK_COOP_RESIM_MS` (wroll3's, 20 ms) is **28 ms** now, of a 33 ms tick (nothing else needs the tick while the picture
+is held; the window still gets its pace and events every tick). In the paced Metal co-op runs below a 4 s gap's
+120-frame rollback took 193-236 ms over 7-8 ticks: the picture holds ~0.2 s on a Mac, an estimated ~0.6-0.8 s on a
+handheld, once, after a gap that before stalled play for all but its first second. Showing the frames as they are played
+again was considered and left out: it would rewind the local player's own Hulk by the gap's length and fast-forward it,
+which reads worse than a held frame and a snap (GGPO-style games hold too).
+
+### 30.2 What changed
+
+- **Window** (run/app/netplay.cpp): `kWindow` 150, `kMaxWindow` 300; the record of played sets (`played[]`, `part[]`)
+  is 512 frames (`kPlay`, 64 before), the host's held guest digests 512 (`kGhash`). The rollback depth histogram has
+  33-64, 65-128 and 129+ buckets and the deepest rollback.
+- **The ring** (gfx/netplay.c, host/ring.c): 64 keyframe slots (10 before), and after each keyframe the ones older than
+  the newest keyframe at or before the newest settled frame are let go (`ff_ring_forget_before`): a rollback never goes
+  back past a settled frame. The digests kept by frame (`g_dig`, `g_tags`) are 512 (128 before; an overwritten digest
+  was silently never sent: `rollbacks:` lines now say `digests lost N`, 0 in every run). `HULK_ROLLDEEP` takes D up to 511.
+- **A stale frame advantage** (`advantage()`): a T_SYNC older than 100 ms (they come every 15 ms) counts the remote on at
+  30 frames a second from its arrival. Before, a dead link froze the remote's frame where it was, the advantage grew a
+  frame a frame, and the throttle (34 ms a frame) halved this game's speed for the whole outage. A frozen game's network
+  thread still sends T_SYNC (`HULK_COOP_FREEZE`, the matrix's `freeze` cells), so it is still throttled against.
+  `HULK_COOP_SYNC_STALE=0` gives the old rule.
+- **Catching up after a gap**: pads (guest), sets and partial sets (host) went one datagram a send from the peer's
+  acknowledgement, so a 150-frame backlog would take 5-9 round trips (by construction: 32 pads / 18 sets a datagram) and
+  as many rollbacks. A backlog past one datagram now
+  goes as a burst of datagrams covering it (at most `kMaxWindow` frames), at most once a round trip (100 ms at least).
+  The wire format is unchanged (every datagram already carried its first frame): no protocol bump.
+- **Predictions for long gaps** (`HULK_COOP_PREDICT=last|decay|release[:N]`, 30.3): `last` (wroll3's) stays the default.
+- **Corrections measured** (gfx/netplay.c, coop.c `hulk_wasm_coop_hulk_pos`): each rollback compares every remote
+  Hulk's place at the frontier before the restore with his place once the frames are played again (`rollback at frame
+  F: ... remote Hulks moved X` at HULK_COOP_LOG=2) and `corrections` lines give count, mean, largest and over-a-unit
+  by depth.
+- **Test knob**: `HULK_COOP_SHIM=...,blackout=FRAME/MS` (repeatable, up to 8): from this peer's frame FRAME nothing it
+  sends gets through for MS (a dead link, both games still playing). With every peer given the same list both
+  directions die together.
+
+### 30.3 Predicting a long gap
+
+wroll3's guess repeats each remote player's last known pad. Over a second that is right about half the time; over
+several it holds an attack, a jump or a run the player let go of. Three policies (the guess is a pure function of the
+known pad and its age, so a frame is played again only when real input differs; each peer guesses for itself and only
+confirmed sets settle frames, so a guess cannot desync):
+
+- `last`: the pad again (wroll3).
+- `decay:N`: the pad for N frames, then its buttons released (sticks held) for N more, then the sticks centred.
+- `release:N`: buttons released at once, sticks held for N frames, then centred.
+(The Co-op Skin bits of the buttons word are kept.)
+
+**Offline, on recorded players** (`build/wroll4/bench/predict.py`: play4's live segment, 34,954 frames at 2.1 polls a
+frame; play3, the xemu recording; sticks quantised as sessions do; a gap of L frames started at every 7th frame with a
+stick or button in use): the share of gaps needing a rollback, its mean depth, the left stick's drift (|sum of stick
+error| over the gap, in frames of full-stick running) and phantom button frames (a button guessed held that the player
+did not hold):
+
+| gap | policy | play4: rollback / depth / drift / phantom | play3: rollback / depth / drift / phantom |
+|---|---|---|---|
+| 30 | last | 48% / 28 / 7.4 / 5.3 | 87% / 27 / 8.8 / 6.1 |
+| 30 | decay:15 | 100% / 21 / 7.4 / 2.0 | 87% / 27 / 8.8 / 2.8 |
+| 30 | release:15 | 100% / 30 / 7.0 / 0.0 | 100% / 26 / 4.9 / 0.0 |
+| 90 | last | 49% / 86 / 25.6 / 21.4 | 97% / 81 / 27.9 / 21.2 |
+| 90 | decay:15 | 100% / 81 / 19.5 / 2.0 | 100% / 83 / 10.1 / 2.7 |
+| 90 | release:15 | 100% / 90 / 21.7 / 0.0 | 100% / 86 / 8.5 / 0.0 |
+| 150 | last | 51% / 142 / 44.2 / 39.4 | 100% / 138 / 47.2 / 36.9 |
+| 150 | decay:15 | 100% / 141 / 32.7 / 2.0 | 100% / 143 / 12.8 / 2.7 |
+| 150 | release:15 | 100% / 150 / 35.4 / 0.0 | 100% / 146 / 12.2 / 0.0 |
+
+On play3 nearly every gap needs a rollback whatever is guessed. On play4 `last` needs none in about half the gaps,
+while `decay` and `release` need one in all of them: half of play4's sampled gaps are the pad `A held at full
+pressure, nothing else` unchanged for 3+ s (1,815 of 3,586; whether the player rested a finger on A or the pad
+reported it, a guess that lets go of a held button is then wrong at once). `decay:15` equals `last` for gaps up to
+half a second, but from there on it makes every gap a rollback where `last` was often right. On long gaps it cuts the
+phantom actions from 21-39 frames to 2 and the drift by a quarter (play4) to two thirds (play3). `release` removes
+phantom buttons altogether but changes short gaps too (a held block or charge mispredicted at once).
+
+**In the game** (paced Metal co-op, `coop:5200:2`, bots on both peers, eight 2 s blackouts from frame 2,400 every 300
+frames; the remote Hulk's move at the correction, rollbacks 33-64 deep, i.e. each gap's, guest / host):
+
+| policy | job | gaps' corrections: count, mean, largest (units) | shallow (1-16) mean | stalls |
+|---|---|---|---|---|
+| last | 115953 | 14, 4.4, 15.1 / 8, 10.4, 31.9 | 0.07-0.13 | 45 / 40 ms |
+| decay:15 | 115954 | 12, 11.3, 30.3 / 8, 11.9, 23.5 | 0.07-0.20 | 0 / 0 |
+| release:15 | 115955 | 12, 9.7, 16.5 / 8, 17.2, 38.9 | 0.05-0.16 | 63 / 29 ms |
+
+Those buckets also hold each gap's follow-up rollbacks (the rest of the gap's pads arriving a round trip later).
+Taking only the first rollback of each gap (16 a policy, both peers): `last` moved the remote Hulk 8.9 units on
+average (median 8.3, largest 31.9), `decay:15` 12.8 (11.1, 29.2), `release:15` 15.3 (14.2, 38.9). The bot holds a stick
+almost all the time and runs between waypoints, which `last` guesses well and a decay to centre does not; the recorded
+players stop, turn and let go more, which is where `decay` wins offline. **`last` stays the default**: it has the
+smallest correction in the game, and on play4 it needs no rollback at all in half the gaps. `decay:15` is the policy to
+try with real players (`HULK_COOP_PREDICT=decay:15`; compare the `corrections` lines, which print at the session's
+end and every 200 rollbacks).
+
+### 30.4 Gates and runs
+
+The measurements ran on builds 115927 / 115942 (HEAD 5bb42d351 plus this change, `decay:15` as their default
+predictor; control 115926). The final build is 116002 (on 1646ab0b1, `last` the default, the ring's size in the stats
+line; control 116003, HEAD):
+
+- play3:30000 records identical to the control, gate 0 (115929, on the first build 115927; RESIM_MS's default and the
+  predictor default changed only co-op code after it). 115942: identical (115988). The final build 116002: play3:30000 records identical to 116003, gate 0 (116005); a
+  paced Metal co-op run with Remastered On (doubled heaps), the 1/2.5/4 s blackouts and the default predictor (116008):
+  no stall, deepest rollback 96 in 137 ms over 5 ticks (longest tick 32 ms), no DESYNC, digests lost 0;
+  null `coop:9000:2` MISPREDICT=7 with 60 ms + 20 jitter + 3% loss and 1.5 / 3 s blackouts (116006): deepest 150, no
+  DESYNC; `coop-matrix:9000` quick, loss, rejoin, freeze, freeze-drop and three all ok (116007).
+- Deep tests at 90/150/300 (play3) and 150 (play4, Metal): above, all identical.
+- Paced Metal co-op, `coop:6000:2`, bots on both peers, shim 40 ms + 10 jitter + 1% loss and blackouts of 1, 2.5 and
+  4 s at frames 2,600, 3,400 and 4,500 (115942 for both, the "old" run with `HULK_COOP_WINDOW=30 HULK_COOP_SYNC_STALE=0
+  HULK_COOP_PREDICT=last HULK_COOP_RESIM_MS=20`):
+
+  | | old (115944) | new (115945) |
+  |---|---|---|
+  | stalls over 300 ms | guest 1,131 ms at 3,428; host 2,429 ms at 4,531 | none |
+  | stalls in all (host / guest) | 2,676 / 1,307 ms | 47 / 171 ms |
+  | deepest rollback (host / guest) | 30 / 27 | 119 / 120 |
+  | the 4 s gap's rollback | (stalled) | 119-120 frames in 193-207 ms, 7 ticks |
+  | remote Hulk moved by the correction, 65-128 deep | | mean 9.4 / 14.9 units, largest 16.3 |
+  | DESYNC | none | none |
+
+  `coop:7000:3` (guest 2 leaves at 4,000), the same shim: old (115949) stalled 1,466-1,479 ms at 1,912 (host and guest
+  1) and 1,356 ms at 3,428 (guest 2), deepest 30; new (115948) only the join's 909 ms wait for its set on the host,
+  deepest 121, corrections of the 65-128-deep rollbacks 10-18 units on average; no DESYNC in either.
+- Predictor runs (30.3): 115953-115955, no stall over 63 ms, no DESYNC.
+- Null co-op (unpaced, ~130 frames/s, so a blackout in ms is ~4x as many frames): `coop:12000:3` MISPREDICT=5 under
+  80 ms + 40 jitter + 8% loss (115956): 2,164 rollbacks, deepest 153, no DESYNC; `coop:12000:2` MISPREDICT=7, bots,
+  blackouts 1.5/3/4 s (115957): deepest 154, no DESYNC, digests lost 0.
+- Matrix (null): `coop-matrix:9000:quick,loss,rejoin,freeze,freeze-drop,three` all ok (115959): on-on, off-off,
+  on-off, off-on, three-mixed, refuse-on-off, loss, rejoin, freeze, freeze-drop, three.
+- The resync test (`HULK_COOP_TEST_RESYNC=1`) fails its verdict on this build (115960) as on HEAD (115962, and 115859
+  before): every hash agrees before the drop and after the restore; the verdict is the harness's (wguest2's open item).
+
+### 30.5 What a deep correction looks like
+
+A remote Hulk who kept running during a 2.5-4 s gap is corrected by up to ~15-30 units in one frame when the gap
+closes (bots run most of the time; table above): he jumps to where he really is, and enemies he was fighting jump
+with him. Shallow rollbacks (the 1-16 deep ones that are all of normal play) move him 0.1 units on average. That snap
+is the price of playing on; the alternative was the stall. Smoothing it (drawing the remote Hulk eased from his old
+place over a few frames, picture only) is a runner pass that was not built.
+
+### 30.6 Open
+
+- Measured on Macs only: the handheld numbers are section 21.5's guesses x the measured per-frame cost. Run a co-op
+  session with a blackout on the Deck / Ally / an Android handheld when one is available.
+- A gap that spans a load or the menus stalls as before (those frames are never predicted).
+- Easing the remote Hulks' snap (30.5).
+- A peer whose game hangs while its network thread still answers (the matrix's `freeze`) is now played ahead of for up
+  to 150 frames (at about half speed under the throttle, ~10 s) before the others stall and the 15 s stall watchdog
+  starts: such a peer is dropped ~10 s later than before (`freeze-drop` still passes: its watchdog is shortened).
+- The "old" co-op runs are this build with wroll3's knobs (`HULK_COOP_WINDOW=30 HULK_COOP_SYNC_STALE=0
+  HULK_COOP_PREDICT=last HULK_COOP_RESIM_MS=20`): they still have the burst sends.
+- Not run: a blackout at 60/120 fps (the window is in updates at every display rate, D228a, so nothing changes there
+  by design).

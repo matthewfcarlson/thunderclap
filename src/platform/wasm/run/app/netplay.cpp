@@ -39,8 +39,10 @@
 // queue of MS, 50: wnet3), HULK_COOP_RELAY=PORT (run a local TURN relay in this process:
 // tests), HULK_COOP_FREEZE=FRAME:MS (wmatrix1, tests: this game's thread sleeps MS once at that frame; its network
 // thread keeps answering pings), HULK_COOP_LOG=1|2, HULK_COOP_TMP=DIR; rollback (wroll3): HULK_COOP_ROLLBACK=0|1, HULK_COOP_INPUT_DELAY=0|1,
-// HULK_COOP_WINDOW=N (1..30), HULK_COOP_THROTTLE_MS=N (34: the longest wait a frame), HULK_COOP_MISPREDICT=N
-// (every Nth predicted frame wrong on purpose); the module's HULK_COOP_RESIM_MS=N (20: frames played again a tick);
+// HULK_COOP_WINDOW=N (1..300, wroll4; 30 before), HULK_COOP_PREDICT=last|decay|release[:N] (wroll4: how a missing
+// remote pad is guessed), HULK_COOP_THROTTLE_MS=N (34: the longest wait a frame), HULK_COOP_MISPREDICT=N
+// (every Nth predicted frame wrong on purpose); HULK_COOP_SHIM's blackout=FRAME/MS (wroll4: nothing this peer sends
+// gets through for MS from its frame FRAME; repeatable); the module's HULK_COOP_RESIM_MS=N (28 since wroll4, 20 before: ms of playing again a tick);
 // HULK_COOP_PARTIAL=0 (wnet3: no partial sets: the host relays none, a guest predicts from complete ones only),
 // HULK_COOP_MISPREDICT_APART=1 (wnet3: each remote slot spoilt at frames of its own).
 #include <ctype.h>
@@ -111,7 +113,11 @@ constexpr u32 kProto = 6;                 // (2: the hello and welcome carry MAC
                                           //  6: the hello carries the guest's boot config, wmatrix1)
 constexpr u32 kAckBits = 256;            // chunks a SNAPACK's window reports
 constexpr u32 kRing = 8192;               // updates kept (sets, inputs, hashes)
-constexpr u32 kPlay = 64;                 // (wroll3) the sets this peer played, by frame: the rollback's record
+constexpr u32 kPlay = 512;                // (wroll3) the sets this peer played, by frame: the rollback's record
+                                          //  (64 until wroll4's longer window)
+constexpr u32 kMaxWindow = 300;          // (wroll4) HULK_COOP_WINDOW's ceiling (10 s at 30 updates a second)
+constexpr u32 kWindow = 150;             // (wroll4) the default window: docs/multiplayer.md §30
+constexpr u32 kGhash = 512;              // host: a guest's digests held until ours (by frame)
 constexpr int kMaxGuests = 2;
 constexpr u32 kMaxJoinBytes = 1u << 30;      // (waudit1) the largest join state or package a guest allocates (the game's is ~50-100 MB)
 constexpr size_t kChunk = 1100;           // one datagram's share of the join's state
@@ -168,6 +174,11 @@ struct Shim {
     double reorder = 0, reorder_ms = 120, dup = 0;      // (wmatrix1) % of datagrams held reorder_ms longer (arrive after later ones), % sent twice
     double rate = 0, queue = 50, busy = 0;  // (wnet3) a bottleneck: bytes a millisecond (0: none), its queue in ms, drop-tail
     uint64_t queued_drops = 0;
+    // (wroll4) blackouts: from this peer's frame f[i], nothing it sends gets through for ms[i] (a dead link: a Wi-Fi
+    // or relay hiccup, both games still playing)
+    u32 bo_f[8] = {}, bo_n = 0, bo_i = 0;
+    double bo_ms[8] = {}, bo_until = 0;
+    uint64_t bo_drops = 0;
     double rnd() {          // xorshift64*: seeded, so a test's impairment is the same run to run
         s ^= s >> 12, s ^= s << 25, s ^= s >> 27;
         return (double)((s * 0x2545f4914f6cdd1dull) >> 11) / 9007199254740992.0;
@@ -224,16 +235,19 @@ struct Peer {
     u32 left_at = 0;                       // first update without it
     Transfer xfer;
     double last_set_send = 0;
+    double last_set_burst = 0;             // host: (wroll4) the last burst of a backlog of sets
+    double last_part_burst = 0;            // host: (wroll4) the same for partial sets
     double last_part_send = 0;             // host: (wnet3) T_PART to this guest
     bool part_dirty = false;               // host: a pad this guest may lack arrived since
     std::string refuse;
     // (wroll3) the frame advantage: this peer's newest frame and its own advantage over us, as it last said (T_SYNC)
     u32 sync_frame = 0;
     double last_sync = 0;
+    double sync_at = 0;                    // (wroll4) when that T_SYNC arrived
     int32_t sync_adv = 0;
     bool synced = false;
-    uint64_t ghash[64];                    // host: this guest's state hashes not yet compared (ours came later)
-    u32 ghash_u[64];
+    uint64_t ghash[kGhash];                // host: this guest's state hashes not yet compared (ours came later)
+    u32 ghash_u[kGhash];
 };
 
 // ------------------------------------------------------------------------------------------------ the session
@@ -317,7 +331,11 @@ struct State {
     double adv_avg = 0;                    // the frame advantage over the slowest remote (frames, averaged)
     uint64_t n_frames = 0, n_predicted = 0, n_stalls = 0, n_rollbacks = 0, n_throttles = 0, n_mispredict = 0;
     double stall_ms = 0, throttle_ms = 0, last_stats = 0;
-    uint64_t depth_hist[8] = {};           // rollbacks by depth: 1, 2, 3-4, 5-8, 9-16, 17-32, 33+
+    uint64_t depth_hist[10] = {};          // rollbacks by depth: 1, 2, 3-4, 5-8, 9-16, 17-32, 33-64, 65-128, 129+
+    u32 deepest = 0;                       // (wroll4) the deepest rollback
+    int predict = 0;                       // (wroll4) HULK_COOP_PREDICT: 0 last (the default), 1 decay, 2 release
+    u32 predict_n = 15;                    // (wroll4) its N (frames)
+    bool sync_extrapolate = true;          // (wroll4) HULK_COOP_SYNC_STALE=0: a stale T_SYNC is taken as it is
     // (wnet3, protocol 5) partial sets: the host relays every pad of a set not yet complete as it has it (T_PART),
     // so a guest predicts only the pads nobody has yet; the confirmed set still settles a frame
     bool partial = true;                   // HULK_COOP_PARTIAL=0: complete sets only (protocol 4's relay)
@@ -349,8 +367,16 @@ void raw_send(Peer* p, const std::vector<uint8_t>& d) {
 // (with S->mu held)
 void send_pkt(Peer* p, const std::vector<uint8_t>& d) {
     if (!S->shim.on) return raw_send(p, d);
-    if (S->shim.rnd() * 100 < S->shim.loss) return;
     double now = now_ms(), at = now;
+    if (S->shim.bo_i < S->shim.bo_n && S->f_now >= S->shim.bo_f[S->shim.bo_i]) {     // (wroll4) a blackout begins
+        SAY("impairment: blackout at frame %u for %.0f ms", S->f_now, S->shim.bo_ms[S->shim.bo_i]);
+        S->shim.bo_until = now + S->shim.bo_ms[S->shim.bo_i++];
+    }
+    if (now < S->shim.bo_until) {
+        S->shim.bo_drops++;
+        return;
+    }
+    if (S->shim.rnd() * 100 < S->shim.loss) return;
     if (S->shim.rate > 0) {           // (wnet3) a link of `rate`: datagrams wait their turn; past `queue` ms they drop
         double start = std::max(now, S->shim.busy);
         if (start - now > S->shim.queue) {
@@ -430,7 +456,7 @@ Peer* new_peer(int slot, int gen) {
     Peer* p = new Peer();
     p->slot = slot, p->gen = gen;
     for (u32 i = 0; i < kRing; i++) p->in_u[i] = ~0u;
-    for (u32 i = 0; i < 64; i++) p->ghash_u[i] = ~0u;
+    for (u32 i = 0; i < kGhash; i++) p->ghash_u[i] = ~0u;
     juice_config_t c;
     memset(&c, 0, sizeof c);
     c.concurrency_mode = JUICE_CONCURRENCY_MODE_POLL;
@@ -727,7 +753,7 @@ void compare_hash(Peer* p, u32 u, uint64_t h) {
         p->hello_at = now_ms();
         p->xfer = Transfer();
         for (u32 i = 0; i < kRing; i++) p->in_u[i] = ~0u;
-        for (u32 i = 0; i < 64; i++) p->ghash_u[i] = ~0u;
+        for (u32 i = 0; i < kGhash; i++) p->ghash_u[i] = ~0u;
         S->n_resyncs++;
         hulk_status_notice("Partner out of sync - resyncing", 6000);
         return;
@@ -751,6 +777,7 @@ void handle(Peer* p, const uint8_t* d, size_t n) {
     if (t == T_SYNC && n >= 8) {           // (protocol 4) the peer's newest frame and its advantage over us
         p->sync_frame = get32(q);
         p->sync_adv = (int32_t)get32(q + 4);
+        p->sync_at = now_ms();
         p->synced = true;
         return;
     }
@@ -869,8 +896,8 @@ void handle(Peer* p, const uint8_t* d, size_t n) {
             u32 u = get32(q);
             uint64_t h = get64(q + 4);
             if (S->hash_u[u % kRing] != u) {            // (ours not taken yet: with rollback the host settles a
-                p->ghash[u % 64] = h;                    // frame when it has played it with its confirmed set,
-                p->ghash_u[u % 64] = u;                  // which can be after the guest did)
+                p->ghash[u % kGhash] = h;                // frame when it has played it with its confirmed set,
+                p->ghash_u[u % kGhash] = u;              // which can be after the guest did)
                 return;
             }
             compare_hash(p, u, h);
@@ -1004,20 +1031,32 @@ void send_set_packets(Peer* g, bool force) {
     double now = now_ms();
     if (!force && now - g->last_set_send < 15) return;
     g->last_set_send = now;
-    auto r = pkt(T_SET);
-    put32(r, g->in_next);
-    put32(r, from);
-    u32 k = 0;
-    std::vector<uint8_t> body;
-    for (u32 u = from; S->session && u <= S->last_final && k < 18; u++, k++) {
-        const SetRec& s = S->sets[u % kRing];
-        if (s.u != u) break;
-        body.push_back((uint8_t)s.mask);
-        for (int j = 0; j < 3; j++) body.insert(body.end(), s.pads[j].b, s.pads[j].b + 18);
+    // (wroll4) a backlog past one datagram (after a dead link: up to the window's worth) goes as a burst of datagrams,
+    // at most once a round trip (100 ms at least), so the guest's window opens in one round trip, not one per 18 sets
+    int bursts = 1;
+    if (S->session && S->last_final >= from + 18 && now - g->last_set_burst >= std::max(100.0, g->rtt)) {
+        bursts = (int)(kMaxWindow / 18) + 1;
+        g->last_set_burst = now;
     }
-    r.push_back((uint8_t)k);
-    r.insert(r.end(), body.begin(), body.end());
-    send_pkt(g, r);
+    for (int b = 0; b < bursts; b++) {
+        auto r = pkt(T_SET);
+        put32(r, g->in_next);
+        put32(r, from);
+        u32 k = 0;
+        std::vector<uint8_t> body;
+        for (u32 u = from; S->session && u <= S->last_final && k < 18; u++, k++) {
+            const SetRec& s = S->sets[u % kRing];
+            if (s.u != u) break;
+            body.push_back((uint8_t)s.mask);
+            for (int j = 0; j < 3; j++) body.insert(body.end(), s.pads[j].b, s.pads[j].b + 18);
+        }
+        if (b && !k) break;
+        r.push_back((uint8_t)k);
+        r.insert(r.end(), body.begin(), body.end());
+        send_pkt(g, r);
+        if (k < 18) break;
+        from += k;
+    }
 }
 // host (wnet3, protocol 5): the pads of the sets after the newest complete one, each as soon as the host has it, so a
 // guest learns the other players' pads one hop after they arrive here instead of when the set is complete (with three
@@ -1038,26 +1077,32 @@ void send_partials(Peer* g) {
         if (p->in_next > 0) to = std::max(to, p->in_next - 1);
     }
     if (to < from) return;
-    to = std::min(to, from + 15);
-    auto r = pkt(T_PART);
-    put32(r, from);
-    r.push_back((uint8_t)(to - from + 1));
-    for (u32 u = from; u <= to; u++) {
-        u32 mask = host_mask(u), known = 0;
-        Pad pads[3];
-        if (S->mine_u[u % kRing] == u) known |= 1, pads[0] = S->mine[u % kRing];
-        for (int k = 1; k <= kMaxGuests; k++) {
-            Peer* p = S->peers[k];
-            if (k == g->slot || !(mask >> k & 1)) continue;
-            if (u < p->start + S->delay) known |= 1u << k, pads[k] = kNeutral;
-            else if (p->in_u[u % kRing] == u) known |= 1u << k, pads[k] = p->in[u % kRing];
+    // (wroll4) a backlog past 16 frames goes as a burst of datagrams, at most once a round trip (100 ms at least)
+    u32 last = std::min(to, from + 15);
+    if (to > from + 15 && now - g->last_part_burst >= std::max(100.0, g->rtt))
+        last = std::min(to, from + kMaxWindow), g->last_part_burst = now;
+    for (; from <= last; from += 16) {
+        to = std::min(last, from + 15);
+        auto r = pkt(T_PART);
+        put32(r, from);
+        r.push_back((uint8_t)(to - from + 1));
+        for (u32 u = from; u <= to; u++) {
+            u32 mask = host_mask(u), known = 0;
+            Pad pads[3];
+            if (S->mine_u[u % kRing] == u) known |= 1, pads[0] = S->mine[u % kRing];
+            for (int k = 1; k <= kMaxGuests; k++) {
+                Peer* p = S->peers[k];
+                if (k == g->slot || !(mask >> k & 1)) continue;
+                if (u < p->start + S->delay) known |= 1u << k, pads[k] = kNeutral;
+                else if (p->in_u[u % kRing] == u) known |= 1u << k, pads[k] = p->in[u % kRing];
+            }
+            r.push_back((uint8_t)mask);
+            r.push_back((uint8_t)known);
+            for (int k = 0; k < 3; k++)
+                if (known >> k & 1) r.insert(r.end(), pads[k].b, pads[k].b + 18);
         }
-        r.push_back((uint8_t)mask);
-        r.push_back((uint8_t)known);
-        for (int k = 0; k < 3; k++)
-            if (known >> k & 1) r.insert(r.end(), pads[k].b, pads[k].b + 18);
+        send_pkt(g, r);
     }
-    send_pkt(g, r);
     g->part_dirty = false;
     g->last_part_send = now;
 }
@@ -1071,18 +1116,31 @@ void send_inputs(Peer* h, bool force) {
     while (S->sets[S->set_next % kRing].u == S->set_next) S->set_next++;
     u32 set_next = S->set_next;
     u32 from = std::max(S->mine_acked, S->guest_start + S->delay);
-    auto r = pkt(T_INPUT);
-    put32(r, set_next);
-    put32(r, from);
-    u32 k = 0;
-    std::vector<uint8_t> body;
-    for (u32 u = from; u <= S->mine_last && k < 32; u++, k++) {
-        if (S->mine_u[u % kRing] != u) break;
-        body.insert(body.end(), S->mine[u % kRing].b, S->mine[u % kRing].b + 18);
+    // (wroll4) a backlog past one datagram (after a dead link) goes as a burst, at most once a round trip (100 ms at
+    // least): the host has every pad one round trip after the link is back, not one round trip per 32 pads
+    static double last_burst;
+    int bursts = 1;
+    if (S->mine_last >= from + 32 && now - last_burst >= std::max(100.0, h->rtt)) {
+        bursts = (int)(kMaxWindow / 32) + 1;
+        last_burst = now;
     }
-    r.push_back((uint8_t)k);
-    r.insert(r.end(), body.begin(), body.end());
-    send_pkt(h, r);
+    for (int b = 0; b < bursts; b++) {
+        auto r = pkt(T_INPUT);
+        put32(r, set_next);
+        put32(r, from);
+        u32 k = 0;
+        std::vector<uint8_t> body;
+        for (u32 u = from; u <= S->mine_last && k < 32; u++, k++) {
+            if (S->mine_u[u % kRing] != u) break;
+            body.insert(body.end(), S->mine[u % kRing].b, S->mine[u % kRing].b + 18);
+        }
+        if (b && !k) break;
+        r.push_back((uint8_t)k);
+        r.insert(r.end(), body.begin(), body.end());
+        send_pkt(h, r);
+        if (k < 32) break;
+        from += k;
+    }
 }
 
 // host: the join's state, paced (with S->mu). A rate, not a window: datagrams leave at `rate` bytes a millisecond,
@@ -1670,6 +1728,12 @@ void parse_shim() {
         else if (!strncmp(p, "reorder=", 8)) S->shim.reorder = atof(p + 8);
         else if (!strncmp(p, "reorder_ms=", 11)) S->shim.reorder_ms = atof(p + 11);
         else if (!strncmp(p, "dup=", 4)) S->shim.dup = atof(p + 4);
+        else if (!strncmp(p, "blackout=", 9) && S->shim.bo_n < 8) {     // (wroll4) FRAME/MS
+            const char* m = strchr(p + 9, '/');
+            S->shim.bo_f[S->shim.bo_n] = (u32)atoi(p + 9);
+            S->shim.bo_ms[S->shim.bo_n] = m ? atof(m + 1) : 2000;
+            S->shim.bo_n++;
+        }
         p = strchr(p, ',');
         if (p) p++;
     }
@@ -1677,6 +1741,8 @@ void parse_shim() {
     if (S->shim.reorder > 0 || S->shim.dup > 0)
         SAY("impairment: %.1f%% reordered (+%.0f ms), %.1f%% duplicated", S->shim.reorder, S->shim.reorder_ms, S->shim.dup);
     if (S->shim.rate > 0) SAY("impairment: a %.0f KB/s link, %.0f ms of queue", S->shim.rate, S->shim.queue);
+    for (u32 i = 0; i < S->shim.bo_n; i++)
+        SAY("impairment: a blackout of %.0f ms from frame %u", S->shim.bo_ms[i], S->shim.bo_f[i]);
 }
 
 void fail(const char* fmt, ...) {          // (S->mu held or not: only the status words)
@@ -2117,7 +2183,16 @@ void init_once() {
     // (wroll3) prediction and rollback, on unless HULK_COOP_ROLLBACK=0; the local input delay 0 (1 as an option)
     S->rollback = env_int("HULK_COOP_ROLLBACK", 1) != 0;
     S->local_delay = (u32)std::min(std::max(env_int("HULK_COOP_INPUT_DELAY", 0), 0), 2);
-    S->window = (u32)std::min(std::max(env_int("HULK_COOP_WINDOW", 30), 1), 30);
+    S->window = (u32)std::min(std::max(env_int("HULK_COOP_WINDOW", (int)kWindow), 1), (int)kMaxWindow);
+    {   // (wroll4) HULK_COOP_PREDICT=last|decay|release[:N]
+        const char* e = getenv("HULK_COOP_PREDICT");
+        if (e && *e) {
+            S->predict = !strncmp(e, "decay", 5) ? 1 : !strncmp(e, "release", 7) ? 2 : 0;
+            const char* c = strchr(e, ':');
+            if (c) S->predict_n = (u32)std::max(atoi(c + 1), 1);
+        }
+    }
+    S->sync_extrapolate = env_int("HULK_COOP_SYNC_STALE", 1) != 0;
     // (HULK_COOP_MISPREDICT=N, not a HULK_NET_TEST value: a test's environment goes to every peer, the refused ones'
     // own HULK_NET_TEST included)
     S->mispredict = (u32)std::max(env_int("HULK_COOP_MISPREDICT", 0), 0);
@@ -2212,6 +2287,33 @@ void spoil(u32 u, int k, Pad& p) {
     p.b[11] ^= 0x60;
     p.b[13] ^= 0x20;
 }
+// (wroll4) a remote pad guessed AGE frames past the newest one known of that player (HULK_COOP_PREDICT). A pure
+// function of the pad and the age, so the set a frame was played with is the one best() gives again until a pad
+// arrives (a guess that moved with time would roll back for nothing); each peer guesses for itself, and what is
+// played is only ever settled by the confirmed set, so a guess can never desync. 0 last: the pad again (wroll3);
+// 1 decay: the pad for N frames, then its buttons released (the sticks held) for N more, then the sticks centred;
+// 2 release: the buttons released at once, the sticks held for N frames, then centred. Bits 8-11 of the buttons
+// word (the player's Co-op Skin, netplay.c SKIN_BITS) are kept.
+constexpr uint16_t kSkinBits = 0x0f00;
+void pad_release(Pad& p) {
+    uint16_t b;
+    memcpy(&b, p.b, 2);
+    b &= kSkinBits;
+    memcpy(p.b, &b, 2);
+    memset(p.b + 2, 0, 8);
+}
+void pad_centre(Pad& p) { memset(p.b + 10, 0, 8); }
+Pad predict(Pad p, u32 age) {
+    u32 n = S->predict_n;
+    if (S->predict == 1) {
+        if (age > n) pad_release(p);
+        if (age > 2 * n) pad_centre(p);
+    } else if (S->predict == 2) {
+        pad_release(p);
+        if (age > n) pad_centre(p);
+    }
+    return p;
+}
 // (S->mu held) the set for frame U as this peer knows it now: the confirmed one (true), else a prediction: each
 // remote player's last known pad again (the host: a guest's newest received pad; a guest: the newest set's pads, its
 // own published pad in its own slot) and the newest known mask
@@ -2231,7 +2333,8 @@ bool best(u32 u, SetRec& o) {
             if (p->in_u[u % kRing] == u) o.pads[k] = p->in[u % kRing];
             else {
                 u32 last = p->in_next - 1;
-                if (p->in_next > p->start + S->delay && p->in_u[last % kRing] == last) o.pads[k] = p->in[last % kRing];
+                if (p->in_next > p->start + S->delay && p->in_u[last % kRing] == last)
+                    o.pads[k] = predict(p->in[last % kRing], u - last);
                 spoil(u, k, o.pads[k]);
             }
         }
@@ -2260,17 +2363,17 @@ bool best(u32 u, SetRec& o) {
             const SetRec& sv = S->sets[v % kRing];
             const PartRec& pv = S->part[v % kPlay];
             if (sv.u == v) {
-                if (sv.mask >> k & 1) o.pads[k] = sv.pads[k];
+                if (sv.mask >> k & 1) o.pads[k] = predict(sv.pads[k], u - v);
                 found = true;
                 break;
             }
             if (pv.u == v && (pv.known >> k & 1)) {
-                o.pads[k] = pv.pads[k];
+                o.pads[k] = predict(pv.pads[k], u - v);
                 found = true;
                 break;
             }
         }
-        if (!found && bs.u == b && (bs.mask >> k & 1)) o.pads[k] = bs.pads[k];
+        if (!found && bs.u == b && (bs.mask >> k & 1)) o.pads[k] = predict(bs.pads[k], u - b);
         spoil(u, k, o.pads[k]);
     }
     int m = S->my_slot;
@@ -2309,7 +2412,11 @@ double advantage() {
         Peer* p = S->peers[k];
         if (!p || !p->synced || p->left || p->st == P_GONE) continue;
         if (S->role == R_HOST && p->st != P_SESSION) continue;
-        double d = ((double)(int32_t)(S->f_now - p->sync_frame) - (double)p->sync_adv) / 2;
+        // (wroll4) a T_SYNC older than 100 ms (a dead link: they come every 15 ms) counts the remote on at 30 frames a
+        // second from then: both games still play, and throttling against a stale frame halved this one's speed for
+        // the whole outage. A frozen game's network thread still sends them (HULK_COOP_FREEZE), so it is not counted on
+        double stale = S->sync_extrapolate ? std::max(0.0, now_ms() - p->sync_at - 100.0) * 0.03 : 0.0;
+        double d = ((double)(int32_t)(S->f_now - p->sync_frame) - stale - (double)p->sync_adv) / 2;
         worst = std::max(worst, d);
     }
     return worst;
@@ -2320,13 +2427,15 @@ void log_stats(bool force) {
     S->last_stats = now;
     const uint64_t* h = S->depth_hist;
     SAY("rollback stats: %llu frame ends, %llu frames predicted (%llu spoilt), %llu rollbacks (depth 1:%llu 2:%llu 3-4:%llu "
-        "5-8:%llu 9-16:%llu 17-32:%llu 33+:%llu), %llu stalls (%.0f ms), %llu throttle waits (%.0f ms); settled %u of %u; "
-        "%llu pads from partial sets",
+        "5-8:%llu 9-16:%llu 17-32:%llu 33-64:%llu 65-128:%llu 129+:%llu; deepest %u), %llu stalls (%.0f ms), %llu throttle "
+        "waits (%.0f ms); settled %u of %u; %llu pads from partial sets; window %u, predict %d:%u, blackout drops %llu",
         (unsigned long long)S->n_frames, (unsigned long long)S->n_predicted, (unsigned long long)S->n_mispredict,
         (unsigned long long)S->n_rollbacks, (unsigned long long)h[0], (unsigned long long)h[1], (unsigned long long)h[2],
         (unsigned long long)h[3], (unsigned long long)h[4], (unsigned long long)h[5], (unsigned long long)h[6],
+        (unsigned long long)h[7], (unsigned long long)h[8], S->deepest,
         (unsigned long long)S->n_stalls, S->stall_ms, (unsigned long long)S->n_throttles, S->throttle_ms, S->settled,
-        S->f_now, (unsigned long long)S->n_part_pads);
+        S->f_now, (unsigned long long)S->n_part_pads, S->window, S->predict, S->predict_n,
+        (unsigned long long)S->shim.bo_drops);
 }
 bool any_guest() {
     for (int k = 1; k <= kMaxGuests; k++)
@@ -2412,7 +2521,9 @@ int step(u32 f, u32 how, SetRec& o, u32* info) {
         if (g) {
             u32 d = S->f_now - g + 1;
             S->n_rollbacks++;
-            S->depth_hist[d <= 1 ? 0 : d <= 2 ? 1 : d <= 4 ? 2 : d <= 8 ? 3 : d <= 16 ? 4 : d <= 32 ? 5 : 6]++;
+            S->depth_hist[d <= 1 ? 0 : d <= 2 ? 1 : d <= 4 ? 2 : d <= 8 ? 3 : d <= 16 ? 4 : d <= 32 ? 5 : d <= 64 ? 6
+                          : d <= 128 ? 7 : 8]++;
+            if (d > S->deepest) S->deepest = d;
             LOG(2, "frame %u: frame %u was played with another set: rolling back %u frames", f, g, d);
             info[0] = S->settled;
             info[1] = g;
@@ -2742,9 +2853,9 @@ void w2c_hulk_net_hash(struct w2c_hulk*, u32 update, u64 hash) {
     if (S->role == R_HOST)
         for (int k = 1; k <= kMaxGuests; k++) {
             Peer* p = S->peers[k];
-            if (p && p->ghash_u[update % 64] == update) {
-                p->ghash_u[update % 64] = ~0u;
-                compare_hash(p, update, p->ghash[update % 64]);
+            if (p && p->ghash_u[update % kGhash] == update) {
+                p->ghash_u[update % kGhash] = ~0u;
+                compare_hash(p, update, p->ghash[update % kGhash]);
             }
         }
     if (S->role == R_GUEST && S->peers[0]) {

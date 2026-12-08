@@ -172,6 +172,13 @@ void ff_ring_config(int slots) {
     ring = calloc((size_t)ring_n, sizeof *ring);
     if (!ring) ff_fatal("ring: out of memory");
 }
+/* (wroll4) the keyframes older than the newest one at or before FRAME: no rollback goes back that far any more */
+void ff_ring_forget_before(uint32_t frame) {
+    keyframe* keep = kf_at_or_before(frame);
+    if (!keep) return;
+    for (int i = 0; i < ring_n; i++)
+        if (ring[i].valid && ring[i].frame < keep->frame) kf_clear(&ring[i]);
+}
 /* the keyframes after FRAME are another timeline's (after a rollback to FRAME) */
 void ff_ring_forget_after(uint32_t frame) {
     for (int i = 0; i < ring_n; i++)
@@ -300,6 +307,7 @@ long ff_ring_restore(uint32_t frame) {
     return k->frame;
 }
 uint64_t ff_ring_bytes(void) { return (uint64_t)pages_used * PAGE; }
+uint64_t ff_ring_peak_bytes(void) { return (uint64_t)pages_peak * PAGE; }     /* (wroll4) */
 
 /* ------------------------------------------------------------------------------------------- hashes */
 /* the game hash's bytes (frame.c ff_game_hash: the state without the stacks and Asyncify buffers), hashed by words */
@@ -467,7 +475,8 @@ static void stat_frame(void) {
 static int deep_on = -1;
 #define MAX_WIN 16
 static uint32_t deep_win[MAX_WIN][2], deep_nwin, deep_d, deep_k = 5, frontier, target;
-static uint64_t* deep_h;                /* the first pass's hashes, by frame % 64 */
+#define DEEP_H 512u             /* (wroll4: 64 until the longer window) */
+static uint64_t* deep_h;                /* the first pass's hashes, by frame % DEEP_H */
 static uint64_t deep_rolls, deep_same, deep_resim_frames, deep_bad;
 static double deep_resim_ms, deep_save_ms, deep_restore_ms, deep_max_restore, deep_max_save, roll_t0;
 static uint32_t deep_saves, deep_max_resim, roll_from;
@@ -522,8 +531,8 @@ static void deep_frame(void) {
         if (!deep_on) return;
         if (!deep_k) deep_k = 1;
         ff_ring_config((int)((deep_d + deep_k - 1) / deep_k) + 2);
-        deep_h = calloc(64, sizeof *deep_h);
-        if (deep_d >= 64) ff_fatal("rolldeep: D under 64");
+        deep_h = calloc(DEEP_H, sizeof *deep_h);
+        if (deep_d >= DEEP_H) ff_fatal("rolldeep: D under %u", DEEP_H);
         atexit(deep_summary);
     }
     if (!deep_on) return;
@@ -547,7 +556,7 @@ static void deep_frame(void) {
         frontier = f;
         if (f % deep_k == 0) deep_save();
         if (in) {
-            deep_h[f % 64] = game_g();
+            deep_h[f % DEEP_H] = game_g();
             target = f;
             double t0 = ff_now_ms();
             long k = ff_ring_restore(f - deep_d);
@@ -573,11 +582,11 @@ static void deep_frame(void) {
     if (f - roll_from > deep_max_resim) deep_max_resim = f - roll_from;
     resim = 0;
     uint64_t h = game_g();
-    if (h == deep_h[f % 64]) deep_same++;
+    if (h == deep_h[f % DEEP_H]) deep_same++;
     else {
         deep_bad++;
         fprintf(stderr, "rolldeep: frame %u after a rollback of %u: hash 0x%016llx, first pass 0x%016llx: DIFFERENT\n", f,
-                deep_d, (unsigned long long)h, (unsigned long long)deep_h[f % 64]);
+                deep_d, (unsigned long long)h, (unsigned long long)deep_h[f % DEEP_H]);
         deep_summary();
         exit(3);
     }

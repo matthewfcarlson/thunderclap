@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include "../host/hulk_host.h"
 #include "../host/sim.h"
 #include "port_settings.h"
@@ -72,6 +73,9 @@ void ff_ring_config(int slots);
 int ff_ring_save(void);
 long ff_ring_restore(uint32_t frame);
 void ff_ring_forget_after(uint32_t frame);
+void ff_ring_forget_before(uint32_t frame);
+uint64_t ff_ring_bytes(void);
+uint64_t ff_ring_peak_bytes(void);
 int ff_ring_resim(void);
 void ff_ring_set_resim(int on);
 double ff_now_ms(void);
@@ -162,7 +166,10 @@ static int whole_state(void) {
  * digest, coop.c's event lines) waits until the frame is settled (played with its confirmed set): earlier it could
  * still be played again. */
 #define RING_EVERY 5
-#define RING_SLOTS 10           /* (the 30-frame window plus up to 4 frames to the keyframe before it, and spares) */
+#define RING_SLOTS 64           /* (wroll4: the 300-frame window's ceiling plus up to 4 frames to the keyframe before
+                                 * it, and spares; keyframes before the newest one at or before the settled frame are
+                                 * let go at each save, so only unsettled frames cost memory. 10 until wroll4) */
+#define DIG_N 512               /* (wroll4) digests kept by frame: more than the longest window (128 until wroll4) */
 static int g_ring_on;           /* this peer's ring is configured (a session with rollback) */
 static int g_kf;                /* the frame end asked the switch for a keyframe */
 static uint32_t g_rb;           /* the frame end asked the switch for a rollback: the first frame played wrong */
@@ -170,7 +177,17 @@ static uint32_t g_target;       /* the frontier a resimulation plays to */
 static uint32_t g_published;    /* the newest frame whose end published this peer's pad */
 static uint32_t g_hash_last;    /* the newest settled frame whose digest went (or had no turn) */
 static uint32_t g_every;
-static struct { uint32_t f; uint64_t d; } g_dig[128];       /* each frame's digest, by frame (the last pass's) */
+static struct { uint32_t f; uint64_t d; } g_dig[DIG_N];     /* each frame's digest, by frame (the last pass's) */
+static uint32_t g_settled;      /* (wroll4) the newest settled frame the runner named */
+static uint64_t g_dig_missing;  /* (wroll4) settled check frames with no digest kept (must stay 0) */
+/* (wroll4) how far a rollback's correction moved each Hulk: his place at the frontier before the restore against after
+ * the frames were played again (coop.c's cached places), the remote Hulks' largest move by the rollback's depth */
+int hulk_wasm_coop_hulk_pos(int k, float* out);
+int hulk_wasm_coop_local_view(void);
+static float g_snap_pos[3][3];
+static int g_snap_ok[3];
+static double g_snap_sum[6], g_snap_max[6];
+static uint64_t g_snap_n[6], g_snap_big[6];   /* (by depth 1-4, 5-16, 17-32, 33-64, 65-128, 129+; big: over 1 unit) */
 static double g_tick_t0, g_resim_t0, g_resim_tick_max;
 static uint32_t g_resim_frames, g_resim_ticks, g_from;
 static uint64_t g_rb_n, g_rb_frames, g_rb_ticks;
@@ -256,6 +273,16 @@ static void rb_stats(void) {
             (unsigned long long)g_rb_frames, g_rb_frames ? g_rb_ms / (double)g_rb_frames : 0.0, g_rb_max_frames,
             g_rb_max_ms, (unsigned long long)g_rb_ticks, g_rb_tick_max, (unsigned long long)hulk_gfx_resim_presents,
             (unsigned long long)hulk_gfx_resim_paces, (unsigned long long)hulk_gfx_resim_draws);
+    /* (wroll4) the corrections' size: the remote Hulks' largest move per rollback, by its depth */
+    static const char* names[6] = {"1-4", "5-16", "17-32", "33-64", "65-128", "129+"};
+    char line[512];
+    int n = snprintf(line, sizeof line, "hulk: co-op: corrections (remote Hulk moved, units; depth: count mean max over-1):");
+    for (int b = 0; b < 6 && n < (int)sizeof line; b++)
+        if (g_snap_n[b])
+            n += snprintf(line + n, sizeof line - n, " %s: %llu %.2f %.2f %llu;", names[b], (unsigned long long)g_snap_n[b],
+                          g_snap_sum[b] / (double)g_snap_n[b], g_snap_max[b], (unsigned long long)g_snap_big[b]);
+    fprintf(stderr, "%s digests lost %llu; ring %.1f MB now, %.1f MB at most\n", line, (unsigned long long)g_dig_missing,
+            (double)ff_ring_bytes() / 1048576.0, (double)ff_ring_peak_bytes() / 1048576.0);
 }
 
 /* Each frame end (sched.c pt_frame_end, on the host's stack; SIM->frame is the frame just ended, F). The frame end
@@ -268,6 +295,7 @@ void hulk_wasm_skin_session_end(void);                  /* skins.c (wskin4) */
 static void session_end(uint32_t f) {
     fprintf(stderr, "hulk: co-op: the session ends at frame %u\n", f);
     rb_stats();
+    g_settled = 0;
     memset(&G, 0, sizeof G);
     hulk_wasm_skin_session_end();
     memset(SIM->pads[1], 0, 18), memset(SIM->pads[2], 0, 18);
@@ -343,26 +371,30 @@ static int gameplay(void) {
  * not taken), so two peers' logs show which
  * part of the simulation parted first. Host state. */
 void ff_probe_digest_tags(unsigned* out);       /* replay.cpp */
-static unsigned g_tags[128][12];
+static unsigned g_tags[DIG_N][12];
 static void digest_note(uint32_t f) {
     if (!G.active) return;
-    ff_probe_digest_tags(g_tags[f % 128]);
-    g_tags[f % 128][10] = G.digest_extra[0], g_tags[f % 128][11] = G.digest_extra[1];
+    ff_probe_digest_tags(g_tags[f % DIG_N]);
+    g_tags[f % DIG_N][10] = G.digest_extra[0], g_tags[f % DIG_N][11] = G.digest_extra[1];
     uint64_t d = G.digest ^ G.digest_frame;
     if (whole_state()) d = g_every && f % g_every == 0 ? coop_hash() : 0;
-    g_dig[f % 128].f = f, g_dig[f % 128].d = d;
+    g_dig[f % DIG_N].f = f, g_dig[f % DIG_N].d = d;
 }
 /* at the end of frame F, the settled frames' digests (every hash_every frames) and event lines: a frame's digest is
  * taken at its own end, so only up to F (frame F+1 can be settled already: a set confirmed before it is played) */
 static void settled_to(uint32_t s, uint32_t f) {
     if (s > f) s = f;
+    if (s > g_settled) g_settled = s;
     for (uint32_t x = g_hash_last + 1; x <= s && g_hash_last; x++)
-        if (g_every && x % g_every == 0 && g_dig[x % 128].f == x) {
-            gi_net_hash(x, g_dig[x % 128].d);
+        if (g_every && x % g_every == 0 && g_dig[x % DIG_N].f != x) {
+            if (!g_dig_missing++)
+                fprintf(stderr, "hulk: co-op: frame %u settled with no digest kept (its check is lost)\n", x);
+        } else if (g_every && x % g_every == 0) {
+            gi_net_hash(x, g_dig[x % DIG_N].d);
             /* (wdesync5) always: a DESYNC in the field (two machines' logs) then names the first part of the state
              * that parted; one short line a check. HULK_COOP_TAGS=0 turns it off */
             if (!getenv("HULK_COOP_TAGS") || strcmp(getenv("HULK_COOP_TAGS"), "0")) {
-                unsigned* t = g_tags[x % 128];
+                unsigned* t = g_tags[x % DIG_N];
                 fprintf(stderr, "hulk: co-op: frame %u tags", x);
                 for (int k = 0; k < 12; k++) fprintf(stderr, " %08x", t[k]);
                 fprintf(stderr, "\n");
@@ -406,15 +438,33 @@ int ff_coop_frame_end(void) {
             if (ms > g_rb_max_ms) g_rb_max_ms = ms;
             if (g_resim_frames > g_rb_max_frames) g_rb_max_frames = g_resim_frames;
             if (g_resim_tick_max > g_rb_tick_max) g_rb_tick_max = g_resim_tick_max;
+            double snap = -1;
+            int me = hulk_wasm_coop_local_view();
+            for (int k = 0; k < 3; k++) {
+                float p[3];
+                if (k == me || !g_snap_ok[k] || !(G.mask >> k & 1) || !hulk_wasm_coop_hulk_pos(k, p)) continue;
+                double dx = p[0] - g_snap_pos[k][0], dy = p[1] - g_snap_pos[k][1], dz = p[2] - g_snap_pos[k][2];
+                double d = sqrt(dx * dx + dy * dy + dz * dz);
+                if (d > snap) snap = d;
+            }
+            if (snap >= 0) {
+                uint32_t dep = g_target - g_from;
+                int b = dep <= 4 ? 0 : dep <= 16 ? 1 : dep <= 32 ? 2 : dep <= 64 ? 3 : dep <= 128 ? 4 : 5;
+                g_snap_n[b]++, g_snap_sum[b] += snap;
+                if (snap > g_snap_max[b]) g_snap_max[b] = snap;
+                if (snap > 1.0) g_snap_big[b]++;
+            }
             if (getenv("HULK_COOP_LOG") && atoi(getenv("HULK_COOP_LOG")) >= 2)
                 fprintf(stderr, "hulk: co-op: rollback at frame %u: from frame %u, %u frames again in %.1f ms (%u "
-                        "ticks, the longest %.1f ms)\n", g_target, g_from, g_resim_frames, ms, g_resim_ticks + 1,
-                        g_resim_tick_max);
+                        "ticks, the longest %.1f ms); remote Hulks moved %.2f\n", g_target, g_from, g_resim_frames, ms,
+                        g_resim_ticks + 1, g_resim_tick_max, snap);
             if (g_rb_n % 200 == 0) rb_stats();
         } else {
             /* (a deep one over several ticks: the picture stays on the last frame shown) */
             static double budget = -1;
-            if (budget < 0) budget = getenv("HULK_COOP_RESIM_MS") ? atof(getenv("HULK_COOP_RESIM_MS")) : 20.0;
+            /* (wroll4: 28 ms of a 33 ms tick, 20 before: the picture is held while playing again, so nothing else
+             * needs the tick; a deeper window's catch-up holds it for less) */
+            if (budget < 0) budget = getenv("HULK_COOP_RESIM_MS") ? atof(getenv("HULK_COOP_RESIM_MS")) : 28.0;
             if (now - g_tick_t0 > budget) {
                 if (now - g_tick_t0 > g_resim_tick_max) g_resim_tick_max = now - g_tick_t0;
                 gi_pace_np(2);
@@ -472,6 +522,7 @@ int ff_coop_frame_end(void) {
 static void rollback(void) {
     uint32_t g = g_rb;
     g_rb = 0;
+    for (int k = 0; k < 3; k++) g_snap_ok[k] = hulk_wasm_coop_hulk_pos(k, g_snap_pos[k]);
     ff_ring_set_resim(1);                       /* (before the restore: its mixer rebuild waits for the frontier) */
     long k = ff_ring_restore(g - 1);
     if (k < 0) {
@@ -615,6 +666,7 @@ void ff_coop_switch(void) {
             ring_start();
             g_hash_last = f + 1;
             g_published = f;
+            g_settled = 0;
             g_kf = 1;
         }
     } else if (cmd == 2) {                      /* guest: the host's state has arrived */
@@ -661,6 +713,7 @@ void ff_coop_switch(void) {
             g_hash_last = SIM->frame + 1;
             g_published = SIM->frame;
             memset(g_dig, 0, sizeof g_dig);
+            g_settled = 0;
             g_kf = 1;
         }
     }
@@ -684,7 +737,10 @@ void ff_coop_switch(void) {
         g_rb = g_kf = 0;
     }
     if (g_rb) rollback();
-    else if (g_kf) ff_ring_save();
+    else if (g_kf) {
+        ff_ring_save();
+        ff_ring_forget_before(g_settled);       /* (wroll4: a rollback never goes back past the settled frame) */
+    }
     g_kf = 0;
 }
 
