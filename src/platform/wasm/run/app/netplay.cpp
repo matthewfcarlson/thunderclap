@@ -92,6 +92,9 @@ static const unsigned char kNetBakedUrl[1] = {0}, kNetBakedKey[1] = {0};
 #ifndef HULK_NET_BAKED_LOBBY
 #define HULK_NET_BAKED_LOBBY 0
 #endif
+#ifndef HULK_PLAYDATA_DEFAULT
+#define HULK_PLAYDATA_DEFAULT 0        // (wplay1: netplay.local.json's play_data_default; Share Play Data's default)
+#endif
 
 using namespace coopnet;
 
@@ -2770,6 +2773,25 @@ int step(u32 f, u32 how, SetRec& o, u32* info) {
 }
 
 }  // namespace
+
+// ------------------------------------------------------------------------------------------------ the lobby, for others
+// (wplay1) the play data uploader (run/app/playdata.cpp) talks to the same lobby: co-op's address and app key
+// (net_config: HULK_NET_WORKER / HULK_NET_KEY, coop.txt, else compiled in), requests signed as co-op's
+namespace coopnet {
+bool lobby_config(std::string& url, std::vector<uint8_t>& key) {
+    net_config(url, key);
+    return !url.empty();
+}
+HttpReply lobby_request(const std::string& url, const std::vector<uint8_t>& key, const char* method,
+                        const std::string& path, const std::string& body, int timeout_ms) {
+    return signed_http(url, key, method, path, body, "", timeout_ms);
+}
+std::string app_dir() {
+    const char* a = getenv("HULK_APP_DIR");
+    return a && *a ? a : hulk_app_default_dir();
+}
+bool playdata_default() { return HULK_PLAYDATA_DEFAULT != 0; }
+}  // namespace coopnet
 
 // ------------------------------------------------------------------------------------------------ the imports
 // (netplay.c's coop_set: mask, flags, hash_every, spare (u32 each), then 3 x 20 bytes of pads)

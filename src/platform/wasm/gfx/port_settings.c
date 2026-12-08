@@ -119,6 +119,8 @@ static void apply_coop(int value) {             /* (only a change: at load it is
 void hulk_wasm_report_send(void);                                      /* netplay.c (wlog1) */
 void hulk_wasm_report_share_apply(int value);
 int hulk_wasm_net_baked(void);           /* netplay.c (wshare1) */
+void hulk_wasm_play_share_apply(int value);     /* playdata.c (wplay1) */
+int hulk_wasm_play_data_default(void);
 static void apply_report_send(int value) {      /* (a one-shot: the row goes back to Ready) */
     if (value != 1) return;
     hulk_wasm_report_send();
@@ -439,6 +441,13 @@ static port_setting k_settings[] = {
      apply_report_send},
     {"report_share", "Share Co-op Reports with Developer", PS_SCREEN_GAMEPLAY, PS_ONOFF, 2, {0, 1}, {"Off", "On"}, 0, 0, 1,
      hulk_wasm_report_share_apply},
+    /* (wplay1, playdata.c, docs/multiplayer.md 18.4) Share Play Data: a record a frame of this player's own pad and his
+     * Hulk's surroundings, packed and sent to the lobby in the background (for the co-op predictor and a Hulk that
+     * plays). Default Off; On in a build whose netplay.local.json says play_data_default (hulk_settings_load), a stored
+     * choice still winning. Each player's own (hulk_settings_line leaves it out); remastered only. Off drops what is
+     * not sent yet and the install's random id (a new one when turned On again). */
+    {"play_share", "Share Play Data", PS_SCREEN_GAMEPLAY, PS_ONOFF, 2, {0, 1}, {"Off", "On"}, 0, 0, 1,
+     hulk_wasm_play_share_apply},
     /* (wbuy1, buy_menu.c) the Buy Menu hides the bought moves: toggled with Y on that screen (no menu row), kept here.
      * The rows the menu lists change which move a row is: in the session line (guests take the host's) and per
      * session */
@@ -570,8 +579,10 @@ static void save(void) {
     int32_t f = hio_open(path, HIO_CREATE);
     if (f < 0) return;
     int n = 0, rs = hulk_settings_find("report_share"), share_default = hulk_wasm_net_baked();
+    int ps = hulk_settings_find("play_share"), play_default = hulk_wasm_play_data_default();
     for (int i = 0; i < N_SETTINGS; i++)
-        if (!is_session_row(k_settings[i].key) && !(i == rs && g_user[i] == share_default))   /* (wshare1: only a choice) */
+        if (!is_session_row(k_settings[i].key) && !(i == rs && g_user[i] == share_default) &&
+            !(i == ps && g_user[i] == play_default))       /* (wshare1, wplay1: a row with a build default: only a choice) */
             n += snprintf(buf + n, sizeof buf - (size_t)n, "%s=%d\n", k_settings[i].key, g_user[i]);
     hio_write(f, buf, (uint32_t)n, 0);
     hio_close(f);
@@ -714,6 +725,8 @@ void hulk_settings_load(void) {
          * file without the key takes this default; a saved report_share=0 stays off) */
         int rs = hulk_settings_find("report_share");
         if (rs >= 0 && hulk_wasm_net_baked()) g_user[rs] = 1;
+        int ps = hulk_settings_find("play_share");      /* (wplay1: likewise netplay.local.json's play_data_default) */
+        if (ps >= 0 && hulk_wasm_play_data_default()) g_user[ps] = 1;
         char path[600], buf[4096];
         snprintf(path, sizeof path, "%s/port_settings.txt", settings_dir());
         int32_t f = hio_open(path, HIO_READ);
@@ -833,6 +846,7 @@ int hulk_settings_line(char* buf, int cap) {
     for (int i = 0; i < N_SETTINGS && n < cap - 40; i++) {
         if (!strcmp(k_settings[i].key, "coop_skin")) continue;       /* (each player's own: wskin1) */
         if (!strcmp(k_settings[i].key, "coop_report") || !strcmp(k_settings[i].key, "report_share")) continue;   /* (own: wlog1) */
+        if (!strcmp(k_settings[i].key, "play_share")) continue;     /* (each player's own: wplay1) */
         if (!strncmp(k_settings[i].key, "rumble", 6)) continue;     /* (each player's own feel: wrumble1) */
         if (!strcmp(k_settings[i].key, "spatial_audio")) continue;   /* (each player's own ears: waudio1) */
         int v = !strcmp(k_settings[i].key, "developer") ? hulk_developer_mode() : g_user[i];

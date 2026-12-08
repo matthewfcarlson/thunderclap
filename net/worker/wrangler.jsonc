@@ -15,6 +15,10 @@
 // every app; the 12-character id is then the secret):
 //   build/venv/bin/python tools/netplay_keys.py secret REPORT_READ_KEY | (cd net/worker && npx wrangler secret put REPORT_READ_KEY)
 // Without APP_KEY every request but GET / is refused (503); without DISC_SPOTS no disc proof is asked for.
+// Play data (wplay1; docs/multiplayer.md 18.4): the R2 bucket below must exist before `wrangler deploy` (created once:
+//   npx wrangler r2 bucket create hulk-playdata
+//   npx wrangler r2 bucket lifecycle add hulk-playdata expire-180d pd/ --expire-days 180   (optional; check its --help)
+// ); its list, fetch and delete take REPORT_READ_KEY. Without the binding POST /playdata answers 503 (noplaydata).
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "hulk-netplay",
@@ -30,6 +34,9 @@
     ]
   },
   // SQLite-backed Durable Objects: the kind the Workers Free plan has
+  "r2_buckets": [
+    { "binding": "PLAYDATA", "bucket_name": "hulk-playdata" }   // wplay1: play data chunks (R2: no Durable Object per chunk)
+  ],
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["Room", "Quota"] },
     { "tag": "v2", "new_sqlite_classes": ["Reports"] }    // wlog1: co-op reports (never edit v1)
@@ -52,6 +59,9 @@
     "REPORT_DAILY_CAP": "300",     // co-op reports stored per UTC day, all players (each up to 256 KB)
     "REPORT_TTL_S": "1209600",     // a report is deleted 14 days after it arrived
     "IP_REPORTS_PER_HOUR": "6",
-    "IP_REPORT_READS_PER_HOUR": "60"
+    "IP_REPORT_READS_PER_HOUR": "60",
+    "PLAYDATA_DAILY_CAP": "2000",  // play data chunks stored per UTC day, all players (wplay1)
+    "IP_PLAYDATA_PER_HOUR": "30",
+    "IP_PLAYDATA_READS_PER_HOUR": "2000"
   }
 }

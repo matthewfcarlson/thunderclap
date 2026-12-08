@@ -1289,6 +1289,100 @@ the log to the maintainer, who reads it by id.
   4. rebuild the apps (the runner sends reports; the app key is unchanged, so older builds keep working without reports).
   Until then a report is answered 503 (`noreports`) and the row says "the lobby does not take reports yet".
 
+### 18.4 Play data (wplay1, 2026-12-08)
+
+The user (12-08): record per-frame play data as the game is played and send it, compressed, to the lobby Worker, so the
+co-op input predictor (§30.7/30.8) and later a Hulk that plays (a stand-in for a dropped player, an AI partner) get far
+more, and more varied, training data than two recorded sessions.
+
+- **Recording** (module, `gfx/playdata.c`). At each frame end (gfx.c and frame.c, beside bot.c's `HULK_STATELOG`, once a
+  frame) one record of this player's own play goes to the runner through a new import, `play_data(what, ptr, len)`. Read
+  only: it reads game memory (no game call, no write) and the pad the game read from this player's port (host/input.c
+  `ff_pad_seen`); its own state (the enemy slots it follows) is host statics, never `hulk_game_state` or the arena, so a
+  replay with recording forced on gives identical checkpoint records (gates below). Only the local player (slot 0 alone
+  or hosting, slot k a guest) and his own controller's pad, never a remote's (which may be a guess). Never in a frame played
+  again after a rollback; in a session a frame is recorded as first played (what the player saw), so other Hulks can stand
+  where predicted pads put them. Never in a replay, a `HULK_INPUT` / `HULK_ROLLTEST` run, or while the bot drives the pad;
+  and the runner refuses any run with `HULK_INPUT`, `HULK_KEY_SCRIPT`, `HULK_INPUT_SOURCE`, `HULK_CKPT`, `HULK_ROLLTEST`,
+  `HULK_NO_UI`, `HULK_BOT`, `HULK_REPLAY` or `HULK_COOP_HOST_INPUT` set (a queue build can carry the maintainer's lobby and
+  default). `HULK_PLAYDATA=1` (tests) records in any run, replays included, into `HULK_PLAYDATA_DIR` (else a temp folder),
+  and sends nothing unless `HULK_PLAYDATA_UPLOAD=1`.
+- **The record** (version 1, 59 int32 fields; `tools/play_data.py FIELDS`): frame; flags (in play, Hulk found, in a
+  session, forced, prop near, the local slot, which enemy and partner slots hold something, the game-flow state); the
+  pad (buttons, the 8 analog buttons packed in two words, both sticks); the Hulk's place (x 64), velocity (x 256), camera
+  yaw (x 10000) and the forward row's y (pitch's sine, x 10000; no `asinf`, which the binding map takes for 0x189c0);
+  health and maximum (x 16); two undecoded words kept raw (+0x1b14, FUN_00036090's value; +0x1b28, whud1's "rage mode");
+  the mission (chapter << 8 | mission) and the scenario state (break_mission.c's readers); hostiles within 10 / 30
+  units; the nearest smart prop (as bot.c's statelog: any distance, 6 units of height) (relative place x 16, its vftable as a kind); four enemy slots (hostiles
+  within 40 units; a slot keeps its hostile while it stays near, a free slot takes the nearest unheld one): relative
+  place x 16, health x 4, the character's vftable (his class) and team; the other two Hulks' relative places in a
+  session. Not recorded: an objective marker (no decoded field: the HUD map's shots are map points with undecoded ids),
+  walls, grab/carry state (no decoded field), the character's grounded byte (+0x1a39 reads 1 throughout a replay).
+- **Chunks** (runner, `run/app/playdata.cpp`). Records collect in memory (the game thread only appends under a lock);
+  a chunk ends at a save (the game opens a save game for writing: xapi.c's XCreateSaveGame calls the module; a chunk
+  under 300 records stays open), at 9,000 records (5 minutes of 30 Hz play; `HULK_PLAYDATA_CHUNK`), and when the app
+  quits (written, sent at the next launch; a crash or a killed process loses the open chunk, at most 5 minutes). A thread of its own packs it (each field a column of deltas from the previous
+  value, or from the line through the previous two for the frame and the place, zigzag LEB128 varints, zstd level 12:
+  `run/zstd_dec.c`'s compressor) into `<app dir>/playdata/queue/` (at most 64 files and 24 MB, oldest dropped) and
+  uploads the queue oldest first. The chunk file's 96-byte header (format 1): "HPD1", the install id (8 random bytes,
+  `<app dir>/playdata/install.id`), a session id (8 random bytes a launch), the chunk number, records, the first frame,
+  sizes, field count, platform, arch, why it ended, the record version, which fields use the line, the build id.
+  Upload: `POST /playdata` `{v:1, data: base64}` signed with the app key like every lobby request (base64 in JSON: the
+  Worker signs and reads bodies as text, and Android's HTTP goes through Java strings). 201 deletes the file; 400 / 413
+  drop it; 429 waits 15 minutes (2 hours at the daily cap); 401 or 503 an hour; no answer backs off 1..30 minutes.
+- **Size** (measured): about 6.5 bytes a record in play3, 0.7 MB an hour of play ("Gates").
+- **Setting.** Gameplay Options, remastered only: **Share Play Data** (`play_share`), each player's own (never in
+  `hulk_settings_line`), saved like `report_share`: stored only when it differs from the build's default. Default **Off**
+  in a plain clone; **On** in a build whose `netplay.local.json` has `"play_data_default": true` (`tools/netplay_keys.py
+  play-data-default on`; `tools/wasm_app.py` writes `HULK_PLAYDATA_DEFAULT 1` into the masked `hulk_netplay_config.h`;
+  `wasm_build_job --netplay` ships the key with the URL and app key). The module asks the runner through the import
+  (`what 0`: bit 0 the build's default, bit 1 a lobby to send to). With no lobby configured nothing is recorded. **Off**
+  drops the unsent chunks and the install id (On later makes a new one): turning the row Off and On is the player's
+  reset. In a session every peer's menu follows the host's pad, so the host's keys move each guest's row
+  too; a guest's recording ignores that (gfx/playdata.c: a guest keeps the choice he joined with, his saved row is not
+  touched), so nobody else can turn a player's sharing On or Off (or clear his queue). After leaving, the guest's menu
+  may show the host's value until the next launch; his own choice is what records.
+- **Privacy, field by field.** Pad and game-state numbers only: no names, room codes, keys, device or account ids, IP
+  addresses, paths or save data. The install id is random, the session id random per launch, both resettable by the
+  row. The build id (the short commit) is the app's own. Frames are game frame counts, not clock times; the chunk files'
+  local names carry the device's clock (never sent). The Worker keeps no address and stores a chunk under its UTC day
+  (`pd/<day>/<install>/<session>-<chunk>-<random>.hpd`); R2 itself records each object's upload time, which the list
+  route does not return. A vftable or team number is the game's own constant.
+- **Worker** (`net/worker/src/index.js`; R2 binding `PLAYDATA`, bucket `hulk-playdata`). `POST /playdata` (signed; body
+  at most 1 MB; the chunk's header is checked: magic, format 1, sizes, a zstd frame) stores the bytes as sent, with a few
+  header fields as custom metadata (ids, chunk number, records, fields, record version, flags, platform, arch, why,
+  build). Caps: `IP_PLAYDATA_PER_HOUR` (30) per address, `PLAYDATA_DAILY_CAP` (2,000 a UTC day, all players: at most
+  ~1.5 GB a day in the worst case, a real chunk is far smaller). Players can upload but never list or read: `GET
+  /playdata[?cursor=C]` (500 a page, with metadata), `GET /playdata/<key>` (the bytes) and `DELETE /playdata/<key>` take
+  `REPORT_READ_KEY` in `X-Hulk-Admin` (404 without it, or when the secret is not set; per-IP limit
+  `IP_PLAYDATA_READS_PER_HOUR` 2,000). Without the binding, 503 `noplaydata` (the app keeps its queue and tries hourly).
+  Retention: no expiry in the Worker; the maintainer deletes what he has fetched (`fetch-all --delete`) and an optional
+  R2 lifecycle rule expires anything older than 180 days. R2 rather than a Durable Object per chunk: binary objects,
+  list and delete by prefix, and the free tier (10 GB-month, 1M writes a month) is far above this use.
+- **Tool** (`tools/play_data.py`, the maintainer): `list`, `fetch-all [--dir build/play-data] [--delete]`, `decode
+  CHUNK... [--csv]`, `ingest [--dir]`: each session's chunks joined in order, written as `HULK_STATELOG`-style lines
+  (DIR/st/NAME.st) and put through `coop_predict.py ingest` (build/coop_predict/NAME.npy, .state.npz) plus NAME.world.npz
+  (every field); the names go to DIR/names.txt for `coop_predict.py cv --data ...`. build/play-data/ is local only.
+- **Tests.** `node net/worker/test/worker_test.mjs` (accept, unsigned, other key, not a chunk, unknown format, bad base64,
+  short, over 1 MB, players cannot list / read / delete, a server without the read key, the maintainer lists (pages),
+  fetches and deletes, per-IP and daily caps, no binding, no address kept); `tests/net/playdata_loop.sh OUT` (the runner's
+  playdata.cpp with made-up records against `local_server.mjs`: record, a save's chunk, the quit's chunk, a later launch
+  sends the queue, a player's list is 404, `play_data.py list / fetch-all / decode / ingest`, decoded records identical to
+  the ones fed, Off empties the queue and forgets the id); `tests/test_play_data.py` (pack / decode round trip, the
+  statelog lines coop_predict reads).
+- **Gates** (wplay1): play3:30000 with `HULK_PLAYDATA=1` against a control of the base without play data (build 116440 vs 116439, wasm test 116441, studio; also 116436 on the first build): checkpoint records identical to the control's (no divergence; both runs show only play3's known camera@5875 / particle@14584 transients against the reference), so recording is read-only. Its chunks: 30,728 records (frames 1..30,728) in five chunks (three ended by the game's saves, one full, the last at exit), 206 KB in all, 6.7 bytes a record: **about 0.7 MB an hour** of 30 Hz play (a scripted co-op host standing still: 0.1-0.4 bytes a record). A run the harness kills loses its open chunk (116436 lost its last 7,800 records), as a crash would. The records decode and ingest (stick, place, yaw, pitch, health, mission, enemies and props all vary; +0x1b28 stayed 0). Against bot.c's `HULK_STATELOG` lines of the same frames (coop:8000:2, 116440; host 6,992 and guest 6,171 frames): frame, slot, game state, in play, place, velocity, yaw, n10/n30, health and the pad identical; the ingest's lsx..rsy are 0 (statelog's undecoded input block, not recorded); the nearest hostile differs on 1.9% (the record keeps hostiles within 40 units) and the nearest prop on 6% of the guest's frames. coop:8000:2 (116440: 103 state-hash checks agreed) and coop:12000:2 (116437, the first build: 169 agreed, 48 rollbacks, their frames not recorded again) with `HULK_PLAYDATA=1` on every peer: ok, no DESYNC; host and guest each wrote their own chunks. `tests/net/playdata_loop.sh` PASS (12,000 made-up records: identical after upload, list, fetch and decode; 2.2 bytes a record), worker_test.mjs 208 passed, tests/test_play_data.py ok. Not run: the row's own (unforced) path in a real session, which scripted runs refuse by design (read, and the baked default checked through wasm_app.write_netplay_config); the new row sits before the developer rows on Gameplay Options (they move down one; no test walks that screen).
+- **Deploying** (the user, once; the lead asks): from the checkout's root,
+  1. `(cd net/worker && npx wrangler r2 bucket create hulk-playdata)` (R2 must be enabled on the account: the dashboard's
+     R2 page, free tier; the bucket has to exist before the deploy that binds it),
+  2. optional: `(cd net/worker && npx wrangler r2 bucket lifecycle add hulk-playdata expire-180d pd/ --expire-days 180)`
+     (the syntax is from memory, unchecked here: check `npx wrangler r2 bucket lifecycle add --help` first; the dashboard's
+     bucket settings can add the same rule),
+  3. `(cd net/worker && npx wrangler deploy)` (the `PLAYDATA` binding and the new vars come from wrangler.jsonc; the
+     secrets stay; `REPORT_READ_KEY` is already set from wlog1, and play_data.py reads `report_read_key` from
+     netplay.local.json),
+  4. `build/venv/bin/python tools/netplay_keys.py play-data-default on` (the maintainer's own builds record by default),
+  5. rebuild the apps. Until the deploy, uploads answer 503 and chunks wait in the queue (64 files at most).
+
 ## 19. Memory and streaming for co-op (wstream1, 2026-11-25)
 
 **The game heaps.** The "game heap" behind 0x00266e00 is a set of core::MemoryDlAllocator heaps carved at start-up

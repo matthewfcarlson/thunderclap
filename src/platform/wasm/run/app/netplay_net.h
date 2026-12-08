@@ -61,4 +61,12 @@ void list_files(const std::string& root, std::vector<std::string>& out);
 std::string temp_root();                            // where a run keeps its co-op files (TMPDIR, Android's cache)
 
 double now_ms();                                    // monotonic
+
+// ---- the lobby for other runner parts (wplay1, netplay.cpp): co-op's address and app key (false: no lobby
+// configured), a request signed as co-op's, the app's folder, and Share Play Data's default in this build
+bool lobby_config(std::string& url, std::vector<uint8_t>& key);
+HttpReply lobby_request(const std::string& url, const std::vector<uint8_t>& key, const char* method,
+                        const std::string& path, const std::string& body, int timeout_ms);
+std::string app_dir();
+bool playdata_default();
 }  // namespace coopnet

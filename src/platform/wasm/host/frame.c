@@ -121,6 +121,7 @@ static void snap_test(void) {
 }
 int hulk_wasm_bot_pad(uint8_t pad[18]) __attribute__((weak));     /* gfx/bot.c (wbot1) */
 void hulk_wasm_statelog(void) __attribute__((weak));   /* gfx/bot.c (wpredict2): HULK_STATELOG, log only */
+void hulk_wasm_play_data_frame(void) __attribute__((weak));   /* gfx/playdata.c (wplay1): Share Play Data, read only */
 /* (on the host's stack: nothing here leaves bytes on a game stack) */
 static void frame_end(void* unused) {
     (void)unused;
@@ -162,6 +163,7 @@ static void frame_end(void* unused) {
     /* (wbot1) HULK_BOT=1: the bot's pad for the next frame (gfx/bot.c, the app only; the game's own d3d layer on the
      * null device ends its frames here, the pddi front end's end (gfx.c) asks again: same frame, same pad) */
     if (hulk_wasm_statelog) hulk_wasm_statelog();
+    if (hulk_wasm_play_data_frame) hulk_wasm_play_data_frame();
     if (hulk_wasm_bot_pad) {
         uint8_t bp[18];
         if (hulk_wasm_bot_pad(bp)) memcpy(SIM->pads[0], bp, 18);

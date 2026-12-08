@@ -5244,3 +5244,22 @@ queue shots, the player's settings, TAA, 1280x960):
 - `HULK_COOP_PREDICT=model` (parts 5: buttons and the left stick) is the default; `last` remains a knob. Untested: other
   starting places (a play3-hosted set did not start), the right-stick rule, real (reacting) players.
 - docs/multiplayer.md 30.8.
+
+## 2026-12-08 wplay1: play data (per-frame play recorded and sent to the Worker for training)
+
+- The user's goal: far more, and more varied, training data for the co-op input predictor and later a Hulk that plays.
+  Each device records its own player's frames (the pad the game read, the Hulk's place, velocity, camera, health, the
+  mission, four nearby hostiles followed by slot, the nearest prop, the partners' places: 59 int32 fields,
+  gfx/playdata.c), the runner packs them into chunks (field columns of deltas, zigzag varints, zstd 12;
+  run/app/playdata.cpp), queues them on disk (64 files, 24 MB) and sends them (POST /playdata, signed) in the background.
+  A chunk ends at a save, at 9,000 records and at quit.
+- Off in a plain clone; On in the maintainer's builds (`play_data_default` in netplay.local.json, baked by wasm_app.py
+  like wshare1). Gameplay Options "Share Play Data" (remastered only); Off drops the queue and the random install id.
+  In a session a guest's recording ignores row changes made by the host's keys (every peer's menu follows the
+  host's pad), so nobody else can switch a player's sharing.
+- Worker: R2 bucket `hulk-playdata` (binding PLAYDATA), 30 uploads an hour per address, 2,000 a day overall; list,
+  fetch and delete only with REPORT_READ_KEY. tools/play_data.py list / fetch-all / decode / ingest (into
+  coop_predict's format plus every field in NAME.world.npz). Not deployed: the bucket and deploy are the user's.
+- Also: worker_test.mjs's wlog3 report-list case was flaky (two reports at one fake time); the clock now steps.
+- Gates: play3:30000 with `HULK_PLAYDATA=1` against a control of the base without play data (build 116440 vs 116439, wasm test 116441, studio; also 116436 on the first build): checkpoint records identical to the control's (no divergence; both runs show only play3's known camera@5875 / particle@14584 transients against the reference), so recording is read-only. Its chunks: 30,728 records (frames 1..30,728) in five chunks (three ended by the game's saves, one full, the last at exit), 206 KB in all, 6.7 bytes a record: **about 0.7 MB an hour** of 30 Hz play (a scripted co-op host standing still: 0.1-0.4 bytes a record). A run the harness kills loses its open chunk (116436 lost its last 7,800 records), as a crash would. The records decode and ingest (stick, place, yaw, pitch, health, mission, enemies and props all vary; +0x1b28 stayed 0). Against bot.c's `HULK_STATELOG` lines of the same frames (coop:8000:2, 116440; host 6,992 and guest 6,171 frames): frame, slot, game state, in play, place, velocity, yaw, n10/n30, health and the pad identical; the ingest's lsx..rsy are 0 (statelog's undecoded input block, not recorded); the nearest hostile differs on 1.9% (the record keeps hostiles within 40 units) and the nearest prop on 6% of the guest's frames. coop:8000:2 (116440: 103 state-hash checks agreed) and coop:12000:2 (116437, the first build: 169 agreed, 48 rollbacks, their frames not recorded again) with `HULK_PLAYDATA=1` on every peer: ok, no DESYNC; host and guest each wrote their own chunks. `tests/net/playdata_loop.sh` PASS (12,000 made-up records: identical after upload, list, fetch and decode; 2.2 bytes a record), worker_test.mjs 208 passed, tests/test_play_data.py ok. Not run: the row's own (unforced) path in a real session, which scripted runs refuse by design (read, and the baked default checked through wasm_app.write_netplay_config); the new row sits before the developer rows on Gameplay Options (they move down one; no test walks that screen).
+- docs/multiplayer.md 18.4.

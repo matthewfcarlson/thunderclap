@@ -1,7 +1,7 @@
 // The netplay Worker, in plain node (18+): node net/worker/test/worker_test.mjs
 // Durable Objects are an in-memory stub (storage get/put/deleteAll/setAlarm); Cloudflare's TURN API is
 // a mocked fetch; time is a fake clock. No network, no wrangler.
-import worker, { Room, Quota, Reports, udpOnly, hmacHex, sha256Hex } from "../src/index.js";
+import worker, { Room, Quota, Reports, udpOnly, hmacHex, sha256Hex, playdataMeta } from "../src/index.js";
 
 if (!globalThis.crypto) globalThis.crypto = (await import("node:crypto")).webcrypto;   // (node 18)
 
@@ -31,6 +31,29 @@ class MemStorage {
   async setAlarm(t) { this.alarmAt = t; }
   async getAlarm() { return this.alarmAt; }
 }
+// ---- R2 bucket stub (wplay1): put/get/list/delete, custom metadata, list pages ----
+export class MemBucket {
+  constructor() { this.map = new Map(); }
+  async put(key, value, opts = {}) {
+    const bytes = new Uint8Array(value instanceof ArrayBuffer ? value : value.buffer ? value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength) : new TextEncoder().encode(String(value)));
+    this.map.set(key, { bytes, customMetadata: { ...(opts.customMetadata || {}) } });
+    return { key, size: bytes.length };
+  }
+  async get(key) {
+    const o = this.map.get(key);
+    if (!o) return null;
+    return { key, size: o.bytes.length, customMetadata: o.customMetadata, arrayBuffer: async () => o.bytes.slice().buffer };
+  }
+  async delete(key) { this.map.delete(key); }
+  async list({ prefix = "", cursor, limit = 1000, include = [] } = {}) {
+    const keys = [...this.map.keys()].filter((k) => k.startsWith(prefix)).sort();
+    const start = cursor ? Number(cursor) : 0, page = keys.slice(start, start + limit);
+    const objects = page.map((k) => ({ key: k, size: this.map.get(k).bytes.length,
+                                       customMetadata: include.includes("customMetadata") ? this.map.get(k).customMetadata : undefined }));
+    const truncated = start + limit < keys.length;
+    return { objects, truncated, cursor: truncated ? String(start + limit) : undefined };
+  }
+}
 function namespace(Cls, env) {
   const objects = new Map();
   return {
@@ -59,6 +82,7 @@ function makeEnv(vars = {}) {
   env.ROOMS = namespace(Room, env);
   env.QUOTA = namespace(Quota, env);
   env.REPORTS = namespace(Reports, env);
+  env.PLAYDATA = new MemBucket();
   return env;
 }
 
@@ -114,6 +138,7 @@ async function call(env, method, path, body, token, opts = {}) {
     new Request(BASE + path, { method, headers, body: body === undefined ? undefined : text }),
     env,
   );
+  if (opts.raw) return { status: r.status, bytes: new Uint8Array(await r.arrayBuffer()) };
   let j = null;
   try { j = await r.json(); } catch {}
   return { status: r.status, body: j };
@@ -540,6 +565,7 @@ const CODE_RE = /^[0-9]{8}$/;
   // the maintainer's list (wlog3): GET /reports, only with the read key
   const hdr = { v: 1, kind: "leave", why: "player 2 left", build: "abc1234", platform: "android", arch: "arm64", role: "host",
                 players: 2, pairs: ["0123456789ab"], hashes: [], log: ["x"] };
+  clock += 1000;                        // (wplay1: a later time than k's, so "newest first" is defined; the ids are random)
   const h = await call(keyed, "POST", "/reports", hdr);
   check((await call(keyed, "GET", "/reports")).status === 404, "the list without the read key: 404");
   check((await call(keyed, "GET", "/reports", undefined, undefined, { adminKey: "wrong" })).status === 404, "the list with a wrong key: 404");
@@ -568,6 +594,83 @@ const CODE_RE = /^[0-9]{8}$/;
   delete bare.REPORTS;
   check((await call(bare, "POST", "/reports", rep)).body.code === "noreports", "without the REPORTS binding: 503 noreports");
   void bigId, void p1;
+}
+
+// ---- play data (wplay1) ----
+{
+  // a chunk as run/app/playdata.cpp writes it: the 96-byte header, then a zstd frame (only its magic is checked)
+  function chunk({ seq = 0, records = 300, magic = "HPD1", version = 1, install = 0x11, session = 0x22 } = {}) {
+    const b = new Uint8Array(96 + 40);
+    const v = new DataView(b.buffer);
+    for (let i = 0; i < 4; i++) b[i] = magic.charCodeAt(i);
+    v.setUint16(4, 96, true), v.setUint16(6, version, true);
+    b.fill(install, 8, 16), b.fill(session, 16, 24);
+    v.setUint32(24, seq, true), v.setUint32(28, records, true), v.setUint32(32, 1000, true), v.setUint32(36, 5000, true);
+    v.setUint16(40, 59, true), b[42] = 0, b[43] = 0, b[44] = 0, b[45] = 1, v.setUint16(46, 1, true);
+    const bid = "abc1234+2";
+    for (let i = 0; i < bid.length; i++) b[56 + i] = bid.charCodeAt(i);
+    b.set([0x28, 0xb5, 0x2f, 0xfd], 96);
+    for (let i = 100; i < b.length; i++) b[i] = i & 0xff;
+    return b;
+  }
+  const up = (c) => ({ v: 1, data: Buffer.from(c).toString("base64") });
+  const env = makeEnv({ REPORT_READ_KEY: "maintainer-secret" });
+  const a = await call(env, "POST", "/playdata", up(chunk()));
+  check(a.status === 201 && a.body.ok, `a chunk is stored (${a.status} ${JSON.stringify(a.body)})`);
+  check(env.PLAYDATA.map.size === 1, "one object in the bucket");
+  const key = [...env.PLAYDATA.map.keys()][0];
+  check(/^pd\/\d{4}-\d{2}-\d{2}\/1111111111111111\/2222222222222222-000000-[a-z2-7]{6}\.hpd$/.test(key), `its key: the day and the ids only (${key})`);
+  const meta = env.PLAYDATA.map.get(key).customMetadata;
+  check(meta.records === "300" && meta.build === "abc1234+2" && meta.platform === "0" && meta.version === "1", `its metadata (${JSON.stringify(meta)})`);
+  check(!JSON.stringify(meta).includes("198.51.100.7") && !key.includes("198.51"), "no address kept");
+  check((await call(env, "POST", "/playdata", up(chunk()), undefined, { unsigned: true })).status === 401, "an unsigned upload: 401");
+  check((await call(env, "POST", "/playdata", up(chunk()), undefined, { key: "ff".repeat(32) })).status === 401, "an upload under another key: 401");
+  check((await call(env, "POST", "/playdata", up(chunk({ magic: "XXXX" })))).status === 400, "not a chunk: 400");
+  check((await call(env, "POST", "/playdata", up(chunk({ version: 9 })))).status === 400, "an unknown chunk format: 400");
+  check((await call(env, "POST", "/playdata", { v: 1, data: "!!!" })).status === 400, "bad base64: 400");
+  check((await call(env, "POST", "/playdata", "nope")).status === 400, "not JSON: 400");
+  check((await call(env, "POST", "/playdata", up(chunk().subarray(0, 90)))).status === 400, "a short chunk: 400");
+  const huge = { v: 1, data: "A".repeat(1100 * 1024) };
+  check((await call(env, "POST", "/playdata", huge)).status === 413, "over 1 MB: 413");
+  // players cannot list or read
+  check((await call(env, "GET", "/playdata")).status === 404, "the list without the read key: 404");
+  check((await call(env, "GET", "/playdata", undefined, undefined, { adminKey: "wrong" })).status === 404, "the list with a wrong key: 404");
+  check((await call(env, "GET", "/" + "playdata/" + key)).status === 404, "a read without the read key: 404");
+  check((await call(env, "DELETE", "/" + "playdata/" + key)).status === 404, "a delete without the read key: 404");
+  check((await call(env, "GET", "/playdata", undefined, undefined, { unsigned: true, adminKey: "maintainer-secret" })).status === 401,
+        "the list unsigned, even with the read key: 401");
+  const noKey = makeEnv();
+  await call(noKey, "POST", "/playdata", up(chunk()));
+  check((await call(noKey, "GET", "/playdata", undefined, undefined, { adminKey: "" })).status === 404, "a server without REPORT_READ_KEY lists nothing: 404");
+  // the maintainer
+  await call(env, "POST", "/playdata", up(chunk({ seq: 1 })));
+  const L = await call(env, "GET", "/playdata", undefined, undefined, { adminKey: "maintainer-secret" });
+  check(L.status === 200 && L.body.objects.length === 2 && L.body.objects[0].meta.install === "1111111111111111",
+        `the list with the read key (${L.status} ${L.body.objects && L.body.objects.length})`);
+  const F = await call(env, "GET", "/" + "playdata/" + key, undefined, undefined, { adminKey: "maintainer-secret", raw: true });
+  check(F.status === 200 && F.bytes.length === chunk().length && F.bytes[0] === 0x48 && F.bytes[120] === chunk()[120], "fetch gives the chunk's bytes back");
+  check((await call(env, "GET", "/playdata/pd/2026-11-10/x.hpd", undefined, undefined, { adminKey: "maintainer-secret" })).status === 404, "a malformed key: 404");
+  check((await call(env, "GET", "/playdata/..%2Freports", undefined, undefined, { adminKey: "maintainer-secret" })).status === 404, "a path trick: 404");
+  const D = await call(env, "DELETE", "/" + "playdata/" + key, undefined, undefined, { adminKey: "maintainer-secret" });
+  check(D.status === 200 && !env.PLAYDATA.map.has(key), "the maintainer deletes a chunk");
+  // list pages
+  const many = makeEnv({ REPORT_READ_KEY: "k", IP_PLAYDATA_PER_HOUR: "1000", PLAYDATA_DAILY_CAP: "10000" });
+  for (let i = 0; i < 520; i++) await many.PLAYDATA.put(`pd/2026-11-10/${"1".repeat(16)}/${"2".repeat(16)}-${String(i).padStart(6, "0")}-aaaaaa.hpd`, chunk({ seq: i }), { customMetadata: { seq: String(i) } });
+  const P1 = await call(many, "GET", "/playdata", undefined, undefined, { adminKey: "k" });
+  check(P1.body.objects.length === 500 && P1.body.cursor, "a page of 500 and a cursor");
+  // caps
+  const ipEnv = makeEnv();
+  const st = [];
+  for (let i = 0; i < 31; i++) st.push((await call(ipEnv, "POST", "/playdata", up(chunk({ seq: i })), undefined, { ip: "203.0.113.20" })).status);
+  check(st.slice(0, 30).every((x) => x === 201) && st[30] === 429, `30 chunks an hour per IP (${st.slice(28)})`);
+  const dayEnv = makeEnv({ PLAYDATA_DAILY_CAP: "2" });
+  const ds = [];
+  for (let i = 0; i < 3; i++) ds.push((await call(dayEnv, "POST", "/playdata", up(chunk({ seq: i })), undefined, { ip: `203.0.113.${30 + i}` })));
+  check(ds[2].status === 429 && ds[2].body.code === "daily", `the daily cap (${ds.map((x) => x.status)})`);
+  const bare = makeEnv();
+  delete bare.PLAYDATA;
+  check((await call(bare, "POST", "/playdata", up(chunk()))).body.code === "noplaydata", "without the PLAYDATA binding: 503 noplaydata");
+  check(playdataMeta(chunk()).session === "2222222222222222", "playdataMeta reads the header");
 }
 
 // ---- misc ----

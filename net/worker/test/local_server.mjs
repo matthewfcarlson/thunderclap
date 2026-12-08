@@ -1,6 +1,6 @@
 // The netplay Worker on a local port, in plain node (no wrangler, no network): for the game's co-op tests.
 //   node net/worker/test/local_server.mjs [--port 8787] [--turn turn:127.0.0.1:3479 --user U --pass P] [--log]
-//        [--config netplay.local.json] [--key HEX] [--spots FILE] [--unsigned]
+//        [--config netplay.local.json] [--key HEX] [--spots FILE] [--unsigned] [--playdata DIR]
 // The handshake (wnet2) runs as deployed: the app key and the disc spot table come from --config (a netplay.local.json:
 // app_key, disc_spots; tools/netplay_keys.py), or --key / --spots (a JSON array); --unsigned serves unsigned requests
 // (ALLOW_UNSIGNED=1) when no key is given. CF-Connecting-IP is the socket's address, as Cloudflare sets it.
@@ -72,6 +72,30 @@ hooks.iceServers = async () => {
 env.ROOMS = namespace(Room, env);
 env.QUOTA = namespace(Quota, env);
 env.REPORTS = namespace(Reports, env);
+// (wplay1) the play data bucket: in memory, or files under --playdata DIR (tests read the chunks back)
+class Bucket {
+  constructor(dir) { this.map = new Map(); this.dir = dir; }
+  async put(key, value, opts = {}) {
+    const bytes = Buffer.from(value.buffer ? value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength) : value);
+    this.map.set(key, { bytes, customMetadata: { ...(opts.customMetadata || {}) } });
+    if (this.dir) { const f = `${this.dir}/${key}`; fs.mkdirSync(f.slice(0, f.lastIndexOf("/")), { recursive: true }); fs.writeFileSync(f, bytes); }
+  }
+  async get(key) {
+    const o = this.map.get(key);
+    return o ? { key, size: o.bytes.length, customMetadata: o.customMetadata, arrayBuffer: async () => Uint8Array.from(o.bytes).buffer } : null;
+  }
+  async delete(key) { this.map.delete(key); }
+  async list({ prefix = "", cursor, limit = 1000, include = [] } = {}) {
+    const keys = [...this.map.keys()].filter((k) => k.startsWith(prefix)).sort();
+    const start = cursor ? Number(cursor) : 0, page = keys.slice(start, start + limit), truncated = start + limit < keys.length;
+    return { objects: page.map((k) => ({ key: k, size: this.map.get(k).bytes.length,
+                                         customMetadata: include.includes("customMetadata") ? this.map.get(k).customMetadata : undefined })),
+             truncated, cursor: truncated ? String(start + limit) : undefined };
+  }
+}
+env.PLAYDATA = new Bucket(opt("--playdata", null));
+env.IP_PLAYDATA_PER_HOUR = "100000";
+env.PLAYDATA_DAILY_CAP = "100000";
 
 const server = http.createServer(async (req, res) => {
   const chunks = [];
@@ -86,7 +110,7 @@ const server = http.createServer(async (req, res) => {
   }), env);
   const out = Buffer.from(await r.arrayBuffer());
   if (log) console.log(`${new Date().toISOString()} ${req.method} ${req.url} ${r.status} ${(req.headers.authorization || "").slice(7, 13)} ${req.socket.remotePort}${r.status >= 400 ? " " + out : ""}`);
-  res.writeHead(r.status, { "Content-Type": "application/json", "Content-Length": out.length });
+  res.writeHead(r.status, { "Content-Type": r.headers.get("Content-Type") || "application/json", "Content-Length": out.length });
   res.end(out);
 });
 server.listen(port, "127.0.0.1", () => console.log(`listening ${server.address().port}`));

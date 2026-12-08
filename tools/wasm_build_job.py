@@ -934,7 +934,7 @@ def cmd_submit(a):
 
 def netplay_ship(a):
     """(wnet2) the lobby's address and app key for the build: --netplay FILE (default the checkout's netplay.local.json,
-    when it exists; `none`: nothing), as a private temporary copy holding only worker_url and app_key (the disc spot
+    when it exists; `none`: nothing), as a private temporary copy holding only worker_url, app_key and play_data_default (the disc spot
     table never leaves the laptop). It travels as the job file wbrun/netplay.json, like the spec: never committed."""
     import wasm_app
     src = a.netplay or wasm_app.netplay_config_path()
@@ -947,7 +947,7 @@ def netplay_ship(a):
         cfg = json.load(open(src))
     except ValueError as e:
         sys.exit("%s: not JSON (%s)" % (src, e))
-    keep = {k: cfg[k] for k in ("worker_url", "app_key") if cfg.get(k)}
+    keep = {k: cfg[k] for k in ("worker_url", "app_key", "play_data_default") if cfg.get(k)}   # (wplay1: the default)
     fd, tmp = tempfile.mkstemp(suffix=".json", prefix="netplay-")
     with os.fdopen(fd, "w") as f:
         json.dump(keep, f)

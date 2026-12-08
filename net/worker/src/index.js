@@ -33,6 +33,16 @@
 //   GET  /reports/<id>           -> the report as stored (signed; with the secret REPORT_READ_KEY set, also header
 //                                   X-Hulk-Admin: <that key>; there is no listing, an unknown id is 404)
 //
+// A fourth job (wplay1; docs/multiplayer.md 18.4): play data, chunks of players' own pad and game-state records the
+// players' Share Play Data row sends, kept in an R2 bucket (binding PLAYDATA) for the maintainer's predictor and AI work:
+//   POST   /playdata             {v:1, data: base64 of one chunk file, at most 1 MB of JSON}  -> 201 {ok:true}
+//                                (signed; per-IP and daily caps; the chunk's header is checked, nothing else is kept)
+//   GET    /playdata[?cursor=C]  -> {objects:[{key, size, meta}], cursor?}   (the maintainer: REPORT_READ_KEY in
+//                                X-Hulk-Admin, else 404; players can upload, never list or read)
+//   GET    /playdata/<key>       -> the chunk's bytes (the maintainer, as above)
+//   DELETE /playdata/<key>       -> {ok:true} (the maintainer, as above)
+// Keys are pd/<UTC day>/<install id>/<session id>-<chunk number>-<random>.hpd: no address, no time finer than the day.
+//
 // Routes (all JSON; errors are {error: "...", code?} with a 4xx/5xx status):
 //   GET  /                       -> {service, ok, auth, disc}   (unsigned: a health check)
 //   POST /challenge              -> {disc:true, challenge, file, offset, length, expiresAt} | {disc:false}
@@ -75,6 +85,9 @@ const HEX64_RE = /^[0-9a-f]{64}$/;
 
 const MAX_BODY = 16 * 1024;          // any request body
 const MAX_REPORT = 256 * 1024;       // a co-op report's body (POST /reports; wlog1)
+const MAX_PLAYDATA = 1024 * 1024;    // a play data chunk's body, base64 in JSON (POST /playdata; wplay1)
+const PD_HEADER = 96;                // a chunk file's header (run/app/playdata.cpp)
+const PD_KEY_RE = /^pd\/\d{4}-\d{2}-\d{2}\/[0-9a-f]{16}\/[0-9a-f]{16}-\d{6}-[a-z2-7]{6}\.hpd$/;
 const REPORT_ID_RE = /^[a-z2-7]{12}$/;   // 60 random bits: the id is the report's read secret (the app key is in every app)
 const ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
 const MAX_SETTINGS = 4 * 1024;       // the host's settings blob, as JSON text
@@ -106,6 +119,9 @@ const DEFAULTS = {
   REPORT_TTL_S: 14 * 86400,     // a report is deleted this long after it arrived
   IP_REPORTS_PER_HOUR: 6,       // per IP address
   IP_REPORT_READS_PER_HOUR: 60,
+  PLAYDATA_DAILY_CAP: 2000,     // play data chunks stored per UTC day, all players (each up to ~750 KB; a real one ~0.1 MB)
+  IP_PLAYDATA_PER_HOUR: 30,     // per IP address (a chunk is at most 5 minutes of play, or a save)
+  IP_PLAYDATA_READS_PER_HOUR: 2000,   // the maintainer's list and fetches
 };
 // per-IP limits: kind -> [var, window in seconds]
 const IP_LIMITS = {
@@ -115,6 +131,8 @@ const IP_LIMITS = {
   ice: ["IP_ICE_PER_HOUR", 3600],
   reports: ["IP_REPORTS_PER_HOUR", 3600],
   report_reads: ["IP_REPORT_READS_PER_HOUR", 3600],
+  playdata: ["IP_PLAYDATA_PER_HOUR", 3600],
+  playdata_reads: ["IP_PLAYDATA_READS_PER_HOUR", 3600],
 };
 
 const CORS = {
@@ -339,7 +357,7 @@ export class Quota {
     return json({ ok: true });
   }
   async daily(kind, cap, now) {
-    if (kind !== "ice" && kind !== "rooms" && kind !== "reports") return false;
+    if (kind !== "ice" && kind !== "rooms" && kind !== "reports" && kind !== "playdata") return false;
     const day = new Date(now).toISOString().slice(0, 10);
     let rec = (await this.storage.get(kind)) || { day, n: 0 };
     if (rec.day !== day) rec = { day, n: 0 };
@@ -848,6 +866,79 @@ async function reportRoute(request, env, id, text, sig) {
   return reportStub(env, id).fetch("https://report/get", { method: "POST" });
 }
 
+// ---- play data (wplay1) ----
+//
+// One R2 object per chunk. The chunk file is the game's (run/app/playdata.cpp): its 96-byte header is checked (magic,
+// sizes, a known format) and a few of its fields go into the object's custom metadata for the maintainer's list
+// (install and session ids, chunk number, records, record version, platform, arch, build); the body is stored as sent.
+// Nothing about the request (address, time of day) is stored; the key's date is the UTC day.
+function b64bytes(s) {
+  if (typeof s !== "string" || !/^[A-Za-z0-9+/]*={0,2}$/.test(s) || s.length % 4) return null;
+  const bin = atob(s);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+export function playdataMeta(b) {
+  if (!b || b.length < PD_HEADER + 9) return null;
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  if (b[0] !== 0x48 || b[1] !== 0x50 || b[2] !== 0x44 || b[3] !== 0x31) return null;   // "HPD1"
+  if (v.getUint16(4, true) !== PD_HEADER || v.getUint16(6, true) !== 1) return null;
+  const hexOf = (o) => Array.from(b.subarray(o, o + 8), (x) => x.toString(16).padStart(2, "0")).join("");
+  const records = v.getUint32(28, true), raw = v.getUint32(36, true), fields = v.getUint16(40, true);
+  if (!records || records > 100000 || !fields || fields > 256 || raw > 64 * 1024 * 1024) return null;
+  // the zstd frame's magic, 28 b5 2f fd
+  if (b[PD_HEADER] !== 0x28 || b[PD_HEADER + 1] !== 0xb5 || b[PD_HEADER + 2] !== 0x2f || b[PD_HEADER + 3] !== 0xfd) return null;
+  let build = "";
+  for (let i = 56; i < 96 && b[i]; i++) build += b[i] >= 0x20 && b[i] < 0x7f ? String.fromCharCode(b[i]) : "?";
+  return { install: hexOf(8), session: hexOf(16), seq: String(v.getUint32(24, true)), records: String(records),
+           fields: String(fields), version: String(v.getUint16(46, true)), flags: String(b[42]),
+           platform: String(b[43]), arch: String(b[44]), reason: String(b[45]), build: build.slice(0, 40) };
+}
+async function playdataRoute(request, env, key, text, sig) {
+  if (!env.PLAYDATA) return fail(503, "this server does not store play data", { code: "noplaydata" });
+  if (key === null && request.method === "POST") {
+    let b;
+    try { b = JSON.parse(text); } catch { return fail(400, "not JSON"); }
+    if (!b || typeof b !== "object" || b.v !== 1) return fail(400, "not a play data upload");
+    const bytes = b64bytes(b.data);
+    const meta = playdataMeta(bytes);
+    if (!meta) return fail(400, "not a play data chunk");
+    const g = guardFail(await guard(env, { ip: clientIp(request), nonce: sig.nonce, ts: sig.ts, rate: ipLimit(env, "playdata"),
+                                           daily: { kind: "playdata", cap: num(env, "PLAYDATA_DAILY_CAP"),
+                                                    note: "the daily play data cap is reached: try again after 00:00 UTC" } }));
+    if (g) return g;
+    const day = new Date(Date.now()).toISOString().slice(0, 10);
+    const name = `pd/${day}/${meta.install}/${meta.session}-${meta.seq.padStart(6, "0").slice(-6)}-${newReportId().slice(0, 6)}.hpd`;
+    await env.PLAYDATA.put(name, bytes, { customMetadata: meta });
+    return json({ ok: true }, 201);
+  }
+  // the maintainer's: the read key, a per-IP limit; anything else looks like a missing route
+  const g = guardFail(await guard(env, { ip: clientIp(request), nonce: sig.nonce, ts: sig.ts, rate: ipLimit(env, "playdata_reads") }));
+  if (g) return g;
+  if (!env.REPORT_READ_KEY || !same(String(env.REPORT_READ_KEY), request.headers.get("X-Hulk-Admin") || ""))
+    return fail(404, "not found");
+  if (key === null) {
+    if (request.method !== "GET") return fail(405, "GET or POST");
+    const cursor = new URL(request.url).searchParams.get("cursor") || undefined;
+    const l = await env.PLAYDATA.list({ prefix: "pd/", cursor, limit: 500, include: ["customMetadata"] });
+    return json({ objects: l.objects.map((o) => ({ key: o.key, size: o.size, meta: o.customMetadata || {} })),
+                  cursor: l.truncated ? l.cursor : undefined });
+  }
+  if (!PD_KEY_RE.test(key)) return fail(404, "no such chunk");
+  if (request.method === "GET") {
+    const o = await env.PLAYDATA.get(key);
+    if (!o) return fail(404, "no such chunk");
+    return new Response(await o.arrayBuffer(), { status: 200, headers: { "Content-Type": "application/octet-stream",
+                                                                         "Cache-Control": "no-store", ...CORS } });
+  }
+  if (request.method === "DELETE") {
+    await env.PLAYDATA.delete(key);
+    return json({ ok: true });
+  }
+  return fail(405, "GET or DELETE");
+}
+
 // ---- entry ----
 
 export default {
@@ -858,7 +949,7 @@ export default {
       const path = url.pathname.replace(/\/+$/, "");
       if (path === "" && request.method === "GET")
         return json({ service: "hulk-netplay", ok: true, auth: !!env.APP_KEY, disc: !!discSpots(env) });
-      const cap = path === "/reports" ? MAX_REPORT : MAX_BODY;
+      const cap = path === "/reports" ? MAX_REPORT : path === "/playdata" ? MAX_PLAYDATA : MAX_BODY;
       if (Number(request.headers.get("Content-Length") || 0) > cap) return fail(413, "body too large");
       const text = ["GET", "HEAD"].includes(request.method) ? "" : await request.text();
       if (text.length > cap || (cap > MAX_BODY && enc.encode(text).length > cap)) return fail(413, "body too large");
@@ -873,6 +964,8 @@ export default {
         return await createRoom(request, env, text, sig);
       }
       if (path === "/reports") return await reportRoute(request, env, null, text, sig);
+      if (path === "/playdata") return await playdataRoute(request, env, null, text, sig);
+      if (path.startsWith("/playdata/")) return await playdataRoute(request, env, path.slice(10), text, sig);
       const rm = /^\/reports\/([^/]{1,40})$/.exec(path);
       if (rm) return await reportRoute(request, env, rm[1], text, sig);
       if (path === "/ice" || path === "/turn") return fail(410, "ICE servers are for a room's members: POST /rooms/<code>/ice");

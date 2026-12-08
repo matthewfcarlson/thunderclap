@@ -187,6 +187,14 @@ def cmd_status(a):
     return 0
 
 
+def cmd_play_data_default(a):
+    """(wplay1) play_data_default in the config: Share Play Data defaults On in apps built from it (docs/multiplayer.md
+    18.4). The maintainer's own file only; never a tracked default."""
+    save({"play_data_default": a.value == "on"})
+    print("%s: play_data_default %s (rebuild the apps: tools/wasm_app.py build)" % (config_path(), a.value))
+    return 0
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -206,6 +214,9 @@ def main(argv=None):
     q.set_defaults(fn=cmd_secret)
     q = sub.add_parser("status")
     q.set_defaults(fn=cmd_status)
+    q = sub.add_parser("play-data-default", help="Share Play Data's default in apps built from this config (wplay1)")
+    q.add_argument("value", choices=["on", "off"])
+    q.set_defaults(fn=cmd_play_data_default)
     a = p.parse_args(argv)
     return a.fn(a)
 

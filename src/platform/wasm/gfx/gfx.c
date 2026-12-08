@@ -754,8 +754,10 @@ void hulk_app_live(void) {
 void hulk_wasm_coop_view_restore(void);         /* coop.c (wcoop1): the logic view as the update left it */
 int hulk_wasm_bot_pad(uint8_t pad[18]);         /* bot.c (wbot1) */
 void hulk_wasm_statelog(void);                  /* bot.c (wpredict2): HULK_STATELOG, log only */
+void hulk_wasm_play_data_frame(void);           /* playdata.c (wplay1): Share Play Data, read only */
 void hulk_wasm_gfx_frame_end(void) {
     hulk_wasm_statelog();
+    hulk_wasm_play_data_frame();
     if (SIM->d3d_vblank_cb) ff_call(SIM->d3d_vblank_cb, 0);
     hulk_wasm_coop_view_restore();
     ff_frame_end();

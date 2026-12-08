@@ -433,8 +433,11 @@ static void save_clear(const char* host_dir) {
         k += (uint32_t)strlen(names + k) + 1;
     }
 }
+/* (wplay1) gfx/playdata.c: the game saves (a save game opened for writing): Share Play Data ends its chunk there */
+void hulk_wasm_play_data_saved(void) __attribute__((weak));
 FFG(0035618d) {         /* XCreateSaveGame(root, name UTF-16, disposition, 0, path out, size) -> error code */
     UNUSED;
+    if (hulk_wasm_play_data_saved && ARG(2) != OPEN_EXISTING) hulk_wasm_play_data_saved();
     char letter;
     const uint16_t* name = ARG(1) ? PTR(ARG(1)) : 0;
     uint32_t disp = ARG(2);

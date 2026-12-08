@@ -357,6 +357,7 @@ extern "C" void hulk_app_movie_quit(void);     // run/app/movie.c
 extern "C" void hulk_app_audio_quit(void);     // run/app/audio.cpp
 extern "C" int hulk_app_pad_stop(unsigned wait_ms);     // run/app/input.cpp
 extern "C" void hulk_coop_quit(void);          // run/app/netplay.cpp
+extern "C" void hulk_playdata_quit(void);      // run/app/playdata.cpp (wplay1): the chunk under way to the queue
 extern "C" void hulk_app_quit(int code)
 {
     static bool once;
@@ -364,6 +365,7 @@ extern "C" void hulk_app_quit(int code)
         return;
     once = true;
     hulk_coop_quit();           // (the guests get the last sets; a guest's throwaway save folder goes)
+    hulk_playdata_quit();
     hulk_app_movie_quit();
     hulk_app_audio_quit();
     // a controller thread stuck in SDL's gamepad init holds SDL's joystick lock, which SDL_Quit would wait on forever
