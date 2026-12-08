@@ -1161,6 +1161,12 @@ the log to the maintainer, who reads it by id.
   with Developer" (the settings screen has no description field). What is sent is what **Contents** lists, scrubbed as
   there (home folder and user name, room code, keys, token, addresses, long hex runs); never save data, the settings
   file or room secrets; held 14 days, readable only with the report's id (and the read key when set).
+- **On leaving (wlog2, temporary; the user, 2026-12-07).** While co-op's field bugs are chased, a session's end also sends
+  the session's report (kind `leave`): a guest leaving (the host's side), the host gone (a guest's side), every guest
+  gone, or this player turning Online Co-op off in a session. Same rules as a DESYNC's: once a session, only with Share
+  Co-op Reports On, sent after 300 ms (the player may be quitting the app). `kReportOnLeave` in netplay.cpp turns it off
+  (`HULK_COOP_REPORT_LEAVE=0` at run time). Deployed 2026-12-07 with the `REPORTS` migration, the read key, and Workers
+  Logs (`observability` in wrangler.jsonc).
 - **Contents** (runner, `netplay.cpp` "co-op reports"): build id, protocol, platform and arch, role, slot, players, the
   frame numbers (now, settled, last final, played, predicted, stalls, rollbacks), the status (state, why, drop reason),
   the session's settings line (the host's: what every peer runs; a player's own rows are not in it), the last ~2 minutes

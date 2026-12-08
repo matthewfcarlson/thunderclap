@@ -21,6 +21,7 @@
   "main": "src/index.js",
   "compatibility_date": "2026-10-01",
   "workers_dev": true,
+  "observability": { "enabled": true },   // wlog2: request logs kept by Cloudflare (Workers Logs), for co-op field bugs
   "durable_objects": {
     "bindings": [
       { "name": "ROOMS", "class_name": "Room" },   // one per room code

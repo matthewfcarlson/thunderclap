@@ -100,6 +100,7 @@ namespace {
 
 // ------------------------------------------------------------------------------------------------ constants
 void report_auto(const char* kind, const char* why);     // (wlog1) a DESYNC or stall: send the report when the player allows
+void report_leave(const char* why);                       // (wlog2) a session's end: the same, while kReportOnLeave
 // (wguest2) the status overlay (statusov.cpp): picture only
 extern "C" void hulk_status_notice(const char* text, int ms);
 extern "C" void hulk_status_flags(uint32_t flags);
@@ -1962,6 +1963,17 @@ void report_auto(const char* kind, const char* why) {
     SAY("sending a co-op report (%s): Share Co-op Reports is on", kind);
     report_launch(kind, why, 2000);
 }
+// (wlog2, temporary: the user, 2026-12-07, while co-op's field bugs are chased) a session's end sends this session's
+// report as a DESYNC does: once a session, only with the player's Share Co-op Reports On (the default in builds with a
+// lobby compiled in). The report's log is the last ~2 minutes. Turn off with kReportOnLeave = false (or
+// HULK_COOP_REPORT_LEAVE=0) once those bugs are found. (S->mu held)
+constexpr bool kReportOnLeave = true;
+void report_leave(const char* why) {
+    if (!kReportOnLeave || !env_int("HULK_COOP_REPORT_LEAVE", 1) || !share_on() || S->reported) return;
+    S->reported = true;
+    SAY("sending a co-op report (leave): Share Co-op Reports is on");
+    report_launch("leave", why, 300);         // (short: the player may be quitting the app)
+}
 // the Send Co-op Report row (menu 10). In a session every peer's menu follows the host's pad: a guest sends only when
 // its own player has Share Co-op Reports on
 void report_manual() {
@@ -2067,6 +2079,7 @@ void stop() {
         std::lock_guard<std::mutex> lk(S->mu);
         if (S->role == R_NONE) return;
         SAY("co-op off: %s", S->role == R_HOST ? "the room ends" : "leaving the room");
+        if (S->session) report_leave("this player turned co-op off in a session");
         drop_all();
         S->stopping = true;
         code = S->code, token = S->token, role = S->role;
@@ -2147,6 +2160,7 @@ void host_confirm(u32 limit) {
             p->left = true;
             p->left_at = std::max(S->last_final + 1, p->in_next);
             SAY("player %d left at frame %u", k + 1, p->left_at);
+            report_leave("a guest left the session");
             hulk_status_notice("Partner dropped", 6000);
         }
     }
@@ -2374,6 +2388,7 @@ int step(u32 f, u32 how, SetRec& o, u32* info) {
         else if (!h || h->st == P_GONE || S->desync) {
             SAY("the host has gone: playing on alone from frame %u (nothing this game saves is kept)", f + 1);
             if (!S->desync) hulk_status_notice("Host left - playing on alone", 10000);
+            report_leave("the host left the session");
             log_stats(true);
             S->session = false;
             S->status = ST_FAILED;
@@ -2394,6 +2409,7 @@ int step(u32 f, u32 how, SetRec& o, u32* info) {
         bool conf = best(f + 1, o);
         if (S->role == R_HOST && !conf && !any_guest() && o.mask == 1) {
             SAY("every guest has left: playing on alone from frame %u", f + 1);
+            report_leave("every guest left the session");
             log_stats(true);
             S->session = false;
             return 0;
