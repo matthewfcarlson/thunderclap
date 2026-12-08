@@ -4985,3 +4985,31 @@ queue shots, the player's settings, TAA, 1280x960):
   docs/multiplayer.md §26, docs/audio.md "Co-op".
 - Lesson: a sound that never plays may be the simulation's voice budget, not the mixer: log the voice manager's objects
   (type +0x74, distance +0x6c, bindings +0x10, voices +0x20) before touching the listener.
+
+## 2026-12-07 whud1: each co-op player's own health and rage in the game's HUD
+
+- The HUD's actor-dependent part is two functions: the gauge update `FUN_000cbc40` and its draw `FUN_000cc7e0`, both
+  reading HUDOverlay +0x14. Swapping that word for the call (gfx/hud_coop.c, an entry hook and a site hook) gives a guest
+  his own bar, ghost bar and rage segments; vfunc_3's refcounted `ref` swap (`FUN_00025960`) must never see it (it would
+  move character reference counts, so frees and the heap). The spike of waudit3 retargeted more than the gauge.
+- The gauge's bytes stay in game memory and differ between peers. That is sound because no simulation code reads them: an
+  XBE scan of every access to HUDOverlay +0x14c..+0x1a0 finds only the HUD's own constructor, set-up, teardown, vfunc_3
+  and the two gauge functions; 0x004dde78 is touched only by 0x000cbc40; no value-returning `hud_*` binding reads the gauge.
+  The ring is per peer and resimulation repeats the same calls, so no ring/join exclusion is needed.
+- Checks (build 115885, control 115884 at 4e77287b9: play3:30000 identical (115886), coop-sprint MISPREDICT (115885); earlier
+  build 115866, control 115865):
+  - play3:30000 identical to the control (115873);
+  - replays with the developer's two Hulks identical to the control at view 0 and view 1 (115874-115877);
+  - co-op runs with the guest damaged while the host is not, no DESYNC: 115866 (MISPREDICT), plus 115817 and
+    115825-115827 on the first build;
+  - hooks on/off records byte-identical (115850/115851);
+  - Metal: the guest's low bar against HEAD's full one (115849).
+  The wguest2 panel now shows the host's health.
+- Found on the way:
+  - **§17's local-views 0/1 records check fails on HEAD.** Views 0 and 1 part in a play3 replay with the developer's
+    second Hulk: particle at 1,337 and Hulk/camera at 4,399 (115875/115877 control); particle at 14,451 from 14,000
+    (115832/115833). The wdesync3 render-leftover fixes are session-only.
+  - A play3 replay with the second Hulk from 14,000 traps ("Unreachable instruction executed") at ~16,200 on HEAD.
+  - The test knob's SetHealth(0) on the second Hulk plays the game's own death and reload (115878; in the tutorial every
+    peer leaves gameplay, 115853).
+  - The resync test's verdict is false on HEAD (115859) though every hash agrees.

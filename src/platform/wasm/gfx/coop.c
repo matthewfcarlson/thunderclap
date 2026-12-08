@@ -769,16 +769,33 @@ static void leash_soft(int k, uint32_t ch, const float pk[3], float dx, float dz
     if (SIM->frame % 20 == 0) hulk_wasm_rumble_leash(k, ch ^ 0x4c454153u, 0.25f + 0.5f * f);
 }
 
-/* (wguest2) picture only: this instance's own Hulk (the local view, an extra Hulk) as the runner's overlay shows him: his
- * health and its maximum, whether he is down, and whether the leash is drawing him back. 0: no extra local Hulk (the main
- * actor's own HUD is the game's). Reads game state, writes none. */
+/* (wguest2, whud1) picture only: the runner's small partner panel on a guest (bottom left): the host's Hulk, his health and
+ * its maximum and whether he is down (wguest1's host down), with whether the leash is drawing this guest back. Since
+ * whud1 the game's own HUD shows the guest's own health and rage (hulk_wasm_coop_hud_actor), so the panel shows the
+ * partner. 0: no extra local Hulk in a session yet. Reads game state, writes none. */
 int hulk_wasm_coop_local_vitals(float* health, float* max, int* down, int* tether) {
     int k = g_view;
-    if (!hulk_net_mask() || k <= 0 || k >= coop_n() || !want(k) || !g_co.p[k].ch) return 0;
-    uint32_t ch = g_co.p[k].ch;
-    *health = rf(ch + CH_HEALTH), *max = rf(ch + 0x1b10);
-    *down = g_co.p[k].down ? 1 : 0, *tether = g_co.tether[k] ? 1 : 0;
+    uint32_t mainch = hulk_wasm_coop_player(0);
+    if (!hulk_net_mask() || k <= 0 || k >= coop_n() || !want(k) || !g_co.p[k].spawned || !mainch || mainch != g_co.main) return 0;
+    *health = rf(mainch + CH_HEALTH), *max = rf(mainch + 0x1b10);
+    *down = g_co.hd ? 1 : 0, *tether = g_co.tether[k] ? 1 : 0;
     return 1;
+}
+
+/* (whud1) the Hulk this peer's HUD gauge (health and rage, HUDOverlay +0x14 for FUN_000cbc40 / FUN_000cc7e0) follows,
+ * hud_coop.c: 0 the game's own (the main actor: no co-op, the local view is player 0's, or the local extra Hulk was not
+ * made yet), 1 *ch (the local view's extra Hulk, also while he is down or dying: players_update keeps p->ch only while
+ * the actor is in the level, so the bar empties), 2 none: his Hulk was removed (waiting to be made again) or the level
+ * changed under him (the gauge holds where it was). From game state and the local view only, so a resimulated frame
+ * decides as its first pass did. */
+int hulk_wasm_coop_hud_actor(uint32_t* ch) {
+    int k = g_view;
+    if (k <= 0 || k >= coop_n() || !want(k)) return 0;
+    const player* p = &g_co.p[k];
+    uint32_t mainch = hulk_wasm_coop_player(0);
+    if (!mainch || mainch != g_co.main) return p->spawned ? 2 : 0;
+    if (p->ch) return *ch = p->ch, 1;
+    return p->spawned ? 2 : 0;
 }
 
 /* (wguest1) the host's down. SetHealth 0x0003b1c0 (combat.c's hook calls this first): the main actor's health falling to
@@ -874,6 +891,23 @@ static void host_down_test(uint32_t mainch) {
     ff_call_this(0x0003b1c0u, mainch, 2, hb, 1u);
 }
 
+/* (whud1) HULK_COOP_TEST_GUESTHP=F:HP[,F:HP...] (tests): at frame F (every pass of it: a resimulation sets it again) player
+ * 1's health is set to HP as damage would (SetHealth 0x0003b1c0), so his own HUD gauge moves while the host's does not */
+static void guest_hp_test(void) {
+    static const char* e = (const char*)1;
+    if (e == (const char*)1) e = getenv("HULK_COOP_TEST_GUESTHP");
+    if (!e || !g_co.p[1].ch || g_co.p[1].down) return;
+    for (const char* q = e; q && *q; q = strchr(q, ',') ? strchr(q, ',') + 1 : 0) {
+        if ((uint32_t)atoi(q) != SIM->frame || !strchr(q, ':')) continue;
+        float h = (float)atof(strchr(q, ':') + 1);
+        uint32_t hb;
+        memcpy(&hb, &h, 4);
+        ff_call_this(0x0003b1c0u, g_co.p[1].ch, 2, hb, 1u);
+        hulk_coop_logf("hulk: coop: frame %u: test: player 1's health set to %.0f (now %.0f of %.0f)\n", SIM->frame,
+                       (double)h, (double)rf(g_co.p[1].ch + CH_HEALTH), (double)rf(g_co.p[1].ch + 0x1b10));
+    }
+}
+
 static void players_update(float dt) {
     uint32_t mainch = hulk_wasm_coop_player(0);
     if (!mainch) {
@@ -901,6 +935,7 @@ static void players_update(float dt) {
     int n = coop_n();
     host_down_update(dt, mainch, g_co.hd ? game_camera() : 0);
     host_down_test(mainch);
+    guest_hp_test();
     if (n > 1 && in_play && have0) floor_watch(0, mainch, p0, p0, have0);
     /* (wcoop3b) a player above the highest one still wanted (slot 2 leaving while slot 1 plays on) is past n: the
        loop below never saw him, and his Hulk stayed in the world */

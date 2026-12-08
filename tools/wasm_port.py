@@ -943,13 +943,18 @@ GFX_APP_HOOKS = {0x000df9e0: "ffh_hulk_app_fe_callback", 0x000f8e70: "ffh_hulk_a
                  0x0003b1c0: "ffh_hulk_app_health", 0x0013d410: "ffh_hulk_app_anim",
                  # (wmap1) the minimap's draw (Marker::FUN_000c8850, called from HUDOverlay's render): in a co-op session each peer's own
                  # camera, centre and icons while it draws (src/platform/wasm/gfx/minimap.c)
-                 0x000c8850: "ffh_hulk_app_map_draw"}
+                 0x000c8850: "ffh_hulk_app_map_draw",
+                 # (whud1) the HUD gauge's update FUN_000cbc40 (health and rage tweens, called from HUDOverlay::vfunc_3 in
+                 # another TU): in a co-op session it reads this peer's own Hulk (src/platform/wasm/gfx/hud_coop.c)
+                 0x000cbc40: "ffh_hulk_app_hud_gauge"}
 # site hooks of the app (a call inside its own TU, which an entry hook misses): Brief Move Prompts
 # (src/platform/wasm/gfx/hud_prompt.c, wprompt1): HUDOverlay::vfunc_4's call of the button hint's draw FUN_000cf740
 GFX_APP_SITE_HOOKS = {(0x000d05f0, 0x000cf740): "ffh_hulk_app_hud_prompt",
                       # (wmap1) the minimap's heading matrix call, once per Hulk icon just before its draw (minimap.c)
                       (0x000c8850, 0x0022cd50): "ffh_hulk_app_map_icon",
-                      (0x000c8850, 0x00293d00): "ffh_hulk_app_map_pos"}
+                      (0x000c8850, 0x00293d00): "ffh_hulk_app_map_pos",
+                      # (whud1) HUDOverlay::vfunc_4's call of the gauge's draw FUN_000cc7e0: this peer's own Hulk (hud_coop.c)
+                      (0x000d05f0, 0x000cc7e0): "ffh_hulk_app_hud_gauge_draw"}
 _HOOKS = None
 
 

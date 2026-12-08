@@ -1895,7 +1895,8 @@ requests and mask in game state (now cleared); `hulk_wasm_coop_pose_skin` read l
 - **High-ish (visible).** The HUD (health, rage, score, combo, mission text), rumble and the audio listener follow the main
   actor on every peer: a guest sees the host's bars (the minimap and Spatial Audio follow the local Hulk). Needs the HUD's
   read of the main actor swapped per peer, which is game state in the overlay objects: do it by drawing the HUD from the
-  local player's numbers in the runner (picture only), never by swapping the main actor in the simulation.
+  local player's numbers in the runner (picture only), never by swapping the main actor in the simulation. (whud1: the
+  health and rage gauge is each peer's own, section 27; score, combo and mission text are shared by design.)
 - **Medium.** Scripts and AI conditions that read the main actor directly (about 76 functions, section 6.1: attack tokens,
   `am_UpdateKnownPlayerPos`, position and distance queries, "the Hulk is in the zone" triggers, `am_SetActorPosition`
   teleports) mean the host only. A trigger only the guest can reach does not fire; a scripted warp moves the host and the guest
@@ -1959,7 +1960,8 @@ path of a thrown prop on a character is not traced), so no filter was added.
 - **Landed: a guest's own health bar.** The bottom-left panel ("YOU", a bar, "YOU - DOWN") reads the local view's Hulk
   (`hulk_wasm_coop_local_vitals`: CCharacter +0x1b0c health, +0x1b10 maximum, game state read only). The game's own HUD
   still shows the host's bars: it is not replaced, and rage, score, combo and mission text are not mirrored for the guest
-  (the rage meter's field was not traced).
+  (the rage meter's field was not traced). (Superseded by whud1, section 27: the game's HUD shows the guest's own health
+  and rage, and the panel shows the host's.)
 - **Landed: the resync.** On a hash mismatch the host (`compare_hash`) no longer drops the guest: it sends `T_DESYNC` with a
   flag byte and puts that peer back to `P_WANT_JOIN` (out of the set from the next frame: its Hulk goes, as when a player
   leaves; `start`, `in_u` and the transfer cleared); the next frame end prepares a join snapshot for it as for a later guest
@@ -2036,6 +2038,73 @@ near enough hears them); the reverb send and centre / LFE of a guest's voices st
   real is to keep the HUD overlay's per-frame state (one HUDOverlay's block and the globals it writes) out of the hash, the
   snapshot and the ring as per-peer host state, rebuilt each frame from the local Hulk, so game state no longer holds a
   number only one peer reads. Until then a guest's own bar is the runner's panel (section 26).
+
+  **Landed: each player's own gauge (whud1, 2026-12-07).** The guest's real HUD shows his own health bar, ghost (damage)
+  bar and rage segments in their normal place. The actor-dependent part of the HUD is small: the gauge's update
+  `FUN_000cbc40` (called from vfunc_3) and its draw `FUN_000cc7e0` (from vfunc_4) are the only code that reads HUDOverlay
+  +0x14 (health +0x1b0c, `FUN_00036090`, the rage mode +0x1b28, the range `FUN_000360b0` and the thresholds); the score
+  (`lastValue` from the timer), the boss bar (`FUN_000cf4b0`, by names), the button hint and the screen-space globals
+  (from 0x4de600/604 only) are the same on every peer and stay untouched. `gfx/hud_coop.c`: an entry hook on 0x000cbc40
+  and a site hook on vfunc_4's call of 0x000cc7e0 put this peer's own Hulk in +0x14 for the call and the word back right
+  after (coop.c `hulk_wasm_coop_hud_actor`: the local view's extra Hulk while his actor is in the level, down or dying
+  included, so the bar empties; once his Hulk is removed and until it is made again the update is skipped, the gauge holds,
+  and the draw reads the main actor's range; before his Hulk is first made, the main actor's gauge as before). vfunc_3's counted reference (`FUN_00025960` on `parent->target->ref`) never sees the swap,
+  so no character reference count moves (that would move frees and the heap). The host (view 0), faithful runs and
+  replays pass straight through; `HULK_HUD_COOP_OFF=1` is the control, `HULK_HUD_COOP_LOG=N` prints the gauge.
+
+  *Not the exclusion the earlier note proposed, and why.* The gauge's bytes (HUDOverlay +0x14c..+0x1a4, the alpha flag
+  0x004dde78, the gauge parts' frame state in the lists at +0x168 / +0x19c) stay in game memory and simply differ between
+  peers, which is safe because nothing of the simulation reads them: (1) an XBE scan of every instruction touching
+  HUDOverlay +0x14c..+0x1a0 finds only the HUD's own constructor 0x000d1720, set-up 0x000d2c30 / 0x000d3170, teardown
+  0x000cb870, vfunc_3 and the two gauge functions (FEBackground's hits are another class); 0x004dde78 is referenced only
+  by 0x000cbc40; the gauge parts are loaded into those lists by the set-up and dropped by the teardown. (2) The HUD's
+  value-returning Lua bindings (`hud_GetVisibility` +0xb8 and the overlay manager's flags, `hud_GetButtonHintID` +0x214,
+  `hud_triggerButtonHintBegin`, the icon / arrow handles) read none of the gauge's fields, so no script reads them back;
+  `hud_glowHealth` / `hud_glowRage` only write. (3) The desync digest (`ff_probe_digest`, coop.c's props and poses) and
+  the checkpoint records never walk the overlay. (4) The gauge update allocates nothing, plays no sound and draws no
+  random number (its calls are the tween 0x000cb7d0, the fade 0x000caa60, the unlock query 0x00092940 and the gauge
+  parts' own frame-controller slots). A rollback restores this peer's own gauge with the rest of its memory (the ring
+  holds each peer's own pages) and the resimulated frames make the same calls (the choice reads game state and the
+  local view only, never host state that a restore would leave behind); a join or resync hands the guest the host's gauge
+  bytes, and the tween eases them to his own numbers (`f154` is set from his health every update, the ghost bar follows
+  at `dt * 200`). Excluding the bytes from the ring and the join would have needed restore-time patching and
+  resimulation special cases for no gain.
+
+  *Tests.* Final build 115885 on 4e77287b9 against control 115884 (HEAD): play3:30000 identical to the control (115886),
+  coop-sprint:9000:2 MISPREDICT=5 with the guest damaged (115885). Build 115866 on 474c4bb9d, control 115865, with
+  `test --exe 115866 --control 115865`: play3:30000 records identical to the control's (115873, gate ok). Records of the developer's two Hulks in play3
+  (`HULK_SETTINGS=developer=1,dev_coop_local=2`) identical to the control's at each view over the common records:
+  from frame 1,600 to 7,000 at view 0 (115875) and view 1 (115877), and from 14,000 (`HULK_COOP_FROM`) to 16,000 at view 0
+  (115874) and view 1 (115876). So the change adds nothing to the records at either view. **This section's view 0/1 check
+  does not hold on HEAD any more:** without this change, views 0 and 1 part at frame 1,337 (particle) and 4,399 (the Hulk,
+  camera) in the first replay and at 14,451 (particle) in the second (also 115832/115833 on cb297f2d2). The wdesync3 fix
+  of the render function's particle leftovers is session-only, so a replay with the developer's Hulks still carries
+  them; not followed further here. Co-op, with the guest's health set by `HULK_COOP_TEST_GUESTHP` (new test knob, coop.c:
+  `F:HP,...` sets player 1's health through SetHealth at frame F, every pass of it) while the host's stays full:
+  - coop:9000:2 with `HULK_COOP_MISPREDICT=5` (115866);
+  - on the first build (115817, cb297f2d2): coop:9000:2 (115817), coop-sprint:9000:2 (115825), MISPREDICT=5 (115826,
+    ~200 rollbacks a peer), coop:9000:3 (115827);
+  - on 80fc9fb93: coop:6000:2 (115862).
+  In every one, every tag agrees, there is no DESYNC and the game's events match. The guest's log shows his gauge at his
+  own health (e.g. 900/852 after 400), the host's at 1,350.
+  A/B of the HUD change alone (115850, 115851: hooks on and off in the second replay, view 1, the Hulk's health set three
+  times): byte-identical records while the gauges differed from 14,400 on. Metal: play3 at 16,000-16,300 with that Hulk's
+  health set to 300 (115849, against HEAD's build): the guest's HUD shows his low bar and the red ghost bar draining where
+  HEAD shows the host's full bar; no other pixel differs.
+  The down case (115878, `GUESTHP=14600:0`): the gauge reads him at 0 and the ghost bar drains. But the knob's SetHealth(0)
+  starts the game's own death sequence (the Hulk falls, then a hint screen and a reload, with no HUD drawn), so the empty
+  bar is in the log only. After the reload it holds until his Hulk is made again (15,770), then reads him. The same knob
+  in the tutorial takes every peer out of gameplay (115853, no desync). How a session's guest goes down by damage
+  (wguest1) was not shot.
+  A resync (`HULK_COOP_TEST_RESYNC=1`, 115854) agrees after the restore (38 hashes), and the gauge returns to the guest's
+  Hulk once it is made again. The test's verdict is false on HEAD too (115859, every hash agreeing).
+  Not shot: a rage-mode (+0x1b28) difference between peers.
+
+  **The panel.** The wguest2 panel's own-health bar is gone. A guest's bottom-left panel is now the small partner
+  indicator (Metal shots 115881 / 115882, `HULK_STATUS_SHOW`): the host's health ("HOST", "HOST - DOWN" during wguest1's host down; `hulk_wasm_coop_local_vitals` keeps its
+  name and bytes 18..29 of the frame notes, so netplay.c and netplay.cpp are unchanged), shown once the guest's Hulk was
+  made; the leash flag stays. The host sees no partner panel: netplay.cpp feeds the panel to guests only (`R_GUEST`); a
+  host-side panel of the guests' health needs that line and a second slot's numbers.
 
 ## 28. The soak bot (wbot1, 2026-12-03)
 

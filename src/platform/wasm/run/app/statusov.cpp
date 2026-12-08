@@ -1,12 +1,12 @@
 // The status overlay (wguest2, docs/multiplayer.md 26): short messages over the picture in an online co-op session
-// ("Waiting for host", "Partner dropped", "Out of sync", the leash's warning, "report sent: ID") and a guest's own health
-// bar. Picture only, remastered only (a session exists only there) and never in a replay (a replay has no session): it
+// ("Waiting for host", "Partner dropped", "Out of sync", the leash's warning, "report sent: ID") and, on a guest, a small
+// partner panel: the host's health (whud1; until then the guest's own, which the game's HUD now shows). Picture only, remastered only (a session exists only there) and never in a replay (a replay has no session): it
 // is made of what netplay.cpp tells the runner each frame, never of the game's state, and the game's HUD is not touched.
 // A render pass at the end of the frame draws two small images in the sink's fifth and sixth overlay slots (bgfx_sink.cpp:
-// 4 the banner, top and centred; 5 the guest's panel, bottom left), made again only when their contents change. The text
+// 4 the banner, top and centred; 5 the partner panel, bottom left), made again only when their contents change. The text
 // is photo.cpp's 5x7 font, scaled in whole pixels.
 // HULK_STATUS_SHOW=N (tests: Metal shots) draws without a session: bit 0 waiting for the host, 1 the leash, 2 partner
-// dropped, 3 out of sync, 4 report sent, 5 the guest's panel at 60% health, 6 the panel's Hulk down.
+// dropped, 3 out of sync, 4 report sent, 5 the partner panel at 60% health, 6 the panel's Hulk (the host) down.
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,7 +41,7 @@ struct Note {
 std::mutex s_mu;
 std::vector<Note> s_notes;                // the timed messages, newest last
 std::atomic<uint32_t> s_flags{0};
-std::atomic<uint32_t> s_vitals{0}, s_hp{0}, s_max{0};   // the guest's own Hulk (bit 0 valid, 1 down); health, maximum as float bits
+std::atomic<uint32_t> s_vitals{0}, s_hp{0}, s_max{0};   // the partner (the host's Hulk: bit 0 valid, 1 down); health, maximum as float bits
 std::atomic<uint32_t> s_gen{0};           // bumped when a timed message is added
 
 struct Img {
@@ -108,7 +108,7 @@ class StatusPass final : public rm::Pass {
             else
                 banner(*p, lines);
         }
-        // the guest's own panel
+        // the partner panel
         uint32_t v = s_vitals.load();
         float hp = 0, mx = 0;
         uint32_t hb = s_hp.load(), mb = s_max.load();
@@ -146,7 +146,7 @@ class StatusPass final : public rm::Pass {
     void panel(const SinkPresent& p, int pct, bool down)
     {
         int k = std::max(2, p.h / 300), pad = 3 * k, barW = 40 * k, barH = 5 * k;
-        std::string label = down ? "YOU - DOWN" : "YOU";
+        std::string label = down ? "HOST - DOWN" : "HOST";
         int w = std::max(barW, textW(label, k)) + 2 * pad, h = pad + 7 * k + 2 * k + barH + pad;
         m_pimg.make(w, h);
         m_pimg.rect(0, 0, w, h, 0xC0101418u);
@@ -189,7 +189,7 @@ extern "C" void hulk_status_notice(const char* text, int ms)
 }
 // the persistent messages: bit 0 waiting for the host, bit 1 the leash is drawing this guest back
 extern "C" void hulk_status_flags(uint32_t flags) { s_flags = flags; }
-// a guest's own Hulk (bit 0 valid, bit 1 down; the module's notes of the frame, netplay.cpp)
+// a guest's partner panel: the host's Hulk (bit 0 valid, bit 1 down; the module's notes of the frame, netplay.cpp)
 extern "C" void hulk_status_vitals(uint32_t w, float hp, float mx)
 {
     uint32_t a, b;
