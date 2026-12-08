@@ -2052,6 +2052,72 @@ in the sound and particle tags only, from 37,953 (the extra Hulk's sounds), ever
 Open: whether the host hears the guest (his mix is his own camera's; the guest's voices now start on every peer, so a host
 near enough hears them); the reverb send and centre / LFE of a guest's voices stay the host camera's.
 
+### 26.1 Falling through the floor, and the ambients' blocks (wfall1, 2026-12-08)
+
+**Field report (user, 2026-12-07, online co-op, cf40741):** on an open street the host's Hulk fell through the floor on
+the host's own screen (Android host, Bazzite guest over a TURN relay, ~1,650 rollbacks mostly depth 2, 16 stalls), then
+moved and jumped as if in water. No DESYNC, no report. **Not reproduced.** Tried on the dev co-op (`dev_coop_local=2`)
+and in sessions: play3 from 13,000 / 14,000 / 15,000 / 38,000 with the second Hulk spread 200-310 units (soft leash and
+streaming logs; 116022-116025, 116057, 116070-116082, 116097-116098, 116119-116126, 116129-116144), coop / coop-sprint
+with `HULK_COOP_MISPREDICT=5`, also spread 250 (116101/116102, 116116/116117, 116127/116128), the bot soaks
+116015/116016. The main actor's room was always resident (the detector below never fired).
+
+- **What "as if in water" is.** A Hulk with no ground under him sinks to about 6 units below a water surface and leaps
+  out again on a ~107-frame cycle. Seen often: the second Hulk (put there by the developer's spread and the leash) and
+  once the main actor (116057, frame 29,281: 16.6 -> -16.0 at (-1550.8, -643.8), room 276) settle at y -16 under the
+  city's sea plane (y -10, docs/water.md: one plane under the whole city), and at y -31 in the outskirts' river (surface
+  y -25.2; 116071/116073). Those spots are water in the original too: in a faithful play3 run with the main actor
+  nearby and the rooms resident, the ground query finds nothing there (116118, debug hook: (-1550.8, -643.8),
+  (-1541.5, -589.4), (-1576.2, -569.4) in room 276, (-1706.8, -712.9) in room 337). Since the sea plane lies under every
+  street, a Hulk whose street has no collision would drop to y -16 and behave exactly like this: the report reads as the
+  host's game finding no street under him (the room not resident, or its data gone), not a position glitch. The host
+  is the main actor, whose rooms are the game's own; co-op streaming (section 19) evicts only rooms marked as wanted for
+  an extra Hulk.
+- **Detectors (always on, "hulk: floor:" log lines, so in co-op reports' logs):** coop.c's floor watch's `FALL END` line
+  now gives the ground under the Hulk, looked for from where the fall began and from 60 above (`ground A / B`, `none`
+  when nothing is there, `BELOW GROUND` when the first finds a surface more than 2 above where he stopped). A bridge or
+  bank over water also counts there: the three `BELOW GROUND` lines in 116071/116073 are the second Hulk in the river
+  under a surface at y 0. stream.c logs `WARNING ... the main actor's room N is not resident` when the room the main
+  actor stands in has not been resident for 15 updates (then every 300). It never fired.
+- **Not landed, for lack of evidence:** clearing "ours" for rooms of the main actor's set (a room an extra Hulk asked for
+  first, later wanted by the game too, stays a cap victim while the extra still wants it; old and new rules gave
+  identical records in four runs, 116070-116073), and holding forced unloads while a load is in flight (did not change
+  the crash below, 116097).
+- **A streaming crash (open, for the streaming lane; a candidate for the field fall's "room data gone").** play3 + the
+  developer's second Hulk spread from 13,000 crashes in the stream pump's load completion 0x00207410 on a room slot:
+  through 0x00204f00 on a node whose stream (+0x38) is 0 ("indirect call to 0x5f746400", spread 250, ~16,770:
+  116070/116072/116097) or through `n->slot->FUN_00266220` ("indirect call to 0x00003736", spread 210 and 240, ~28,600:
+  116129, 116122, 116130; lldb stacks on builds 116044 / 116099). With and without the pedestrian fix below (116129 is
+  without it); gone with `HULK_COOP_STREAM=0` (116098). It follows bursts of forced unloads ("the main actor's set
+  needs the slot", state 1 and 3 rooms, some while a load is in flight). Three of the 13 spreads tried crash (210
+  with and without the fix, 240 and 250 with it).
+- **The ambients' blocks (fixed, coop.c `amb_prune`, an entry hook on CAmbientsManager's update 0x00080b70; wdesync6's
+  open NaN trap).** The ambient manager keeps pedestrians and traffic for seven city blocks around the main actor (block
+  keys at +0x1920 + 0x3f0 g, rewritten by 0x0007da70 from the stream pump 0x002089f0, before the update). When a block
+  leaves, 0x0007da70 itself removes the vehicles of blocks no longer kept (0x0007b880), but not the pedestrians: those go
+  by their distance to the main actor first. A pedestrian remembers its block (+0xbc) and the game looks it up without
+  checking (0x0007a200 -> -1): the walk 0x0007bf80 then takes its next waypoint from block -1 and the removal
+  0x0007b3e0 drops counts there. With the multi-Hulk rules' nearest-Hulk distance a pedestrian near a guest outlived
+  its block: play3 + the second Hulk from 13,000 walked one to a garbage waypoint, its CAnimState transform went NaN
+  (0x7febab2b) and FUN_0022ca90's NaN contract trapped (traced with entry hooks and an lldb watchpoint: 0x0007bf80+692
+  stores the waypoint into the vdc at +0xdc, then 0x00081b20's orientation and root motion). A real co-op bug, not a
+  replay artifact: the block keys come from the game's own streaming. Now, while co-op Hulks exist, a pedestrian whose
+  block is gone is removed before the update, as 0x0007da70 removes vehicles (block word cleared first; never-despawn
+  ones, +0x28 bit 8, left), on every peer alike (game state only). A pedestrian near a guest but outside the main actor's
+  seven blocks now vanishes. `HULK_COOP_AMBPRUNE=0` turns it off (A/B). With contracts on (the default, pre.h) the NaN
+  trapped in the field too: a crash, not the fall. Not yet seen firing in an online session (none of the session tests
+  above removed one), so untested under rollback; it reads and writes game state only.
+- **Checks (app build 116099, control 116059 at HEAD 3c8ac5139):** play3:30000 records identical (116100, gate 0); the
+  trap's setup runs on from 13,000 / 15,000 (116109 / 116111; 14 / 12 removals) and traps at 15,870 with the fix off
+  (116110); views 0 / 1 identical from 0 to 30,000 (116103/116106), from 14,000 to 21,000, past the old trap
+  (116104/116107), spread 200 (116105/116108) and from 38,000 to 45,000 (116112/116113); coop:12000:2 with
+  `HULK_COOP_MISPREDICT=5` (116116) and coop-sprint:24000:3 with MISPREDICT=5 and `HULK_COOP_TAGS=1` (116117) agree
+  throughout; with `HULK_COOP_LOG=1` (the new ground queries live) and with spread 250 no desync either
+  (116101/116102, 116127/116128), though with the log on the harness counts 0 hashes and fails its verdict, as it does
+  on HEAD (116114).
+- **Next, for the fall:** the streaming crash above; a field log or co-op report with the floor lines; failing that,
+  the report could carry each Hulk's place, room and room state and the ground query's hit every few seconds.
+
 ## 27. Partner damage filter and the guest's HUD (waudit3, 2026-12-02)
 
 - **Thrown props and any other damage between Hulks.** The smart prop's collision with a character (0x001da540) calls the

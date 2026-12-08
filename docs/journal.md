@@ -5094,3 +5094,18 @@ queue shots, the player's settings, TAA, 1280x960):
 - Remote Hulks snap 10-30 units when a 2-4 s gap is corrected; shallow rollbacks move them ~0.1.
 - The resync test's verdict still fails on HEAD too (115962): every hash agrees.
 
+## 2026-12-08 wfall1: pedestrians outliving their block in co-op (wdesync6's NaN trap); the field fall not reproduced
+
+- wdesync6's NaN trap (play3 + the developer's second Hulk from 13,000-15,000, FUN_0022ca90's NaN contract at ~15,900)
+  is a real co-op bug: a pedestrian kept alive by the nearest-Hulk despawn rule outlived its ambient block, and
+  0x0007a200's unchecked lookup (-1) made the walk 0x0007bf80 read a garbage waypoint. Fixed host-side (coop.c
+  `amb_prune` on 0x00080b70: such pedestrians are removed while co-op Hulks exist). Faithful play unchanged (116100).
+- Found with entry hooks (HULK_WASM_DEBUG_HOOKS) on 0x0022ca90 / 0x00081b20 / 0x00080b70 and an lldb watchpoint rig
+  on the macOS hulk-app run through `native_replay.py run --exe WRAPPER` (wasm address = host address - the memory base
+  from `hulk_run_memory`); the block keys' writer (0x0007da70 under the stream pump) by an lldb watchpoint too.
+- The field fall (host through a street, then "in water") is not reproduced. "As if in water" is a Hulk with no
+  ground: he sinks ~6 under a water surface and leaps out every ~107 frames; the city's sea plane (y -10) lies under
+  every street, so a missing street gives exactly that. Spots where Hulks did it in tests are water in the original too
+  (a faithful ground scan, 116118). New floor log lines (ground query at FALL END, main actor's room not resident).
+- Open: a co-op streaming crash in the stream pump's load completion (0x00207410 -> 0x00204f00 / 0x00266220 on a bad
+  room slot) in three of 13 spreads tried (210 also without the pedestrian fix); docs/multiplayer.md 26.1.

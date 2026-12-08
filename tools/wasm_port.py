@@ -863,6 +863,7 @@ GFX_APP_HOOKS = {0x000df9e0: "ffh_hulk_app_fe_callback", 0x000f8e70: "ffh_hulk_a
                  # cow / pedestrian spawners (the Hulks in turn), a prop throw (the thrower's own camera)
                  0x001c4010: "ffh_hulk_app_coop_vis", 0x0007e680: "ffh_hulk_app_coop_spawn_cars",
                  0x0007e740: "ffh_hulk_app_coop_spawn_cows", 0x00080820: "ffh_hulk_app_coop_spawn_peds",
+                 0x00080b70: "ffh_hulk_app_coop_ambients",
                  0x001841a0: "ffh_hulk_app_coop_throw",
                  # (wsnd1) the sound objects: an object's distance (CSoundVoiceManager 0x001f42d0, from
                  # CSoundRealTimeManager's TU) to the nearest Hulk, and the voice update 0x001f5c20 (from

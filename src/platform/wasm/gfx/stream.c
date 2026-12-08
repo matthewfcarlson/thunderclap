@@ -129,6 +129,7 @@ static void heap_log(void) {
 #define MAXP 3
 #define NROOMS 0x400
 #define CAP 20                          /* the manager's room slots */
+#define MAIN_UNRES 15                   /* (wfall1) the detector's updates */
 #define STRAY 45                        /* updates an extra Hulk's room may be away before he is put back */
 #define REG_PTR 0x004e231cu             /* 0x001c3d90's object: +4 the rooms (+0x28 last index, +0x2c the array) */
 #define M_SLOTS 0x48                    /* 22 x 0x3c: 20 rooms, 2 districts; +4 used */
@@ -156,10 +157,12 @@ static struct {
     int32_t put_back[MAXP];             /* 1: coop.c puts player k back */
     uint32_t mgr;                       /* the manager the bitmap belongs to */
     uint32_t trans;                     /* its table (a new location: the bitmap starts over) */
+    int32_t main_unres;                 /* (wfall1) updates the main actor's room has not been resident (log only) */
 } g_sm GAME_STATE;
 
 int hulk_wasm_coop_players(void);
 uint32_t hulk_wasm_coop_player(int k);
+void hulk_coop_logf(const char* fmt, ...) __attribute__((format(printf, 1, 2)));   /* netplay.c */
 
 static int log_level(void) {
     static int l = -1;
@@ -429,6 +432,20 @@ static void stream_apply(uint32_t m, int after_delta) {
     if (promoted && !rd(m + M_REQUEST)) {
         uint32_t e = entry_0(m, rm);
         if (e) *(uint32_t*)PTR(m + M_REQUEST) = e;
+    }
+    /* (wfall1) the detector: the room the main actor stands in is not resident (no floor under him) for MAIN_UNRES
+     * updates while co-op Hulks stream. Log only ("hulk: floor:" lines, outside the peers' event comparison), always
+     * printed so that a field log or co-op report names it (docs/multiplayer.md 26.1). */
+    {
+        uint32_t ch0 = hulk_wasm_coop_player(0);
+        float p0[3];
+        int r0 = ch0 && !after_delta && actor_pos(ch0, p0) ? room_at(p0) : 0;
+        int bad = r0 && st[r0] != 1 && st[r0] != 3;
+        g_sm.main_unres = bad ? g_sm.main_unres + 1 : 0;
+        if (bad && (g_sm.main_unres == MAIN_UNRES || g_sm.main_unres % 300 == 0))
+            hulk_coop_logf("hulk: floor: WARNING frame %u: the main actor's room %d is not resident (state %d, anchor room %d "
+                           "state %d) for %d updates at (%.1f, %.1f, %.1f)\n", SIM->frame, r0, st[r0], rm, st[rm],
+                           g_sm.main_unres, (double)p0[0], (double)p0[1], (double)p0[2]);
     }
     /* an extra Hulk whose room is not resident for a while is put back (coop.c) */
     for (int k = 1; k < MAXP; k++) {

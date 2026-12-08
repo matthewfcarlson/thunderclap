@@ -736,9 +736,16 @@ static void floor_watch(int k, uint32_t ch, const float pk[3], const float p0[3]
     } else {
         if (g_fw.armed[k]) {
             int room = 0, rs = hulk_wasm_stream_room_state(pk, &room);
-            hulk_coop_logf("hulk: floor: frame %u: FALL END player %d: %.1f -> %.1f in %d updates (dy %.2f) room %d state %d, main y %.1f; %s\n",
+            /* (wfall1) the ground under him, looked for from just above where the descent began and from 60 above: a
+             * surface well above where he stopped is one he went through (BELOW GROUND) */
+            float g1 = 0, g2 = 0;
+            int h1 = ground_at(pk[0], pk[2], g_fw.from[k] + 1.0f, &g1), h2 = ground_at(pk[0], pk[2], pk[1] + 60.0f, &g2);
+            int below = h1 && g1 > pk[1] + 2.0f;
+            hulk_coop_logf("hulk: floor: frame %u: FALL END player %d: %.1f -> %.1f in %d updates (dy %.2f) room %d state %d, main y %.1f; "
+                    "ground %s%.1f / %s%.1f%s; %s\n",
                     SIM->frame, k, (double)g_fw.from[k], (double)pk[1], g_fw.n[k], (double)dy, room, rs,
-                    have0 ? (double)p0[1] : 0.0, gr);
+                    have0 ? (double)p0[1] : 0.0, h1 ? "" : "none ", (double)g1, h2 ? "" : "none ", (double)g2,
+                    below ? " BELOW GROUND" : "", gr);
         }
         g_fw.n[k] = 0, g_fw.armed[k] = 0;
     }
@@ -1552,6 +1559,53 @@ void ffh_hulk_app_coop_snd_steps(uint32_t ecx, uint32_t edx, void* st, void* rb)
         float p[3];
         if (ch && rd(ch + 0x120) && actor_pos(ch, p)) ff_call_this(0x001ed0b0u, ecx, 1, ch);
     }
+}
+/* (wfall1) the ambients' blocks. CAmbientsManager (0x00080b70's this) keeps the pedestrians and the traffic of seven
+ * blocks of the city (rooms) around the main actor: the block keys at +0x1920 + 0x3f0 * g (rewritten by the streaming's
+ * room callbacks, 0x0007da70 under 0x002089f0, before this update), their cells and counts after them. A pedestrian
+ * (+0x354c, count +0x359c) remembers its block at +0xbc, and the game looks it up again without checking it was found
+ * (0x0007a200 -> -1): the walk 0x0007bf80 then reads its next waypoint from block -1 (memory before the table) and the
+ * removal 0x0007b3e0 drops counts there. In the original no pedestrian outlives its block: it is despawned by its
+ * distance to the main actor before his blocks move on. With co-op Hulks the distance is to the nearest Hulk (the
+ * multi-Hulk rules), so a pedestrian near a guest outlived its block: play3 with the developer's second Hulk from 13,000
+ * walked one to a garbage waypoint, its pose went NaN and FUN_0022ca90's NaN contract trapped at ~15,900 (wdesync6's
+ * open trap; with this off it traps at 15,870 from 13,000, with it on it runs on: jobs 116110 / 116109).
+ * Whenever co-op Hulks exist, a pedestrian whose block is gone is removed before the update, as a far one would be (its
+ * block word cleared first, so the removal drops no count of another block); a never-despawn one (+0x28 bit 8) is left.
+ * So a pedestrian near a guest but outside the main actor's seven blocks vanishes. Vehicles keep a block too (+0x38,
+ * looked up the same way by the lane changes 0x0007b4f0) but no run has shown one outliving it: not handled. Game state
+ * only: every peer removes the same ones at the same update. HULK_COOP_AMBPRUNE=0: off (A/B tests). */
+#define AMB_KEYS 0x1920u
+#define AMB_KEY_STRIDE 0x3f0u
+#define AMB_PEDS 0x354cu
+#define AMB_NPEDS 0x359cu
+#define FN_PED_REMOVE 0x0007b3e0u
+static int amb_block_in(uint32_t mgr, int32_t key) {
+    for (uint32_t g = 0; g < 7; g++)
+        if ((int32_t)rd(mgr + AMB_KEYS + AMB_KEY_STRIDE * g) == key) return 1;
+    return 0;
+}
+static void amb_prune(uint32_t mgr) {
+    static int off = -1;
+    if (off < 0) off = getenv("HULK_COOP_AMBPRUNE") && *getenv("HULK_COOP_AMBPRUNE") == '0';
+    int extra = 0;
+    for (int k = 1; k < MAXP; k++) extra |= g_co.h_ok[k];
+    if (off || !mgr || !extra) return;
+    for (int i = 0; i < (int)rd(mgr + AMB_NPEDS) && i < 20; i++) {
+        uint32_t it = rd(mgr + AMB_PEDS + 4u * (uint32_t)i);
+        int32_t key = it ? (int32_t)rd(it + 0xbc) : -1;
+        if (!it || key < 0 || (rd(it + 0x28) & 0x100) || amb_block_in(mgr, key)) continue;
+        if (log_level()) hulk_coop_logf("hulk: coop: frame %u: pedestrian %d removed: its block %d left the ambients\n", SIM->frame, i,
+                                        (int)key);
+        *(int32_t*)PTR(it + 0xbc) = -1;
+        ff_call_this(FN_PED_REMOVE, mgr, 1, (uint32_t)i);
+        i--;
+    }
+}
+void ffgo_00080b70(uint32_t, uint32_t, void*, void*);
+void ffh_hulk_app_coop_ambients(uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    amb_prune(ecx);
+    ffgo_00080b70(ecx, edx, st, rb);
 }
 /* a spawner's call for the next Hulk in turn */
 static void focus_call(void (*orig)(uint32_t, uint32_t, void*, void*), uint32_t ecx, uint32_t edx, void* st, void* rb) {
