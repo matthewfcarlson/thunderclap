@@ -17,8 +17,10 @@
  *
  * So the gauge's bytes (HUDOverlay +0x14c..+0x1a4 and the gauge parts' frame state) are each peer's own. They stay in
  * game memory: nothing of the simulation reads them (docs/multiplayer.md 27: the HUD's Lua bindings return only the
- * visibility, the button hint's id and icon handles; the gauge parts are the HUD's own; the desync check's digest and
- * the checkpoint records never look at the HUD), a rollback restores this peer's own gauge with the rest of its memory
+ * visibility, the button hint's id and icon handles; the desync check's digest and the checkpoint records never look at
+ * the HUD), with one exception wdesync6 found: the gauge parts are ParticleControllers advanced in the simulation, whose
+ * emitters drew from the shared particle generators (the particle tag parted), so the HUD's update runs with this peer's
+ * own generators (ffh_hulk_app_hud_update below). A rollback restores this peer's own gauge with the rest of its memory
  * and the resimulated frames make the same updates (the choice depends only on game state and the local view), and a
  * join or resync hands a guest the host's gauge, which eases to his own numbers within a second. The score, the boss bar,
  * the button hint, the screen-space globals and the minimap (minimap.c) are not touched.
@@ -68,6 +70,18 @@ void ffh_hulk_app_hud_gauge(uint32_t ecx, uint32_t edx, void* st, void* rb) {
                 how == 1 ? "local" : how == 2 ? "held" : "main", who, who ? (double)*(const float*)PTR(who + 0x1b0c) : 0.0,
                 (double)*(const float*)(h + 0x154), (double)*(const float*)(h + 0x158), *(const int32_t*)(h + 0x1a0));
     }
+}
+
+/* (wdesync6) HUDOverlay::vfunc_3 (the HUD's update, in the simulation): the particle generators are this peer's own while
+ * it runs (coop.c hulk_wasm_coop_prng_hud_begin), so the gauge's parts, which follow this peer's own Hulk, never step
+ * the shared ones. Without co-op Hulks or a session it passes straight through. */
+int hulk_wasm_coop_prng_hud_begin(void);
+void hulk_wasm_coop_prng_end(void);
+void ffgo_000d0240(uint32_t, uint32_t, void*, void*);
+void ffh_hulk_app_hud_update(uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    int mine = hulk_wasm_coop_prng_hud_begin();
+    ffgo_000d0240(ecx, edx, st, rb);
+    if (mine) hulk_wasm_coop_prng_end();
 }
 
 void ffg_000cc7e0(uint32_t, uint32_t, void*, void*);   /* the gauge's draw (the site hook's original) */

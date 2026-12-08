@@ -49,8 +49,8 @@
  * before the next update, so the
  * simulation, the checkpoint records and the snapshots see the game camera only. With co-op on the save and restore
  * happen whatever the local view. Checked: two runs with local views 0 and 1 give byte-identical checkpoint records
- * (6,000 frames, the second Hulk running); the game hash differs (render bookkeeping, as for Draw Distance). (wdesync2:
- * that check had the Hulks near each other; see hulk_wasm_coop_render_begin for what a far one showed.)
+ * (wdesync6: the whole of play3 with the second Hulk, and with three spread apart); the game hash differs (render
+ * bookkeeping, as for Draw Distance). The guards that make it so (view_guard) hold whenever co-op Hulks exist.
  *
  * Game state (players, cameras, timers, our controller objects) lives in hulk_game_state; everything is computed from
  * game state and the update's dt, so the same pads give the same game on every instance and HULK_ROLLTEST holds.
@@ -1144,6 +1144,12 @@ void hulk_wasm_coop_render_end(void) {
                 SIM->frame, g_view);
     hulk_wasm_coop_view_restore();
 }
+/* (wdesync6) The guards below (the drawing's leftovers put right, the particle controllers advanced in the simulation)
+ * hold in an online session and whenever co-op Hulks exist (the developer's dev_coop_local, HULK_COOP_FROM in a replay):
+ * until wdesync6 they held in sessions only, so the developer's local views 0 and 1 parted (play3 with two Hulks: a
+ * particle tag at 1,337, the Hulks at 4,399) and §17's views-0/1 check could not see a session's view dependence. One
+ * Hulk outside a session (faithful runs, replays, play3): off, as before. */
+static int view_guard(void) { return hulk_net_mask() != 0 || coop_n() >= 2; }
 /* (wdesync3) In a session nothing a peer's own picture does may stay in the simulation's state. Two things the
  * render function leaves behind are put right here (camera.c calls these around it, draw_distance.c at World::Render's
  * end); docs/multiplayer.md "Local view".
@@ -1157,7 +1163,7 @@ void hulk_wasm_coop_render_end(void) {
  * bytes, on every peer (the same bytes give the same frustum), as the original's render leaves it built from the game
  * camera. */
 void hulk_wasm_coop_ctx_rebuild(void) {
-    if (!hulk_net_mask()) return;
+    if (!view_guard()) return;
     uint32_t v = rd(VIEW_PTR);
     if (!v || !rd(v)) return;
     ff_call_this(0x001c1f30u, rd(v), 5, v + LV_MATRIX, rd(v + 0x5c), rd(v + 0x60), rd(v + 0x64), rd(v + 0x68));
@@ -1172,11 +1178,22 @@ void hulk_wasm_coop_ctx_rebuild(void) {
 static uint8_t g_prng_mine[PRNG_BYTES], g_prng_shared[PRNG_BYTES];
 static int g_prng_in, g_prng_have;
 void hulk_wasm_coop_prng_begin(void) {
-    if (!hulk_net_mask()) return;
+    if (!view_guard() || g_prng_in) return;
     memcpy(g_prng_shared, PTR(PRNG_ADDR), PRNG_BYTES);
     if (!g_prng_have) memcpy(g_prng_mine, g_prng_shared, PRNG_BYTES), g_prng_have = 1;
     memcpy(PTR(PRNG_ADDR), g_prng_mine, PRNG_BYTES);
     g_prng_in = 1;
+}
+/* (wdesync6) HUDOverlay's update (hud_coop.c's hook on vfunc_3 0x000d0240) runs in the simulation, but whud1's gauge
+ * (FUN_000cbc40) follows each peer's own Hulk: it sets its animated parts' frames (SimpleFrameController::vfunc_14
+ * 0x00285930 on the gauge's ParticleControllers), and the parts, advanced in the simulation (the hook above), emit from
+ * the particle generators: with local views 0 and 1 the generators parted (play3 with the developer's Hulks from 38,000:
+ * the gauge's rage part set to frame 100 on view 1 only, the particle tag parted at 37,955). So while the HUD updates,
+ * the generators are this peer's own, as while it draws: the HUD's particles never step the shared ones. 1: begun. */
+int hulk_wasm_coop_prng_hud_begin(void) {
+    if (g_prng_in) return 0;
+    hulk_wasm_coop_prng_begin();
+    return g_prng_in;
 }
 void hulk_wasm_coop_prng_end(void) {
     if (!g_prng_in) return;
@@ -1198,7 +1215,7 @@ void ffh_hulk_app_coop_cull(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     if (g_cull_defer) return;
     ffgo_001c4b20(ecx, edx, st, rb);
 }
-void hulk_wasm_coop_cull_begin(void) { g_cull_defer = hulk_net_mask() != 0; }
+void hulk_wasm_coop_cull_begin(void) { g_cull_defer = view_guard(); }
 void hulk_wasm_coop_pose_restore(int end);
 static uint32_t g_pose_hold;
 void hulk_wasm_coop_cull_end(uint32_t mgr) {
@@ -1277,7 +1294,7 @@ static void pose_save(uint32_t pose) {
     psave(rd(pose + 0x18), n * 16, 0);
     psave(rd(pose + 0x1c), n * 64, 0);
 }
-void hulk_wasm_coop_pose_begin(void) { g_pose_hold = hulk_net_mask() != 0, g_pn = g_pused = 0; }
+void hulk_wasm_coop_pose_begin(void) { g_pose_hold = (uint32_t)view_guard(), g_pn = g_pused = 0; }
 /* the drawing's pose state back (World::Render's end; the render function's end, which also stops the saving) */
 void hulk_wasm_coop_pose_restore(int end) {
     /* (wvis2) The bone lists (late) stay until the render function's end: the skinned primitives hand their matrices
@@ -1374,7 +1391,7 @@ void ffgo_002a6fd0(uint32_t, uint32_t, void*, void*);
 int hulk_wasm_rendering(void);                 /* camera.c */
 void ffh_hulk_app_coop_particles(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     ffgo_002a6fd0(ecx, edx, st, rb);
-    if (!ecx || !hulk_net_mask() || hulk_wasm_rendering()) return;
+    if (!ecx || !view_guard() || hulk_wasm_rendering()) return;
     uint32_t vt = rd(ecx), adv = vt ? rd(vt + 7 * 4) : 0;
     if (adv) ff_call_this(adv, ecx, 0);
 }
@@ -1647,3 +1664,4 @@ void hulk_wasm_coop_update(int kind, float dt) {
     if (advance) players_update(dt > 0 && dt < 1 ? dt : 0);
     hulks_note();
 }
+

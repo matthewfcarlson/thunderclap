@@ -5013,3 +5013,40 @@ queue shots, the player's settings, TAA, 1280x960):
   - The test knob's SetHealth(0) on the second Hulk plays the game's own death and reload (115878; in the tutorial every
     peer leaves gameplay, 115853).
   - The resync test's verdict is false on HEAD (115859) though every hash agrees.
+
+## 2026-12-07 wdesync6: co-op local views 0 and 1 agree again; whud1's gauge stepped the shared particle generators
+
+- **Why the developer's views parted.** The wdesync3/wdesync4 guards (the render function's particle generators, the
+  view's frustum, the culled branch, the drawing's poses, the particle controllers' simulation advance) tested
+  `hulk_net_mask()`, so only online sessions had them. They now hold whenever co-op Hulks exist (coop.c `view_guard`).
+  That alone made views 0/1 agree from 0, from 14,000 and with the Hulks spread apart (build 115888).
+- **A second cause, on a path live in sessions.** From 38,000 the particle tag still parted at 37,955. Finding the writer
+  took a few steps:
+  - HULK_WATCH on the ten generator words (115901-115925), view 0 against view 1: one emitter's extra step in the
+    simulation on view 0 only;
+  - a debug log of ParticleController slots 6/7: one controller's frame time jumped 25 -> 100 on view 1;
+  - a watch on that word (115940/115941) and an lldb breakpoint on SimpleFrameController::vfunc_14 found the writer:
+    whud1's gauge update `FUN_000cbc40`, run by HUDOverlay::vfunc_3 in the simulation with each peer's own Hulk.
+  The gauge's parts are ParticleControllers that wdesync4 advances in the simulation, so their emitters drew from the
+  shared generators by each peer's own gauge (in a session when a guest's gauge parts differ from the host's; not
+  reproduced in one). Fix: the HUD's update runs with the peer's own generators
+  (hud_coop.c hook on 0x000d0240).
+- **Checks.**
+  - play3:30000 identical to HEAD (115963).
+  - Views 0/1 identical over all of play3 to 56,000 with two Hulks (115977/115978), and with three spread apart (views 0
+    and 2, 115979/115980).
+  - From 14,000 / 38,000 and spread runs: 115965-115972.
+  - View 2's camera is really applied in the three-Hulk run (`HULK_COOP_CAMLOG`, 115987).
+  - whud1's gate with the guest's gauge differing (coop:9000:2, GUESTHP, MISPREDICT=5, ~400 rollbacks): agrees (115986).
+  - Sessions, no DESYNC: coop-sprint:24000:3 with MISPREDICT=5 (115973), coop:12000:2 with MISPREDICT=5 (115974); on the
+    guards-only build also plain, MISPREDICT and lockstep sprints (115898-115900).
+- **The HULK_COOP_FROM trap: located, origin open.** It traps from FROM 13,000-15,000, 2,100-3,250 frames after the
+  start (from 16,000 none up to 18,540, inside that window). The site is `FUN_0022ca90`'s `HULK_PRE_DEFNAN(b->m[0])`, in a pedestrian's pose evaluation (0x00081b20 from
+  0x00080900). The pedestrian's transform (CAnimState +0x34) holds 0x7febab2b, written as 0xffebab2b at 16,157 between
+  CollisionSphere::vfunc_4 and a LoadInventory lookup (watch 115981). That looks like a quieted signalling NaN read from
+  garbage. Real game bug or replay artifact (recorded input and I/O fed to an off-script game): still open.
+- Method notes:
+  - lldb works on hulk-app run directly (not under native_replay's new session).
+  - A breakpoint on `wasm_rt_trap` plus `frame select` shows the wasm2c function and its callee-saved wasm addresses.
+  - A breakpoint on the wasm2c `hulk_pre_fail` symbol gives the failing contract's text and its matrix pointer.
+  - A conditional breakpoint on a hot function slows the run ~50x; use watches (HULK_TRACE=2 + HULK_WATCH) for those.

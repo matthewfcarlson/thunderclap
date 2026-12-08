@@ -744,7 +744,8 @@ the host's story with no saves of their own. wcoop1 builds the game side in one 
   context camera (0x001c1f30, at its entry) feeds the simulation. With the guests' pictures on the host's Hulk
   (`HULK_COOP_TEST_VIEW=0`) 6 of 6 pass, and with the local view only inside World::Render (the context still the
   game camera's, so not a usable picture) 5 of 5. **Two runs with local views 0 and 1 gave byte-identical checkpoint records** (6,000
-  frames, 9,712 checkpoints, the second Hulk running and leashed back three times); the game hash differs from the
+  frames, 9,712 checkpoints, the second Hulk running and leashed back three times; this stopped holding once the
+  wdesync3/4 guards went in for sessions only, until wdesync6: "Local views 0 and 1 again" below); the game hash differs from the
   first frame of view 1 on (render bookkeeping, as with Draw Distance). A first version put the view back only before
   the next update: the records' camera tag then differed (GameClock::Update runs between the render and the update).
   **wdesync3 (the render function's leftovers):** two things the render function leaves in game state are now put
@@ -810,6 +811,49 @@ the host's story with no saves of their own. wcoop1 builds the game side in one 
   vftable, state +0x40, hit points +0x108, place) and the poses (every Hulk's local and world bone matrices). Sessions
   only: replays and faithful runs never compute it. `HULK_COOP_TAGS=1` prints them as tags 10 (props) and 11 (poses)
   after the probe's ten.
+- **Local views 0 and 1 again (wdesync6, 2026-12-07).** The views-0/1 check above failed on 5bb42d351: a play3 replay
+  with the developer's second Hulk (`HULK_SETTINGS=developer=1,dev_coop_local=2`, `HULK_COOP_VIEW=0` / `1`) parted at
+  1,337 (particle) and 4,399 (Hulk, camera), from `HULK_COOP_FROM=14000` at 14,451, from 38,000 at 38,372 (whud1, wsnd1).
+  Two causes:
+  - The wdesync3/wdesync4 guards (the render function's particle generators, the view's frustum rebuilt, the culled
+    branch put off, the drawing's poses put back, the particle controllers advanced in the simulation) tested
+    `hulk_net_mask()`, so they held in online sessions only and the developer's mode lacked them. They now hold whenever
+    co-op Hulks exist (coop.c `view_guard`: a session, or `coop_n() >= 2`); one Hulk outside a session passes straight
+    through as before. With that alone, views 0/1 agreed from 0 to 30,000, from 14,000 to 16,100 and with the Hulks
+    spread 200 units apart (build 115888: 115890/115894, 115891/115895, 115893/115897), but from 38,000 still parted
+    (particle only, at 37,955: 115892/115896).
+  - **whud1's gauge (the same path is live in sessions).** HUDOverlay::vfunc_3 (0x000d0240) runs in the simulation; whud1's
+    gauge update `FUN_000cbc40` reads each peer's own Hulk and sets its animated parts' frames
+    (SimpleFrameController::vfunc_14 0x00285930 on a gauge ParticleController: frame 100 on view 1, 25 on view 0), and
+    those controllers, advanced in the simulation (wdesync4's slot-7 advance), emit from the shared particle
+    generators. Found with watches on the generators (115918/115919) and on the controller's frame time (115940/115941),
+    then an lldb breakpoint for the writer's stack. In a session the same code runs whenever a guest's gauge parts
+    differ from the host's (likely his rage; not reproduced in a session: whud1's tests varied only his health and
+    agreed). Now the HUD's
+    update runs with this peer's own particle generators (hud_coop.c's entry hook on 0x000d0240, coop.c
+    `hulk_wasm_coop_prng_hud_begin`), as its drawing already did: the HUD never steps the shared ones.
+  Checks (build 115963): play3:30000 identical to HEAD's build 115885 (115963); views 0/1 identical from 0 to 30,000
+  (115965/115969), from 14,000 (115966/115970), from 38,000 to 45,000 (115967/115971), spread 200 units (115968/115972),
+  the whole of play3 to 56,000 (115977/115978), and three Hulks spread 150 units, views 0 and 2 (115979/115980; view
+  2's own camera is applied: `HULK_COOP_CAMLOG` 115987).
+  Sessions: coop-sprint:24000:3 with `HULK_COOP_MISPREDICT=5` and `HULK_COOP_TAGS=1` (115973) and coop:12000:2
+  MISPREDICT=5 (115974) agree throughout; on 115888 (the guards only) coop-sprint:24000:3, with MISPREDICT=5 and
+  lockstep 2-peer (`HULK_COOP_ROLLBACK=0`) agreed too (115898-115900). whud1's gate with the guest's gauge differing
+  from the host's (coop:9000:2, `HULK_COOP_TEST_GUESTHP`, MISPREDICT=5: ~400 rollbacks, the guest's gauge at 900 while
+  the host's reads 1350) agrees too (115986): the private generators during the HUD's update are host state a rollback
+  does not restore, which is safe as long as nothing of the simulation reads them. The game hash still differs between views (render
+  bookkeeping). Run this check after any change that puts picture-only state in the game (a HUD, a camera, a per-peer
+  rule).
+  **Still open: the trap with `HULK_COOP_FROM` 13,000-15,000** ("Unreachable instruction executed" at ~15,900-17,300, 2,100-3,250
+  frames after the start; from 16,000 none up to 18,540, inside that window, so not ruled out; HEAD and this build:
+  115889, 115903-115906). It is `FUN_0022ca90`'s NaN contract (`HULK_PRE_DEFNAN`,
+  `b->m[0]`; wasm's `hulk_pre_fail` prints nothing) in a pedestrian's pose evaluation (CAnimState::Update 0x00081b20 from
+  the pedestrian manager 0x00080900). The pedestrian's whole transform (CAnimState +0x34) holds 0x7febab2b: a watch
+  (115981) shows 0xffebab2b written there at 16,157 between CollisionSphere::vfunc_4 and a LoadInventory lookup (a
+  quieted signalling-NaN pattern, a float read from garbage), then the animation blend clears the sign. Located, origin
+  unknown: whether it is a real game bug (the x87 would keep such a payload too) or comes from the replay feeding
+  recorded input and I/O to a game co-op has taken off script is still open. Next: watch the writer's inputs (a dispatch ring around
+  16,157), or a `HULK_CONTRACTS=1` build to see whether the game carries on.
 - **Every Hulk counts (wdesync3, coop.c "the multi-Hulk rules").** With co-op Hulks the simulation's culling, spawning
   and despawning ask about every Hulk, by each one's place and camera at the end of the last update (game state):
   an object is seen when any Hulk's camera sees it (an entry hook after the view's own test 0x001c4010: the props'

@@ -946,7 +946,10 @@ GFX_APP_HOOKS = {0x000df9e0: "ffh_hulk_app_fe_callback", 0x000f8e70: "ffh_hulk_a
                  0x000c8850: "ffh_hulk_app_map_draw",
                  # (whud1) the HUD gauge's update FUN_000cbc40 (health and rage tweens, called from HUDOverlay::vfunc_3 in
                  # another TU): in a co-op session it reads this peer's own Hulk (src/platform/wasm/gfx/hud_coop.c)
-                 0x000cbc40: "ffh_hulk_app_hud_gauge"}
+                 0x000cbc40: "ffh_hulk_app_hud_gauge",
+                 # (wdesync6) HUDOverlay::vfunc_3, the HUD's update: with co-op Hulks the particle generators are this
+                 # peer's own while it runs (the gauge's parts follow each peer's own Hulk; hud_coop.c)
+                 0x000d0240: "ffh_hulk_app_hud_update"}
 # site hooks of the app (a call inside its own TU, which an entry hook misses): Brief Move Prompts
 # (src/platform/wasm/gfx/hud_prompt.c, wprompt1): HUDOverlay::vfunc_4's call of the button hint's draw FUN_000cf740
 GFX_APP_SITE_HOOKS = {(0x000d05f0, 0x000cf740): "ffh_hulk_app_hud_prompt",
