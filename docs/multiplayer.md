@@ -2083,14 +2083,50 @@ with `HULK_COOP_MISPREDICT=5`, also spread 250 (116101/116102, 116116/116117, 11
   first, later wanted by the game too, stays a cap victim while the extra still wants it; old and new rules gave
   identical records in four runs, 116070-116073), and holding forced unloads while a load is in flight (did not change
   the crash below, 116097).
-- **A streaming crash (open, for the streaming lane; a candidate for the field fall's "room data gone").** play3 + the
-  developer's second Hulk spread from 13,000 crashes in the stream pump's load completion 0x00207410 on a room slot:
-  through 0x00204f00 on a node whose stream (+0x38) is 0 ("indirect call to 0x5f746400", spread 250, ~16,770:
-  116070/116072/116097) or through `n->slot->FUN_00266220` ("indirect call to 0x00003736", spread 210 and 240, ~28,600:
-  116129, 116122, 116130; lldb stacks on builds 116044 / 116099). With and without the pedestrian fix below (116129 is
-  without it); gone with `HULK_COOP_STREAM=0` (116098). It follows bursts of forced unloads ("the main actor's set
-  needs the slot", state 1 and 3 rooms, some while a load is in flight). Three of the 13 spreads tried crash (210
-  with and without the fix, 240 and 250 with it).
+- **A streaming crash (fixed, wstream3, gfx/stream.c).** play3 + the developer's second Hulk spread from 13,000
+  crashed in the stream pump's load completion 0x00207410 (spread 250 ~16,770 through 0x00204f00, "indirect call to
+  0x5f746400"; spread 210 / 240 ~28,600 through `n->slot->FUN_00266220`; 116070, 116129, 116122). Gone with
+  `HULK_COOP_STREAM=0` (116098). Three causes, all in the co-op streaming rules (section 19), none in tree source:
+  - *A load started with all 20 room slots held.* The pump completes a load and starts the next wanted room's load in
+    the same update (0x002089f0: 0x00207410 then 0x00207850 -> 0x00207580), and 0x00207580 takes the first slot with
+    +4 clear without checking there is one: with none it writes the room's name through the null slot (low memory,
+    hence the odd call targets) and its completion's lookup by name (0x00204540) finds nothing. The caps keep the
+    rooms holding or wanting a slot (states 1, 2, 3) to 20, but wstream1's cap loop gave up whenever a load was in
+    flight and the next victim was a wanted room (`break`), leaving 22 (debug hooks, 116152: room 245's load at 16,903
+    with 20 slots active, "DONE dt_night_r245 slot -1"). Now the room being loaded (state 2 and holding its named
+    slot) is skipped and every other wanted room of ours is dropped even while a load is in flight, so the caps hold
+    whenever an apply returns. An entry hook on 0x00207580 (`ffh_hulk_app_stream_load`) also makes an asynchronous load
+    of a room whose district is resident wait an update when no room slot is free, while co-op Hulks stream (log
+    `hulk: stream: WARNING ... waits`; never seen in the runs below).
+  - *A district freed under a load in flight.* A room load keeps its district's inventory (district slot +0x38) as
+    its parent (0x00207580's `ref`), even after the main actor's transition cancelled it (0xaf0 busy, room state 0);
+    the completion disposes the stream through it (0x00263e90 -> 0x000382a0 -> 0x00266900). A forced unload of the
+    district's last room (0x00207080 -> 0x00205860) freed the district while room 370's cancelled load was in flight:
+    a pure call on the destroyed inventory at 28,609 (spread 240; lldb on 116175's app, debug log 116190). The game
+    itself unloads only after the completion. Now, while a load is in flight, the caps never unload a district's last
+    room.
+  - *A room of the main actor's set unloaded for good* (the field fall's path, below). A room an extra Hulk asked for
+    first is "ours"; when the main actor's transition then loaded it (state 3 -> 1) it stayed ours, and the caps
+    unloaded it as the least wanted. No later transition of his loads it again while he stays among the rooms whose
+    sets hold it: a transition into a room lists only the rooms its set adds (the location's table: 279 -> 278 loads
+    246 276 337 338, never 278; 248 / 277 / 307 / 308 / 309 -> 278 likewise, 116174). In the old rules at spread 210
+    room 278 (downtown, centre (-1480.9, 53.9, -877.5)) was unloaded at 16,183 (state 1, ours), asked for again for
+    the extra Hulk and dropped, and stayed out of the main actor's set (anchors 280, then 310) from ~16,300 for 12,000+
+    updates until the crash (debug hole detector, 116173); with the new
+    rules no room of his set is out for 30 updates in the same run (116172). Now the entry's loads stop being ours
+    after each transition. Also after a transition the set the rules protect is the entry's to-room's: the anchor
+    +0x59c moves only after 0x00208040 -> 0x00207a00 returns (0x00208920), so the old rules used the room he left.
+- **The field fall: a path, not reproduced.** The third cause above is a way to "a street with no collision under the
+  host's Hulk": if the main actor had walked into room 278 it would have stayed unloaded (state 0) under him, and he
+  would drop to the sea plane (y -10) and bob as reported. In these runs he never walked into such a room (the main
+  actor's-room detector never fired), so the field report is not reproduced; the crash's own null-slot writes could
+  also corrupt low memory in a field session. Both are closed now.
+- **Checks (app build 116191, control 116171 = HEAD ed60f4117):** play3:30000 records identical (116191, gate 0); views
+  0 / 1 identical from 0 to 30,000 (116192/116193) and with spread 210 from 13,000 (116194/116195); every spread from 200
+  to 310 in steps of 10 from 13,000 runs to 30,000 (116194-116206; 210, 240 and 250 crashed before), spread 250 from
+  15,000 to 30,000 and from 38,000 to 45,000 (116207/116208), with no `hulk: stream:` or `hulk: floor:` warning;
+  coop:12000:2 with MISPREDICT=5 (116209) and coop-sprint:24000:3 with MISPREDICT=5 and `HULK_COOP_TAGS=1` (116210)
+  agree throughout.
 - **The ambients' blocks (fixed, coop.c `amb_prune`, an entry hook on CAmbientsManager's update 0x00080b70; wdesync6's
   open NaN trap).** The ambient manager keeps pedestrians and traffic for seven city blocks around the main actor (block
   keys at +0x1920 + 0x3f0 g, rewritten by 0x0007da70 from the stream pump 0x002089f0, before the update). When a block
@@ -2115,8 +2151,8 @@ with `HULK_COOP_MISPREDICT=5`, also spread 250 (116101/116102, 116116/116117, 11
   throughout; with `HULK_COOP_LOG=1` (the new ground queries live) and with spread 250 no desync either
   (116101/116102, 116127/116128), though with the log on the harness counts 0 hashes and fails its verdict, as it does
   on HEAD (116114).
-- **Next, for the fall:** the streaming crash above; a field log or co-op report with the floor lines; failing that,
-  the report could carry each Hulk's place, room and room state and the ground query's hit every few seconds.
+- **Next, for the fall:** a field log or co-op report with the floor lines from a build with wstream3's rules; failing
+  that, the report could carry each Hulk's place, room and room state and the ground query's hit every few seconds.
 
 ## 27. Partner damage filter and the guest's HUD (waudit3, 2026-12-02)
 

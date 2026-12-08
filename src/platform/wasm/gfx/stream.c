@@ -29,7 +29,14 @@
  * wants them. After each of the main actor's transitions (an entry hook on 0x00207a00) and before each pump (0x002089f0)
  * the union is applied again; when the main actor's new set leaves no room, our rooms go first (pending ones dropped,
  * resident ones unloaded at once by the game's own 0x00207080), and the game's unwanted ones before ours. An extra
- * Hulk whose own room is not resident for STRAY updates is put back beside the main actor (coop.c, "stream"). All of
+ * Hulk whose own room is not resident for STRAY updates is put back beside the main actor (coop.c, "stream").
+ * (wstream3) The caps hold whenever an apply returns (the room loading now is never a victim, a state-2 room is dropped
+ * even while another loads), since the pump starts the next load in the same update as a completion and 0x00207580 never
+ * looks for a free slot; an asynchronous room load that would still find none waits (entry hook on 0x00207580); while a
+ * load is in flight no unload frees a district (the load's parent inventory). After a
+ * transition the set is the entry's to-room's (the anchor +0x59c moves after it), and the entry's loads stop being ours:
+ * a room an extra Hulk asked for first and the main actor's transition then loaded stayed ours, and the caps unloaded it
+ * for good (no later transition of his loads it again while he stays in the sets that hold it). All of
  * it reads game state only (the session's Hulks, their positions, the manager's tables): every peer does the same at
  * the same update. Knobs: HULK_COOP_STREAM=0 (no extra rooms: measurements), HULK_STREAM_LOG=1 (promotions, drops, put-backs; each location's sets and rooms on its first
  * pump), 2 (+ the occupancy every 300 updates). */
@@ -280,6 +287,40 @@ static int has(const int32_t* v, int n, int32_t x) {
     return 0;
 }
 
+/* (wstream3) the room slot holding room id (active and named <location>_rNNN, as 0x00207580 names it and the load
+ * completion 0x00207410 and the unload 0x00207080 look it up by 0x00204540), or -1 */
+#define SLOT_SIZE 0x3c
+#define M_NAME 0x24                     /* char[0x20]: the location's room prefix */
+static int slot_of(uint32_t m, int id) {
+    char name[64];
+    snprintf(name, sizeof name, "%.31s_r%03d", (const char*)PTR(m + M_NAME), id);
+    for (uint32_t i = 0; i < CAP; i++) {
+        uint32_t s = m + M_SLOTS + SLOT_SIZE * i;
+        if (*(uint8_t*)PTR(s + 4) && !strncmp((const char*)PTR(s + 5), name, 0x33)) return (int)i;
+    }
+    return -1;
+}
+/* the room the asynchronous load is filling: still wanted (state 2) and already holding its slot (0 when none) */
+static int inflight_room(uint32_t m, const uint8_t* st, const rooms_t* r) {
+    if (!rd(m + M_INFLIGHT)) return 0;
+    for (int i = 0; i < r->n; i++)
+        if (st[r->ids[i]] == 2 && slot_of(m, r->ids[i]) >= 0) return r->ids[i];
+    return 0;
+}
+
+/* whether room id is the last room of its district holding or wanting a slot: its unload (0x00207080) frees the
+ * district too (0x00205860). (wstream3) A load in flight keeps its district's inventory as its parent (0x00207580's ref)
+ * even once the transition cancelled it (busy, room state 0), and its completion disposes the stream through it: a
+ * district freed under it crashed there (a pure call on the district's destroyed inventory, 0x00263e90 -> 0x00266900) */
+static int district_last(const uint8_t* st, const rooms_t* r, int id) {
+    int32_t d = rs(r->rec[id] + R_DISTRICT);
+    for (int i = 0; i < r->n; i++) {
+        int o = r->ids[i];
+        if (o != id && st[o] >= 1 && st[o] <= 3 && rs(r->rec[o] + R_DISTRICT) == d) return 0;
+    }
+    return 1;
+}
+
 /* one room loses its slot now (the game's own unload; it fires the room's unload events) */
 static void unload_now(uint32_t m, int id, const char* why) {
     if (log_level()) fprintf(stderr, "wsm: frame %u: unload room %d now (%s)\n", SIM->frame, id, why);
@@ -287,7 +328,7 @@ static void unload_now(uint32_t m, int id, const char* why) {
     g_sm.ours[id] = 0;
 }
 
-static void stream_apply(uint32_t m, int after_delta) {
+static void stream_apply(uint32_t m, int after_delta, int to_room) {
     uint8_t* st = (uint8_t*)PTR(m + M_STATE);
     if (m != g_sm.mgr || rd(m + M_TRANS) != g_sm.trans) {   /* another manager or location: nothing is ours */
         memset(g_sm.ours, 0, sizeof g_sm.ours);
@@ -306,7 +347,9 @@ static void stream_apply(uint32_t m, int after_delta) {
     for (int i = 1; i < NROOMS && !any_ours; i++) any_ours = g_sm.ours[i];
     if (n < 2 && !any_ours) return;
     if ((int32_t)rd(m + M_BUSY) > 0 || *(uint8_t*)PTR(m + M_LOCKED) || !rd(m + M_TRANS) || rd(m + M_NTRANS) == 0) return;
-    int rm = (int)rd(m + M_ROOM);
+    /* (wstream3) after a transition the anchor is still the room he left (0x00208920 stores the new one after the
+     * transition 0x00208040 -> 0x00207a00): the main actor's set is the entry's to-room's */
+    int rm = to_room > 0 ? to_room : (int)rd(m + M_ROOM);
     if (rm <= 0 || rm >= NROOMS) return;
 
     static rooms_t r;                   /* (scratch: filled from game state at every call) */
@@ -355,6 +398,7 @@ static void stream_apply(uint32_t m, int after_delta) {
         c[j + 1] = t;
     }
 
+    int fl = inflight_room(m, st, &r);  /* (wstream3) the room loading now */
     /* take what fits: 20 slots, two districts (whatever the extras want, the main actor's set comes first) */
     uint8_t want[NROOMS];
     memset(want, 0, sizeof want);
@@ -395,39 +439,56 @@ static void stream_apply(uint32_t m, int after_delta) {
             continue;
         }
         if (st[id] == 1) st[id] = 3;
-        else if (st[id] == 2 && !rd(m + M_INFLIGHT)) st[id] = 0;
+        else if (st[id] == 2 && id != fl) st[id] = 0;
         if (st[id] == 0) g_sm.ours[id] = 0;
     }
-    /* the caps: the game's unwanted rooms go first, then ours, the least wanted first */
+    /* the caps: the game's unwanted rooms go first, then ours, the least wanted first. (wstream3) The game's pump starts
+     * the next wanted room's load as soon as one completes, in the same update and without looking for a free slot
+     * (0x00207850 -> 0x00207580), so the caps must hold whenever an apply returns: a cap left over (wstream1 gave up
+     * while a load was in flight) let a load start with all 20 slots held, which wrote the room's name through the null
+     * slot and crashed its completion 0x00207410 (0x00204540 finds no slot: 0x00204f00 or `slot->FUN_00266220` through
+     * low memory). The room being loaded is never a victim (it holds its slot; an unload would free it under the load),
+     * nor, while a load is in flight, the last room of a district (district_last), and a resident room is unloaded
+     * only through its slot */
+    uint8_t skip[NROOMS];
+    memset(skip, 0, sizeof skip);
+    if (fl) skip[fl] = 1;
     occ = occupancy(st, &r);
     nd = districts(st, &r, dist);
     while (occ > CAP || nd > 2) {
         int victim = -1;
         for (int i = 0; i < r.n && victim < 0; i++) {           /* the game's unwanted, in another district first */
             int id = r.ids[i];
-            if (st[id] == 3 && !g_sm.ours[id] && !has(dm, ndm, rs(r.rec[id] + R_DISTRICT))) victim = id;
+            if (st[id] == 3 && !g_sm.ours[id] && !skip[id] && !has(dm, ndm, rs(r.rec[id] + R_DISTRICT))) victim = id;
         }
         for (int i = 0; i < r.n && victim < 0 && occ > CAP; i++)
-            if (st[r.ids[i]] == 3 && !g_sm.ours[r.ids[i]]) victim = r.ids[i];
+            if (st[r.ids[i]] == 3 && !g_sm.ours[r.ids[i]] && !skip[r.ids[i]]) victim = r.ids[i];
         for (int i = nc - 1; i >= 0 && victim < 0; i--) {       /* ours, the least wanted first */
             int id = c[i].id;
-            if (!g_sm.ours[id] || st[id] == 0) continue;
+            if (!g_sm.ours[id] || st[id] == 0 || skip[id]) continue;
             if (nd > 2 && occ <= CAP && has(dm, ndm, rs(r.rec[id] + R_DISTRICT))) continue;
             victim = id;
         }
         for (int id = 1; id < NROOMS && victim < 0; id++)       /* (ours no candidate names: none, normally) */
-            if (g_sm.ours[id] && st[id]) victim = id;
+            if (g_sm.ours[id] && st[id] && !skip[id]) victim = id;
         if (victim < 0) break;                                  /* the main actor's own sets: the game's business */
-        if (st[victim] == 2) {
-            if (rd(m + M_INFLIGHT)) break;                      /* (it may be the room loading now: next time) */
+        if (st[victim] == 2) {                                  /* not loading: it holds no slot yet */
             st[victim] = 0;
             g_sm.ours[victim] = 0;
             if (log_level()) fprintf(stderr, "wsm: frame %u: room %d dropped (no slot)\n", SIM->frame, victim);
+        } else if (rd(m + M_INFLIGHT) && district_last(st, &r, victim)) {
+            skip[victim] = 1;                                   /* (its district stays while a load is in flight) */
+        } else if (slot_of(m, victim) < 0) {                    /* (no slot to free: 0x00207080 would crash) */
+            skip[victim] = 1;
+            hulk_coop_logf("hulk: stream: WARNING frame %u: room %d (state %d) holds no slot\n", SIM->frame, victim,
+                           st[victim]);
         } else
             unload_now(m, victim, after_delta ? "the main actor's set needs the slot" : "no slot");
         occ = occupancy(st, &r);
         nd = districts(st, &r, dist);
     }
+    if (occ > CAP && log_level())
+        fprintf(stderr, "wsm: frame %u: %d rooms hold or want a slot (room %d loading)\n", SIM->frame, occ, fl);
     /* a wanted room loads only while a request is set (0x00207850): the main actor's own entry, which says no fade */
     if (promoted && !rd(m + M_REQUEST)) {
         uint32_t e = entry_0(m, rm);
@@ -492,13 +553,61 @@ int hulk_wasm_stream_put_back(int k) {
 void ffgo_002089f0(uint32_t, uint32_t, void*, void*);
 void ffh_hulk_app_stream_pump(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     heap_log();
-    if (ecx) stream_apply(ecx, 0);
+    if (ecx) stream_apply(ecx, 0, 0);
     ffgo_002089f0(ecx, edx, st, rb);
+}
+
+/* (wstream3) a room load (0x00207580, from the pump's 0x00207850): while co-op Hulks stream, an asynchronous load of a
+ * room whose district is resident that would find no free room slot waits for the next update instead of writing
+ * through the null slot (the next apply makes room; with the caps held it never waits). A district load passes: the
+ * load frees a district slot itself first (0x00207150), and the caps keep the districts to two. Faithful and
+ * single-player runs pass straight through */
+static int coop_streaming(void) {
+    static int off = -1;
+    if (off < 0) off = getenv("HULK_COOP_STREAM") && *getenv("HULK_COOP_STREAM") == '0';
+    if (!off && hulk_wasm_coop_players() >= 2) return 1;
+    for (int i = 1; i < NROOMS; i++)
+        if (g_sm.ours[i]) return 1;
+    return 0;
+}
+void ffgo_00207580(uint32_t, uint32_t, void*, void*);
+void ffh_hulk_app_stream_load(uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    int id = (int)ARG(0);
+    int sync = (ARG(1) & 0xff) || *(uint8_t*)PTR(0x004e5a50u);   /* (a synchronous load unloads one room itself) */
+    if (ecx && ecx == g_sm.mgr && !sync && coop_streaming() && id > 0 && id < NROOMS) {
+        static rooms_t r;
+        rooms_read(&r);
+        int32_t d = r.rec[id] ? rs(r.rec[id] + R_DISTRICT) : 0;
+        int district_resident = r.rec[id] && ((int32_t)rd(ecx + M_DISTRICTS) == d || (int32_t)rd(ecx + M_DISTRICTS + 4) == d);
+        int free_room = 0;
+        for (uint32_t i = 0; i < CAP; i++) free_room += *(uint8_t*)PTR(ecx + M_SLOTS + SLOT_SIZE * i + 4) == 0;
+        if (district_resident && !free_room) {
+            static uint32_t last = ~0u;                         /* (log only: the first update of each wait) */
+            if (SIM->frame != last && SIM->frame != last + 1)
+                hulk_coop_logf("hulk: stream: WARNING frame %u: the load of room %d waits (no free room slot)\n",
+                               SIM->frame, id);
+            last = SIM->frame;
+            RET(0);
+            return;
+        }
+    }
+    ffgo_00207580(ecx, edx, st, rb);
 }
 
 /* a transition of the main actor's (0x00207a00, the entry's loads and unloads): the union again */
 void ffgo_00207a00(uint32_t, uint32_t, void*, void*);
 void ffh_hulk_app_stream_delta(uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    uint32_t req = ARG(0);
     ffgo_00207a00(ecx, edx, st, rb);
-    if (ecx) stream_apply(ecx, 1);
+    /* (wstream3) the entry's loads are the game's own now: a room an extra Hulk asked for first stays ours otherwise, and
+     * the caps could unload a room the main actor's set needs, which no later transition of his loads again until he
+     * leaves the set (a street with no collision under him) */
+    if (ecx && req && ecx == g_sm.mgr) {
+        int c = *(int8_t*)PTR(req + 4);
+        for (int j = 0; j < c && j < 20; j++) {
+            int id = rs(req + 6 + 2 * (uint32_t)j);
+            if (id > 0 && id < NROOMS) g_sm.ours[id] = 0;
+        }
+    }
+    if (ecx) stream_apply(ecx, 1, req ? rs(req + 2) : 0);
 }

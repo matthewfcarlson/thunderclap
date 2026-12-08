@@ -5124,3 +5124,21 @@ queue shots, the player's settings, TAA, 1280x960):
   a target fitted to the game's own displacement from the co-op runs' position lines.
 - Scripted co-op pads from a recording: `coop_predict.py script FROM TO AT` gives HULK_INPUT items; they land one
   frame later in the sets than their HULK_INPUT frame.
+
+## 2026-12-08 wstream3: the co-op streaming crash, and a path to the field fall
+
+- wfall1's crash in the stream pump's load completion 0x00207410 (play3 + the second Hulk spread 210 / 240 / 250 from
+  13,000) had three causes in gfx/stream.c's co-op rules (docs/multiplayer.md 26.1): a load started with all 20 room
+  slots held (the cap loop gave up while a load was in flight; 0x00207580 writes the room's name through the null slot),
+  a district freed under a cancelled load still in flight (the load's parent inventory; a pure call at its dispose),
+  and rooms of the main actor's set left "ours" and unloaded for good.
+- The last one is a concrete path to the field fall (a street with no collision under the host's Hulk): a transition
+  into a room never lists that room in its loads, so once the caps unloaded room 278 of his set it stayed out for
+  12,000+ updates (116173); he just never walked into it. Not reproduced as a fall.
+- Method: entry debug hooks around 0x00207580 / 0x00207410 / 0x00207080 / 0x00204f00 with the slot table printed
+  (a slot's +4 used, +5 name, +0x38 inventory); a hole detector for rooms of the main actor's set; lldb on the queue's
+  app locally (break `w2c_game_ff_fatal`; set `HULK_APP_DIR`, `HULK_NO_UI` and `HULK_GFX_RENDERER=null` like the queue,
+  or the run leaves the queue's path at once and reads the player's mods folder).
+- Checks: play3:30000 identical to HEAD (116191 vs 116171); views 0/1 identical (116192-116195); spreads 200-310 run to
+  30,000 (116194-116206) and spread 250 from 15,000 / 38,000 (116207/116208); coop:12000:2 and coop-sprint:24000:3 with
+  MISPREDICT=5 agree (116209/116210).
