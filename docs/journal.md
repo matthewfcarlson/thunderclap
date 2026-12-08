@@ -5050,3 +5050,27 @@ queue shots, the player's settings, TAA, 1280x960):
   - A breakpoint on `wasm_rt_trap` plus `frame select` shows the wasm2c function and its callee-saved wasm addresses.
   - A breakpoint on the wasm2c `hulk_pre_fail` symbol gives the failing contract's text and its matrix pointer.
   - A conditional breakpoint on a hot function slows the run ~50x; use watches (HULK_TRACE=2 + HULK_WATCH) for those.
+
+## 2026-12-07 wbuy1: the Buy Menu hides acquired moves (Y)
+
+- The user: "an option in the buy menu to toggle whether to show acquired moves or not". Remastered, Y on the church's
+  Buy Menu hides the bought moves and shows them again; the prompt reads "A Select  B Back  Y Hide Acquired" (or "Y Show
+  Acquired"); the choice is the setting `buy_hide_owned` (no menu row), kept across launches. buy_menu.c;
+  docs/wasm-port.md "The Buy Menu's acquired moves".
+- Why on the screen: the screen had a free button (Y, FE key 9; X gives no key there) and a prompt the game builds from
+  parts (0x000bc9f0 / 0x000bc900, entry 2 is Y's glyph), so the toggle is where the list is, in the game's own idiom.
+- How: row n is order position n in all three store functions (list 0x000c21b0, detail 0x000c2c20, purchase 0x000c31e0,
+  through 0x000932a0); site hooks map position n to the n-th move not hidden. Nothing is written to the game.
+- Found: traversal.c's store-list entry hook also sees the detail screen's and the purchase's calls of 0x000c21b0 (they
+  name it by another class, so the call is not inside the defining TU for the hook). A snapshot taken at the purchase's
+  list rebuild dropped the bought move at once and the detail screen showed the next move (Air Recovery after buying
+  Dashing Straight, 115950); the snapshot now stays while the store's screens have the focus (115961: the detail stays
+  on the bought move; back in the list it is gone and the cursor is on the next move).
+- Checks: two purchases with hide on (the second through a row whose position the hiding moved) and the same two with
+  hide off write the same save.dat and points (115995 / 115996); play3 60,000 records identical to HEAD's (116004:
+  rebased build vs control 116000); faithful string table 2,294 of 2,300 (two strings).
+- Co-op: a guest joins only in gameplay (the join's snapshot waits for an update frame end; the church runs none: 115958
+  / 115964 never joined), so a session reaches the store by pause > Exit to Main Menu > Story Mode > Continue Game. The
+  level's load screen takes a START before the pause does (scripts that pressed START once stayed in gameplay). 115994:
+  both peers log the same snapshots and Y toggles, hashes agree to 9,480; the seed's slot owned no move, so the mapping
+  was the identity there.

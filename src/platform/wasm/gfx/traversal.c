@@ -1102,6 +1102,7 @@ static void store_setup(void) {
  * it before the Buy Menu shows, also in the front end before any update ran (Continue Game), so our moves are set up
  * there too */
 void ffgo_000c21b0(uint32_t, uint32_t, void*, void*);
+void hulk_wasm_buy_refresh(uint32_t fe, uint32_t id);    /* buy_menu.c (wbuy1) */
 void ffh_hulk_app_store_list(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     if (g_on) store_setup();
     static int xp_given;                        /* HULK_TRAV_TEST_XP=N (tests): N smash points at the store's first list */
@@ -1112,6 +1113,7 @@ void ffh_hulk_app_store_list(uint32_t ecx, uint32_t edx, void* st, void* rb) {
         ff_call_this(FN_ADD_XP, stats, 1, (uint32_t)atoi(xp));
         xp_given = 1;
     }
+    hulk_wasm_buy_refresh(ecx, ARG(0));         /* (wbuy1, buy_menu.c) the Buy Menu's owned moves, before the list */
     ffgo_000c21b0(ecx, edx, st, rb);
 }
 

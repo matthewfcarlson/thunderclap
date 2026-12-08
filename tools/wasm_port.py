@@ -949,7 +949,10 @@ GFX_APP_HOOKS = {0x000df9e0: "ffh_hulk_app_fe_callback", 0x000f8e70: "ffh_hulk_a
                  0x000cbc40: "ffh_hulk_app_hud_gauge",
                  # (wdesync6) HUDOverlay::vfunc_3, the HUD's update: with co-op Hulks the particle generators are this
                  # peer's own while it runs (the gauge's parts follow each peer's own Hulk; hud_coop.c)
-                 0x000d0240: "ffh_hulk_app_hud_update"}
+                 0x000d0240: "ffh_hulk_app_hud_update",
+                 # (wbuy1) the screens' control-button prompt FUN_000bc9f0 (UpdateControlButtonString, from CFEManager's
+                 # handler in another TU): Y's part on the Buy Menu (src/platform/wasm/gfx/buy_menu.c)
+                 0x000bc9f0: "ffh_hulk_app_fe_prompt"}
 # site hooks of the app (a call inside its own TU, which an entry hook misses): Brief Move Prompts
 # (src/platform/wasm/gfx/hud_prompt.c, wprompt1): HUDOverlay::vfunc_4's call of the button hint's draw FUN_000cf740
 GFX_APP_SITE_HOOKS = {(0x000d05f0, 0x000cf740): "ffh_hulk_app_hud_prompt",
@@ -957,7 +960,12 @@ GFX_APP_SITE_HOOKS = {(0x000d05f0, 0x000cf740): "ffh_hulk_app_hud_prompt",
                       (0x000c8850, 0x0022cd50): "ffh_hulk_app_map_icon",
                       (0x000c8850, 0x00293d00): "ffh_hulk_app_map_pos",
                       # (whud1) HUDOverlay::vfunc_4's call of the gauge's draw FUN_000cc7e0: this peer's own Hulk (hud_coop.c)
-                      (0x000d05f0, 0x000cc7e0): "ffh_hulk_app_hud_gauge_draw"}
+                      (0x000d05f0, 0x000cc7e0): "ffh_hulk_app_hud_gauge_draw",
+                      # (wbuy1) the Buy Menu's rows: the store list's, the detail screen's and the purchase's calls of
+                      # the order getter FUN_000932a0 skip the hidden owned moves (buy_menu.c)
+                      (0x000c21b0, 0x000932a0): "ffh_hulk_app_buy_order",
+                      (0x000c2c20, 0x000932a0): "ffh_hulk_app_buy_order",
+                      (0x000c31e0, 0x000932a0): "ffh_hulk_app_buy_order"}
 _HOOKS = None
 
 

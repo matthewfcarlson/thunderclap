@@ -465,7 +465,12 @@ static int focus_is(uint32_t focus, uint32_t sel) {
         if (*(uint32_t*)PTR(focus + 4 * (uint32_t)w) == sel) return 1;
     return 0;
 }
+int hulk_wasm_buy_key(uint32_t screen, uint32_t key);   /* buy_menu.c (wbuy1): Y on the Buy Menu */
 static void fe_key(uint32_t ecx, uint32_t edx, void* st, void* rb, ffg_t original) {
+    if (hulk_wasm_buy_key(ecx, ARG(0))) {
+        RET(1);
+        return;
+    }
     uint32_t key = ARG(0), focus = (key == 0 || key == 4) && *(uint8_t*)PTR(ecx + 0xab8) ? *(uint32_t*)PTR(ecx + 0x48) : 0;
     if (log_on() >= 2) {                        /* (HULK_FE_OPTIONS_LOG=2: every key a screen takes) */
         fprintf(stderr, "hulk: frame %u: key %u on screen 0x%08x (active %u, focus 0x%08x)\n", SIM->frame, key, ecx,
@@ -919,6 +924,15 @@ static uint32_t church_handler(void) {
 }
 static void church_named_int(uint32_t a) { g_church_nv = a, g_church_nv_vft = a ? *(uint32_t*)PTR(a) : 0; }
 
+/* (wbuy1) the Buy Menu's OnTransitionInStart "Port_BuyMenuShow": the owned moves hidden or not as it opens */
+void hulk_wasm_buy_show(void);                          /* buy_menu.c */
+GAME_STATE static uint32_t g_buy_handler[2], g_buy_vft[4];
+static void on_buy_show(uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    (void)ecx, (void)edx, (void)st;
+    hulk_wasm_buy_show();
+    RET(0);
+}
+
 void ffgo_000df970(uint32_t, uint32_t, void*, void*);   /* the game's front-end function lookup (the hook's original) */
 void ffh_hulk_app_fe_function(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     const char* name = ARG(0) ? (const char*)PTR(ARG(0)) : 0;
@@ -934,6 +948,13 @@ void ffh_hulk_app_fe_function(uint32_t ecx, uint32_t edx, void* st, void* rb) {
             for (int k = 0; k < 4; k++) g_status_vft[k] = ff_host_method(on_pack_status);
         g_status_handler[0] = (uint32_t)(uintptr_t)g_status_vft;
         RET((uint32_t)(uintptr_t)g_status_handler);
+        return;
+    }
+    if (name && !strcmp(name, "Port_BuyMenuShow")) {       /* (wbuy1) the Buy Menu opens: buy_menu.c */
+        if (!g_buy_vft[0])
+            for (int k = 0; k < 4; k++) g_buy_vft[k] = ff_host_method(on_buy_show);
+        g_buy_handler[0] = (uint32_t)(uintptr_t)g_buy_vft;
+        RET((uint32_t)(uintptr_t)g_buy_handler);
         return;
     }
     if (name && !strcmp(name, "Port_ChurchSkinShow")) {    /* (wskin3) */
@@ -1153,16 +1174,21 @@ static int patch_fe(const char* s, uint32_t n, int pause, buf_t* out) {
     const char* chs = ch ? find(s, n, s, "AddScreen \"computer_interface\"") : 0;
     const char* c9 = chs ? find(s, n, chs, "\"FEsubMenu_text9\"") : 0;
     if (c9 && c9 < ch) ch = 0;
+    /* (wbuy1) the Buy Menu's OnTransitionInStart "Port_BuyMenuShow" (buy_menu.c), unless the screen has one already */
+    const char* bm = pause ? 0 : screen_tail(s, n, "buy_menu");
+    const char* bms = bm ? find(s, n, s, "AddScreen \"buy_menu\"") : 0;
+    const char* bmt = bms ? find(s, n, bms, "OnTransitionInStart") : 0;
+    if (bmt && bmt < bm) bm = 0;
     /* (wjoin3) the code boxes' characters are drawn larger: the widget's `TextSize 14` becomes CODE_TEXT_SIZE */
     const char* cs = find(s, n, s, "AddTextInput \"FEcodeInput_widget\"");
     const char* ts = cs ? find(s, n, cs, "TextSize 14") : 0;
     const char* cn = cs ? find(s, n, cs + 1, "AddScreen \"") : 0;
     if (cn && ts > cn) ts = 0;
-    struct { const char* at; int what; } ins[8] = {
+    struct { const char* at; int what; } ins[9] = {
         {line_end(s, n, a), 0}, {line_start(s, b), 1}, {line_start(s, c), 2}, {q, 3}, {ci ? line_start(s, ci) : 0, 4},
-        {ch, 5}, {ch ? line_end(s, n, ch) : 0, 6}, {ts, 7}};
+        {ch, 5}, {ch ? line_end(s, n, ch) : 0, 6}, {ts, 7}, {bm ? line_end(s, n, bm) : 0, 8}};
     int k = 0;
-    for (int i = 0; i < 8; i++)
+    for (int i = 0; i < 9; i++)
         if (ins[i].at) ins[k++] = ins[i];
     for (int i = 1; i < k; i++)         /* in the file's order (a stable sort) */
         for (int j = i; j > 0 && ins[j].at < ins[j - 1].at; j--) {
@@ -1184,6 +1210,7 @@ static int patch_fe(const char* s, uint32_t n, int pause, buf_t* out) {
         case 3: gen_story_entries(out); break;
         case 5: gen_church_item(out); break;
         case 6: puts_(out, "    OnTransitionInStart function \"Port_ChurchSkinShow\"" CRLF); break;
+        case 8: puts_(out, "    OnTransitionInStart function \"Port_BuyMenuShow\"" CRLF); break;
         case 7:
             puts_(out, "TextSize " CODE_TEXT_SIZE);
             at += 11;                   /* ("TextSize 14") */
@@ -1255,6 +1282,8 @@ static int patch_strings(const char* s, uint32_t n, buf_t* out) {
     for (unsigned i = 0; i < sizeof k_quit_strings / sizeof k_quit_strings[0]; i++)
         put_string(out, k_quit_strings[i].id, k_quit_strings[i].text);
     put_string(out, "TBS_PORT_PACK_STATUS", " ");   /* (a fixed placeholder: the text is set when Video Options opens) */
+    put_string(out, "TBS_PORT_BUY_HIDE", "Hide Acquired");    /* (wbuy1) the Buy Menu's Y prompt (buy_menu.c) */
+    put_string(out, "TBS_PORT_BUY_SHOW", "Show Acquired");
     for (unsigned i = 0; i < sizeof k_move_strings / sizeof k_move_strings[0]; i++)
         put_string(out, k_move_strings[i].id, k_move_strings[i].text);
     for (int i = 0; i < hulk_settings_count(); i++) {

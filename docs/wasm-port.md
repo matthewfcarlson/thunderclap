@@ -918,6 +918,46 @@ they stay set across launches while developer mode stays on; they change the sim
 (replays, `HULK_INPUT` and HULK_ROLLTEST start from Off; netplay peers must share them). No smash-points row: the
 store spends the real `xp` stat, which the save keeps, so a boost cannot be made temporary without a sidecar.
 
+### The Buy Menu's acquired moves (wbuy1)
+
+The user (12-07): "an option in the buy menu to toggle whether to show acquired moves or not". Remastered, the church's
+Buy Menu (fe_real.txt's `buy_menu`, one text selector `enabled_moves_selector`) takes Y: it hides the bought moves (the
+game marks them "Acquired") so the list shows only what is left to buy, and shows them again. The prompt joins the
+screen's own: "A Select  B Back  Y Hide Acquired" / "Y Show Acquired" (an entry hook on the screens' prompt builder
+0x000bc9f0, code 1, adds the third part with the prompt entry 2, Y's button, as the save screens' Delete does; two
+strings, `TBS_PORT_BUY_HIDE` / `_SHOW`). The screen's free button was Y (the front end's key 9; A 8, B 10, START 11; X
+gives no key there), taken in fe_options.c's screen key hook only while the list has the focus. The choice is the
+setting `buy_hide_owned` (port_settings.c, PS_SCREEN_NONE: no menu row, kept in port_settings.txt across launches).
+src/platform/wasm/gfx/buy_menu.c.
+
+The store's rows are its order positions (the list 0x000c21b0, the detail screen 0x000c2c20 and the purchase
+DoUnlockable 0x000c31e0 all map row n through the order getter 0x000932a0). Site hooks on those three functions' calls
+of the getter answer position n with the n-th entry not hidden, so all three agree on which move a row is; nothing is
+written (order +0xbf8, purchase bits, smash points and the save are the game's, and the Enabled Moves list 0x000bc1e0
+and Lua read the order as it is). The hidden set is a snapshot of the bought flags (+0x20), taken as the screen opens
+(its `OnTransitionInStart function "Port_BuyMenuShow"`, inserted by fe_options.c), at the toggle (the cursor stays on
+its move, or the next one still listed) and at a list refresh while the store's screens are not in front. traversal.c's
+store-list entry hook sees the detail screen's and the purchase's calls too (they name 0x000c21b0 by another class), so
+while the list or the detail screen's buttons have the focus the snapshot stays: a purchase rebuilds the list and shows
+the selected row's detail again, which must still be the move just bought (a live set showed the next move's detail,
+115950). B back to the list refreshes it with the detail screen gone, and the bought move leaves the list then. When
+every listed move is bought nothing is hidden: an empty list would grey out the church's Buy Menu item (0x000c21b0's
+`menu_item_buy_menu`), so the list stays whole and the prompt still offers the choice (not run: no save at hand owns
+every listed move).
+
+Co-op: the menus are game state in a session (every peer's follow the host's pad), so the rows must be the same on every
+peer: `buy_hide_owned` is in the session's settings line (the guests run the host's value) and `changes_game` (a
+recording's run keeps its pinned value), and the toggle and the snapshot live in hulk_game_state; the toggle sets the
+value the game holds from the value it held, so a rollback's resimulation toggles alike. A session reaches the store
+only from the front end after a join (a join waits for gameplay: the church has no update running): the host pauses,
+Exit to Main Menu, Story Mode, Continue Game, the church's Buy Menu. Faithful: every hook passes through and Y does
+nothing (as before). Checks: buying Dashing Straight, then Air Recovery through the row hiding put in Dashing Straight's
+place, and saving writes the same save.dat and points as buying both by their real rows with hide off (115995 / 115996:
+the detail shows Air Recovery); a one-move pair likewise (115943 / 115961); play3 60,000 records identical to HEAD's
+(116004: rebased build vs control 116000); co-op 115994: guest booted with the row Off takes the host's On, both peers
+log the same snapshots and Y toggles in the church's Buy Menu, state hashes agree to 9,480 (that save owns no move
+there, so nothing was hidden in the session). Knob `HULK_BUY_LOG=1`.
+
 ### Lighting and dynamic lights (wlight1)
 
 docs/lighting.md. Two Video Options rows (port_settings.c; faithful off, remastered on), one runner pass

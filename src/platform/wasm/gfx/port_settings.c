@@ -439,6 +439,10 @@ static port_setting k_settings[] = {
      apply_report_send},
     {"report_share", "Share Co-op Reports with Developer", PS_SCREEN_GAMEPLAY, PS_ONOFF, 2, {0, 1}, {"Off", "On"}, 0, 0, 1,
      hulk_wasm_report_share_apply},
+    /* (wbuy1, buy_menu.c) the Buy Menu hides the bought moves: toggled with Y on that screen (no menu row), kept here.
+     * The rows the menu lists change which move a row is: in the session line (guests take the host's) and per
+     * session */
+    {"buy_hide_owned", "Buy Menu: Hide Owned Moves", PS_SCREEN_NONE, PS_ONOFF, 2, {0, 1}, {"Off", "On"}, 0, 0, 1, 0},
     {"developer", "Developer Mode", PS_SCREEN_NONE, PS_ONOFF, 2, {0, 1}, {"Off", "On"}, 0, 0, 0, apply_developer},
     {"dev_charge", "Force Charge Sprint", PS_SCREEN_GAMEPLAY, PS_CHOICE, 4, {0, 1, 2, 3}, {"Off", "I", "II", "III"},
      0, 0, 0, hulk_wasm_traversal_force_charge},
@@ -761,7 +765,7 @@ void hulk_settings_load(void) {
 static int changes_game(const port_setting* s) {
     static const char* keys[] = {"aspect", "hud_frame", "draw_distance", "tutorial_skip", "remaster_moves", "developer",
                                  "text_spacing", "comic_skins", "coop_skin", "density", "military", "fov",
-                                 "shake", "breakable", "missile_defense"};
+                                 "shake", "breakable", "missile_defense", "buy_hide_owned"};
     for (unsigned k = 0; k < sizeof keys / sizeof keys[0]; k++)
         if (!strcmp(s->key, keys[k])) return 1;
     return is_developer(s);
