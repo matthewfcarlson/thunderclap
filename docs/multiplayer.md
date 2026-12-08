@@ -2687,3 +2687,74 @@ bots on every peer, MISPREDICT=7, 60 + 20 ms and 3% loss, blackouts of 1.5 / 3 /
 DESYNC (the third peer's guesses use the relayed partial sets); `coop-matrix:9000:quick` with `model` (116188): on-on,
 off-off, on-off, off-on, three-mixed, refuse-on-off all ok; a paced Metal co-op run with `model` and 1-3 s blackouts
 (116189): ok, no DESYNC.
+
+## 31. Challenges (wchal1, 2026-12-08)
+
+The question was whether the guest comes with the host into the chapter 10 challenges ("minigames"). Read from the
+missions' scripts (local listings only) and tested with the developer's second Hulk and online.
+
+**How a challenge runs.** Each challenge has a marker and a trigger volume in its location's scenario
+(`c10mNN_marker`, `c10mNN_vol`); `tvm_IsActorInTriggerVolume("hulk", vol)` shows the button hint and the press runs
+`gfm_SetNextMission("c10mNN"); sm_SetMissionState(MISSION_NEXT)`: a level load of the challenge's own mission. Only
+the main actor entering the volume counts (9.1: still "the Hulk" by name). Scores are the scripts' own Lua counters
+(`c10m5.enemy.total_killed`, `c10m11.destroyed_count` / `damaged_count`, ...) bumped by event chunks keyed on the
+victim (a soldier's death, a prop's destruction), then `c10.ProcessScore` and `c10.MissionSuccess` (XP, the summary
+screen); a failure is `sm_SetMissionState(MISSION_FAILING)` (the timer, or the Hulk's death where
+`missionHandlesHulkDeath`). Retry on the summary screen reloads the challenge; its end loads the city again. Both
+reloads bring the main actor's object back at the same address.
+
+| Class | Challenges | Co-op |
+|---|---|---|
+| Kills / destruction counted by the victim's event | 02 House of Cars, 03 Point Defense, 04 Desert Dogfight, 05 Puny Humans, 11/12 Hulk Smash, 13 Downtown Dogfight, 14 Hulk's Rooftop, 17 Soldier Seeker, 19 Lights Out, 25 Unfriendly Fire, 28 Long Bomb, 29 Air Supremacy, 31 Smashing Spree, 42 S.W.A.T.; 35 Hulk Soccer probably | shared: the guest's kills and wrecks count, nothing to add |
+| The host's place or carried prop decides (races, rooftops, deliveries, surfing) | 06-10, 21, 22 Fast Mover; 15/16 Rooftop Jumping; 20 To The Rescue; 23/34 Surf; 26 My Car!; 30 Fare Play | the host plays it, the guest tags along: the scripts measure only the main actor, so his checkpoints do not count and, by the same reading, cannot spoil the host's (not played through with a guest driving) |
+| Solo: a second Hulk breaks the rules | 01 Casualty (carry the ambulance undamaged), 24/27 Hulk Float (one jump into the flares), 32/40 golf, 37 Hulk Juggle, 38 Kick the Can, 39/45 Wide Right / Field Goal (`am_SetActorPosition("hulk")` back to the tee each kick), 41 Batter Up | the guest watches the host |
+
+**Found** (HEAD, local developer co-op): at a challenge's start the guest was made beside the host (a level load, as
+for any mission). A retry or the end, though, removed his Hulk with the level while the host's came back at the same
+address: coop.c took that for a down, and he came back 150 frames later behind the host with 3 s of invulnerability
+(play3's c10m21 retry; 116351). The guest's kills counted (c10m05: the score rose 116 to 2,981 while the host stood
+still; 116345). His punches threw the host about: the damage was refused (27) but the hit's reaction still ran, and in
+c10m05 the knock-backs walked an idle host about the arena (11 in 1,700 frames). A scripted move of the main actor
+(`am_SetActorPosition`, `CharacterReset`) left the guest where he was until the leash or the soft zone (60 units: never).
+
+**Changed** (coop.c, combat.c; remastered co-op only: nothing runs with one Hulk, so faithful runs are unchanged):
+- A level reload is not a down: an extra whose actor is gone while alive is made again at the main actor's side once
+  he is in play (SETTLE), as after any load ("player N went with the level").
+- A scripted move brings the extras along: the main actor moving more than 20 units (+100 units/s of the update's dt)
+  in one update puts them beside him that update, and so does control coming back after a cutscene with one more than
+  25 units away ("player N brought along").
+- Solo challenges (the list above, coop.c `k_solo`, from the flow manager's chapter 10 and mission) remove the extras
+  while they run; their players watch the host (their picture falls back to the game camera and their HUD to the
+  host's, as for a downed player) and are made beside him when the game leaves the mission. Removing them is the least
+  surprising choice: a Hulk held at the tee or invulnerable beside the host can still block a kick, a swing or a
+  landing, catch the ball or touch the ambulance.
+- Races (Fast Mover) and the other host-only challenges stay shared, though a race looks like a solo game: their
+  checkpoints and goals test only the main actor (`am_GetActorLocatorDistance("hulk", ...)`, `tvm_...("hulk")`), so a
+  guest running along cannot take one for the host or stop his from counting, and he is set beside the host at each start and retry.
+  Removing him would cost him the whole run for no gain to the host.
+- A partner's hit has no reaction either: combat.c's hook on 0x000437a0 returns "not landed" for it (as the juggle
+  breaker does for an armoured Hulk). This applies to all co-op play, not only challenges, and `HULK_COOP_CHAL=0`
+  does not turn it off (`HULK_COOP_FF=1` does, as for the damage filter of 27).
+- All of it decides from game state (the main actor's place and controller slot, the flow manager's chapter and
+  mission), so every peer agrees. `HULK_COOP_CHAL=0` turns it off (A/B). Test knobs: `HULK_COOP_TEST_MOVE=F:DX:DZ`
+  (move the main actor once), `HULK_COOP_TEST_PROBE=N` (every N updates the mission, its script state, the score and
+  the counters above, and every Hulk's place; it runs Lua, so never in a gate; `-N` without Lua),
+  `HULK_COOP_TEST_LUA=F:TEXT[|F:TEXT...]` (the script handler runs TEXT once at frame F). Reach a challenge
+  with `HULK_COMBAT_WARP=c10mNN:F` and `HULK_COMBAT_LOG=1`.
+
+**Tests** (local developer co-op unless said): c10m21 retry and end in play3 from 23,300: made beside the host 75 and 30
+frames after each reload (116348; HEAD-like with CHAL=0: down and respawned behind, 116351); c10m05 with the guest
+walking out and fighting: killed = score 37 to 1,237 from his kills 50-80 units from the host, retry reload, made
+beside (116358); no partner knock-backs (116350); c10m39 Field Goal: "a solo challenge", no guest Hulk (116352; CHAL=0:
+the guest stood 2.5 units in front of the host at the tee, 116353); a 60-unit scripted move in the city: brought along
+the same update (116356; CHAL=0: left 60 units behind, 116357). Online and gates: see the journal entry.
+
+**Left.**
+- Checks that name "the Hulk" (trigger volumes, locator distance, attached props) still mean the main actor (9.1): a
+  guest cannot start a challenge from its marker, reach a race's checkpoint or deliver the cab. That is 9.2 (a), the
+  binding layer, for all missions; not done here.
+- A guest's punch combo locks onto the nearest character, which is often the host (the hits do nothing now, but the
+  guest wastes them): the target choice could skip partners.
+- No notice tells a solo challenge's watcher why his Hulk went (the status overlay is netplay.cpp's).
+- Solo by list: a challenge the list misses plays as shared. The kicks of 39/45, golf's swings and the juggle were not
+  played through (the scripted pad cannot aim them).

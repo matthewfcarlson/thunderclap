@@ -668,7 +668,14 @@ static void blocked(int k, float dmg, const char* how) {
 /* 0x000437a0 (thiscall (float damage, request, where, actor, char queued)): a hit with a reaction */
 void ffgo_000437a0(uint32_t, uint32_t, void*, void*);
 static int g_in_push;                       /* inside 0x00043ae0: its own call of 0x000437a0 is its hit (one knock-back) */
+int hulk_wasm_coop_partner_reaction(uint32_t victim, uint32_t attacker_ref);   /* coop.c (wchal1) */
 void ffh_hulk_app_hit_take(uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    uint32_t req = ARG(1);
+    if (req && hulk_wasm_coop_partner_reaction(ecx, rd(req + 0x4c))) {   /* (wchal1) a co-op partner's hit: no reaction */
+        *(uint8_t*)PTR(req + 0x44) = 1;         /* (as for a hit whose damage did not land: the armoured path's flag) */
+        *(uint32_t*)rb = 0;
+        return;
+    }
     int k = (on() || log_env()) && !g_in_push ? hulk_index(ecx) : -1;
     if (k < 0) {
         ffgo_000437a0(ecx, edx, st, rb);

@@ -33,6 +33,16 @@
  * resident (stream.c) is put back beside him. Extra Hulks are never expendable (+0x1d78), or the game removes one who
  * is out of resident rooms and 238 units from the main actor (0x0002a960).
  *
+ * Moves and reloads (wchal1, docs/multiplayer.md §31 "Challenges"): when a script or the game moves the main actor
+ * (more than TELEPORT units in one update: am_SetActorPosition, CharacterReset, a debug warp) the extras are put beside
+ * him that update, as they are when a cutscene gives control back and one is more than REJOIN away. A level reload that
+ * brings the main actor's object back at the same address (a challenge's or a mission's retry, a challenge's start or
+ * end) removes the extras with the level: that is not a down; they are made again at his side once he is in play.
+ * Solo challenges (k_solo: chapter 10 missions where a second Hulk breaks the rules: carrying, golf, kicking, juggling,
+ * precision landing) remove the extras while the mission runs; their players watch the host (their view falls back
+ * to the game camera, their HUD to the host's) and come back beside him when it ends. HULK_COOP_CHAL=0 turns all of
+ * this off (A/B tests).
+ *
  * Down and respawn (first version of docs/multiplayer.md §8.2): an extra player whose life state leaves 0 (the
  * engine's death: he is removed 1.5 s later by 0x0002ae80) is down; he is made again behind the main actor once he has
  * been down RESPAWN_MIN seconds and the main actor has taken no damage for CALM seconds, or after RESPAWN_MAX seconds
@@ -97,6 +107,8 @@
 #define INV_SECONDS 3.0f                /* invulnerable after a respawn (waudit1; docs/multiplayer.md 8.2) */
 #define FN_INV_A 0x00036140u            /* CCharacter (+0x114) / (+0x1b1c): the counters CInvulnerableAction raises (1) and */
 #define FN_INV_B 0x000361c0u            /* lowers (0) while it runs */
+#define TELEPORT 20.0f                  /* (wchal1) units the main actor moved in one update: a scripted move (he runs ~1) */
+#define REJOIN 25.0f                    /* (wchal1) farther than this when a cutscene gives control back: put beside him */
 #define RESPAWN_MAX 30.0f               /* respawn after this many seconds down whatever happens */
 #define TURN_RATE 2.6f                  /* radians/s of camera yaw at full right stick */
 #define FOLLOW 1.6f                     /* 1/s: the camera eases behind a running player */
@@ -207,6 +219,12 @@ static struct {
      * stays near him for HD_REVIVE seconds (half health, a few seconds of invulnerability) or HD_WINDOW runs out */
     int32_t hd, hd_inv;
     float hd_t, hd_prog, hd_inv_t;
+    /* (wchal1) the main actor's place at the last update (a scripted move of more than TELEPORT units in one update takes
+     * the extra Hulks along) and whether a solo challenge keeps the extras out (their players watch the host) */
+    int32_t m_ok;
+    float m_pos[3];
+    int32_t solo;
+    int32_t slot0_prev;                 /* the main actor's controller slot at the last update (-1: a cutscene) */
 } g_co GAME_STATE;
 
 void hulk_wasm_coop_apply(int value) {
@@ -707,10 +725,11 @@ static void walk_test(int k, uint32_t ch, const float p0[3], int ok) {
 /* (wnet2) Hulk k's player has left the session: the game removes his actor (as a script's am_KillActorByName) */
 static void remove_player(int k) {
     player* p = &g_co.p[k];
+    const char* why = g_co.solo && want(k) ? "a solo challenge" : "left the session";
     if (p->ch && find_actor(name_of(k)) == p->ch) {
         uint32_t am = actor_mgr();
         if (am) ff_call_this(FN_KILL_BY_NAME, am, 1, A(name_of(k)));
-        if (log_level()) hulk_coop_logf("hulk: coop: frame %u: player %d removed (left the session)\n", SIM->frame, k);
+        if (log_level()) hulk_coop_logf("hulk: coop: frame %u: player %d removed (%s)\n", SIM->frame, k, why);
     }
     p->ch = 0, p->down = 0, p->spawned = 0, p->inv = 0;
 }
@@ -960,6 +979,57 @@ static void guest_hp_test(void) {
     }
 }
 
+/* (wchal1) Challenges (chapter 10's side missions, docs/multiplayer.md 31). A challenge starts with a level load (a
+ * marker's gfm_SetNextMission + MISSION_NEXT), so the extras are made at the main actor's side once he is in play after
+ * its intro, as at any load. Two more rules:
+ *   - a scripted move of the main actor (am_SetActorPosition: the field goals put him back on the tee before every kick;
+ *     any mission's warp) of more than TELEPORT units in one update takes every extra Hulk along, beside him, at once;
+ *   - in the solo challenges below an extra Hulk would take or spoil the one object the challenge is about (the ball, the
+ *     car to kick, the soldier to juggle or bat, the ambulance) or could not take part at all (one jump into the flares):
+ *     while the game flow's mission is one of them the extras are not in the world and their players watch the host
+ *     (their picture falls back to the game camera, as for a downed player); they are made again beside the host when
+ *     the game leaves it (its end, a load back to the city).
+ * Both decide from game state only (the main actor's place, the flow manager's chapter and mission), so every peer
+ * agrees. HULK_COOP_CHAL=0 turns both off (A/B). */
+static const uint8_t k_solo[] = {1, 24, 27, 32, 37, 38, 39, 40, 41, 45};
+int bkm_game_key(void);                 /* break_mission.c: the game flow's chapter << 8 | mission (-1: none) */
+static int chal_on(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("HULK_COOP_CHAL") ? atoi(getenv("HULK_COOP_CHAL")) != 0 : 1;
+    return on;
+}
+static int solo_challenge(void) {
+    int key = bkm_game_key();
+    if (!chal_on() || key < 0 || key >> 8 != 10) return 0;
+    for (size_t i = 0; i < sizeof k_solo; i++)
+        if ((key & 0xff) == k_solo[i]) return 1;
+    return 0;
+}
+/* every extra Hulk in the world farther than MIN_D from the main actor at p0 put beside him (his own facing: the camera
+ * has not followed him yet) */
+static void bring_along(uint32_t mainch, const float p0[3], float min_d, const char* why) {
+    uint32_t node = rd(mainch + 0x10), dr = node ? rd(node + 0x18) : 0;
+    float fx = dr ? rf(dr + 0x30) : 0, fz = dr ? rf(dr + 0x38) : 1, fl = sqrtf(fx * fx + fz * fz);
+    if (!(fl > 1e-3f)) fx = 0, fz = 1, fl = 1;
+    fx /= fl, fz /= fl;
+    for (int k = 1; k < coop_n(); k++) {
+        player* p = &g_co.p[k];
+        float pk[3];
+        if (!p->ch || p->down || find_actor(name_of(k)) != p->ch || !actor_pos(p->ch, pk)) continue;
+        float dx = pk[0] - p0[0], dz = pk[2] - p0[2], d = sqrtf(dx * dx + dz * dz);
+        if (d <= min_d) continue;
+        float side = (k == 1 ? -1.0f : 1.0f) * SIDE;
+        float pos[3] = {p0[0] + fz * side, p0[1] + 1.0f, p0[2] - fx * side};
+        ff_call_this(FN_SET_POS, p->ch, 1, A(pos));
+        wf(p->ch + CH_VELOCITY, 0), wf(p->ch + CH_VELOCITY + 4, 0), wf(p->ch + CH_VELOCITY + 8, 0);
+        p->yaw = atan2f(fx, fz);
+        g_co.safe_ok[k] = 0, g_co.hold_n[k] = 0, g_co.tether[k] = 0;
+        if (log_level())
+            hulk_coop_logf("hulk: coop: frame %u: player %d brought along (%s; he was %.0f units away)\n", SIM->frame, k, why,
+                    (double)d);
+    }
+}
+
 static void players_update(float dt) {
     uint32_t mainch = hulk_wasm_coop_player(0);
     if (!mainch) {
@@ -975,6 +1045,8 @@ static void players_update(float dt) {
         g_co.calm_t = g_co.clock;
         g_co.hd = g_co.hd_inv = 0;
         g_co.tether[1] = g_co.tether[2] = 0;
+        g_co.m_ok = 0;
+        g_co.slot0_prev = 0;
     }
     float h = rf(mainch + CH_HEALTH);
     if (h < g_co.main_health) g_co.calm_t = g_co.clock;
@@ -985,6 +1057,26 @@ static void players_update(float dt) {
     float p0[3];
     int have0 = actor_pos(mainch, p0);
     int n = coop_n();
+    if (chal_on() && have0 && g_co.m_ok && n > 1) {              /* (wchal1) a scripted move: the extras come along */
+        float dx = p0[0] - g_co.m_pos[0], dy = p0[1] - g_co.m_pos[1], dz = p0[2] - g_co.m_pos[2];
+        float d2 = dx * dx + dy * dy + dz * dz;
+        float lim = TELEPORT + 100.0f * dt;                     /* (a long update: no Hulk covers 100 units a second) */
+        if (d2 > lim * lim) bring_along(mainch, p0, 0, "the main actor was moved");
+    }
+    /* (wchal1) control given back after a cutscene or an intro (it may have walked or carried the main actor away):
+     * an extra Hulk left far behind is put beside him at once, not by the leash later */
+    if (chal_on() && have0 && n > 1 && slot0 >= 0 && g_co.slot0_prev < 0 && g_co.m_ok)
+        bring_along(mainch, p0, REJOIN, "control back after a cutscene");
+    g_co.slot0_prev = slot0;
+    g_co.m_ok = have0;
+    if (have0) memcpy(g_co.m_pos, p0, sizeof p0);
+    int solo = solo_challenge();
+    if (solo != g_co.solo) {
+        g_co.solo = solo;
+        if (log_level())
+            hulk_coop_logf("hulk: coop: frame %u: %s (mission %04x)\n", SIM->frame,
+                    solo ? "a solo challenge: the partners watch the host" : "the solo challenge is over", bkm_game_key());
+    }
     host_down_update(dt, mainch, g_co.hd ? game_camera() : 0);
     host_down_test(mainch);
     guest_hp_test();
@@ -995,12 +1087,23 @@ static void players_update(float dt) {
         if (g_co.p[k].ch || g_co.p[k].spawned) remove_player(k);
     for (int k = 1; k < n; k++) {
         player* p = &g_co.p[k];
-        if (!want(k)) {                                         /* (wnet2) his player left the session: no Hulk */
-            remove_player(k);
+        if (!want(k) || solo) {                                 /* (wnet2) his player left the session: no Hulk; */
+            remove_player(k);                                   /* (wchal1) a solo challenge: he watches the host */
             continue;
         }
         if (p->ch && !p->down) {
             uint32_t found = find_actor(name_of(k));
+            if (found != p->ch && chal_on()) {
+                /* (wchal1) alive and gone: the level went (a reload: a challenge's or a mission's retry, a challenge's
+                 * start or end) while the main actor's object came back at the same address. Made again at his side
+                 * once he is in play, as after any load (not the down rule's respawn behind him 5 s later) */
+                p->ch = 0, p->spawned = 0;
+                g_co.settle = 0;
+                if (log_level())
+                    hulk_coop_logf("hulk: coop: frame %u: player %d went with the level: made again beside the main actor\n",
+                            SIM->frame, k);
+                continue;
+            }
             if (found != p->ch || rd(p->ch + CH_LIFE) != 0) {   /* dead, removed */
                 p->down = 1;
                 p->down_t = g_co.clock;
@@ -1740,6 +1843,13 @@ static int partner_hit(uint32_t victim, uint32_t attacker) {
             SIM->frame, victim, a);
     return 1;
 }
+/* (wchal1) combat.c's hook on 0x000437a0 (a hit with a reaction: the damage through 0x00043350, then the reaction
+ * queued whatever the damage did): a partner's hit (the request's attacker ref +0x4c) gets neither. Before, only the
+ * damage was refused and the knock-back still threw the partner about: in c10m05 a guest's punches walked an idle host
+ * out of the challenge's arena and failed it. */
+int hulk_wasm_coop_partner_reaction(uint32_t victim, uint32_t attacker_ref) {
+    return partner_hit(victim, attacker_ref);
+}
 void ffgo_00043350(uint32_t, uint32_t, void*, void*);
 void ffgo_00043ae0(uint32_t, uint32_t, void*, void*);
 void ffh_hulk_app_coop_dmg(uint32_t ecx, uint32_t edx, void* st, void* rb) {      /* 0x00043350 (victim, amount, Target*, ...) */
@@ -1750,7 +1860,93 @@ void ffh_hulk_app_coop_dmg2(uint32_t ecx, uint32_t edx, void* st, void* rb) {   
     if (partner_hit(ecx, ARG(0))) { RET(0); return; }
     ffgo_00043ae0(ecx, edx, st, rb);
 }
+/* (wchal1) Tests only. HULK_COOP_TEST_PROBE=N: every N updates, a line with the mission, its script state and score
+ * (c10.score, the challenges' own) and every Hulk's place and controller slot. It runs Lua (our own read of the
+ * challenge's globals) and so moves the script heap: never in a gate run. Reach a challenge with HULK_COMBAT_WARP. */
+#define SCRIPT_PTR 0x004e23ccu          /* the ScriptHandler singleton (FUN_001d4c90) */
+#define FN_DOSTRING 0x001d3f00u         /* ScriptHandler::DoString(text, chunk name) */
+#define FN_GETSTRING 0x001d27b0u        /* ScriptHandler::sh_GetString(global name) */
+int bkm_scenario_state(void);           /* break_mission.c: the scenario manager's state (World +0x2c +0x0c) */
+int bkm_game_key(void);                 /* break_mission.c: the game flow's chapter << 8 | mission */
+static int32_t g_test_moved GAME_STATE;
+static int32_t g_test_lua_done GAME_STATE;
+static void test_lua(const char* text) {
+    static const char chunk[] = "=port_coop_test";
+    uint32_t sh = rd(SCRIPT_PTR);
+    if (sh) ff_call_this(FN_DOSTRING, sh, 2, A(text), A(chunk));
+}
+static void chal_test(void) {
+    /* HULK_COOP_TEST_MOVE=F:DX:DZ (tests): at frame F the main actor is moved by (DX, DZ) as a script's am_SetActorPosition
+     * would (CCharacter's set-position 0x0003f400), once (the done flag is game state: a resimulation moves him again) */
+    static int mf = -2;
+    static float mdx, mdz;
+    if (mf == -2) {
+        mf = -1;
+        const char* e = getenv("HULK_COOP_TEST_MOVE");
+        if (e && sscanf(e, "%d:%f:%f", &mf, &mdx, &mdz) != 3) mf = -1;
+    }
+    uint32_t mc = hulk_wasm_coop_player(0);
+    float mp[3];
+    if (mf >= 0 && (int)SIM->frame >= mf && !g_test_moved && mc && actor_pos(mc, mp)) {
+        g_test_moved = 1;
+        mp[0] += mdx, mp[2] += mdz, mp[1] += 1.0f;
+        ff_call_this(FN_SET_POS, mc, 1, A(mp));
+        hulk_coop_logf("hulk: coop: frame %u: test: the main actor moved by (%.0f, %.0f) to (%.1f, %.1f, %.1f)\n", SIM->frame,
+                       (double)mdx, (double)mdz, (double)mp[0], (double)mp[1], (double)mp[2]);
+    }
+    /* HULK_COOP_TEST_LUA=F:TEXT[|F:TEXT...] (tests): at frame F (in play) the script handler runs TEXT once, e.g.
+     * sm_SetMissionState(MISSION_FAILING) or a gfm_SetNextMission + MISSION_IMMEDIATELOAD out of a challenge (the
+     * count done is game state) */
+    static int ln = -1, lf[4];
+    static char lt[4][200];
+    if (ln < 0) {
+        ln = 0;
+        const char* e = getenv("HULK_COOP_TEST_LUA");
+        while (e && *e && ln < 4) {
+            int n = 0;
+            if (sscanf(e, "%d:%n", &lf[ln], &n) != 1 || !n) break;
+            e += n;
+            const char* bar = strchr(e, '|');
+            size_t len = bar ? (size_t)(bar - e) : strlen(e);
+            if (len >= sizeof lt[0]) len = sizeof lt[0] - 1;
+            memcpy(lt[ln], e, len), lt[ln][len] = 0;
+            ln++;
+            e = bar ? bar + 1 : "";
+        }
+    }
+    if (g_test_lua_done < ln && (int)SIM->frame >= lf[g_test_lua_done] && mc) {
+        hulk_coop_logf("hulk: coop: frame %u: test: Lua %s\n", SIM->frame, lt[g_test_lua_done]);
+        test_lua(lt[g_test_lua_done++]);
+    }
+    static int every;
+    static int every_read;
+    if (!every_read) every_read = 1, every = getenv("HULK_COOP_TEST_PROBE") ? atoi(getenv("HULK_COOP_TEST_PROBE")) : 0;
+    int lua = every > 0;                                        /* (N < 0: places and the mission only, no Lua) */
+    uint32_t ev = (uint32_t)(every < 0 ? -every : every);
+    if (!ev || SIM->frame % ev) return;
+    uint32_t sh = rd(SCRIPT_PTR);
+    if (!sh || !hulk_wasm_coop_player(0)) return;
+    if (lua) test_lua("local m='c'..tostring(gfm_GetChapter())..'m'..tostring(gfm_GetMission()) "
+             "local s=game_state_current and game_state_current[m] "
+             "local k5=c10m5 and c10m5.enemy and c10m5.enemy.total_killed local d11=c10m11 and c10m11.destroyed_count "
+             "local g11=c10m11 and c10m11.damaged_count "
+             "__PORT_CHAL__=m..' state '..tostring(s)..' score '..tostring(c10 and c10.score)..' killed(c10m5) '.."
+             "tostring(k5)..' destroyed/damaged(c10m11) '..tostring(d11)..'/'..tostring(g11)");
+    uint32_t p = lua ? ff_call_this(FN_GETSTRING, sh, 1, A("__PORT_CHAL__")) : 0;
+    char where[160] = "";
+    for (int k = 0; k < MAXP; k++) {
+        uint32_t ch = hulk_wasm_coop_player(k);
+        float q[3];
+        if (ch && actor_pos(ch, q))
+            snprintf(where + strlen(where), sizeof where - strlen(where), " p%d (%.1f %.1f %.1f) slot %d", k, (double)q[0],
+                     (double)q[1], (double)q[2], (int)(int32_t)rd(ch + CH_SLOT));
+    }
+    hulk_coop_logf("hulk: coop: frame %u: probe: %s; scenario %d gfm %04x;%s\n", SIM->frame, p ? (const char*)PTR(p) : "?",
+                   bkm_scenario_state(), bkm_game_key(), where);
+}
+
 void hulk_wasm_coop_update(int kind, float dt) {
+    if (kind != 6 && kind != 7) chal_test();
     if (coop_n() < 2) {                                         /* (the last guest left: his Hulk goes too) */
         for (int k = 1; k < MAXP; k++)
             if (g_co.p[k].ch && kind != 6 && kind != 7) remove_player(k);

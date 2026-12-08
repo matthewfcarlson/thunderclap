@@ -5183,3 +5183,42 @@ queue shots, the player's settings, TAA, 1280x960):
   scene, movies, Game Mode, a play3 replay of the extracted binary against the macOS records: clang 22, not 19).
 - Pitfall: Homebrew's FFmpeg headers on the laptop are libavcodec 63 now; a Linux build against them loads
   libavcodec.so.63, which Bazzite lacks. The job builds against the Android build's FFmpeg 8 (62) headers and checks.
+
+## 2026-12-08 wchal1: challenges in co-op (the guest comes along; solo challenges; no partner knock-backs)
+
+- Question: does the guest come with the host into the chapter 10 challenges? A challenge is its own mission, loaded
+  from its marker by the main actor only (`tvm_IsActorInTriggerVolume("hulk", ...)`, then `gfm_SetNextMission` +
+  `MISSION_NEXT`); scores are the scripts' Lua counters bumped by the victims' events; retry and end are level reloads.
+  Inventory of the 37 challenges by what their scripts test on "hulk": docs/multiplayer.md 31.
+- Found: the start was fine (a load: the guest made beside the host). A retry or the end removed the guest's Hulk with
+  the level while the host's object came back at the same address, so coop.c called it a down: respawned 150 frames
+  later behind the host, invulnerable (play3's c10m21 retry, 116351). The guest's kills count (c10m05 score 116 to
+  2,981 with the host idle, 116345). A partner's punches threw the host about: damage refused (waudit3) but the hit's
+  reaction ran (11 knock-backs in 1,700 frames, 116345). A scripted move left the guest behind (60 units: never
+  leashed, 116357).
+- Changed (coop.c, combat.c): a reload is not a down (made beside him after SETTLE); a move of more than 20 units (+100
+  units/s of dt) in one update, or control back after a cutscene with an extra over 25 units away, puts the extras
+  beside the main actor; solo challenges (01, 24, 27, 32, 37, 38, 39, 40, 41, 45: a second Hulk breaks the rules) have
+  no extra Hulks while they run, their players watching the host; a partner's hit gets no reaction (all co-op, not only
+  challenges; `HULK_COOP_FF=1` turns it off). Races stay shared (only the main actor's checkpoints count; doc 31).
+  `HULK_COOP_CHAL=0` turns the challenge rules off; test knobs HULK_COOP_TEST_MOVE / _PROBE / _LUA.
+- Tests (local developer co-op unless online): c10m21 in play3 from 23,300: made beside 75 / 30 frames after the retry
+  and the end (116348; views 0/1 records identical over it, 116391/116392); c10m05: guest's kills = score 37 to 1,237
+  50-80 units from the host, retry, made beside (116358); no partner knock-backs (116350); c10m39: solo, the partner out
+  (116352; CHAL=0 he stood at the tee, 116353), a load out of it brings him back beside (116389); 60-unit move: brought
+  along the same update (116356). Online (null, MISPREDICT=5): c10m05 with the bot guest through two ends and reloads,
+  made beside each time, 203 hashes agree (116401); c10m39 solo, a forced fail, a load out: partner out then back,
+  203 agree (116402); a 60-unit move: brought along on both peers, 119 agree (116403).
+- Not exercised: c10m11 stayed in its intro state under the scripted pad, so destruction credit is read from the script
+  only (counters bumped by the props' events); `sm_SetMissionState(MISSION_FAILING)` from our Lua left c10m39 in
+  scenario state 1 with no fail screen, so a solo retry was not seen (the rule keys on the mission, which a retry keeps);
+  "control back after a cutscene" never fired in these runs; the 39/45 kicks, golf and juggle were not played.
+- Gates: final build 116389 (HEAD 30a08540f + this; 116360 is the same without the Lua test knob): play3:30000 records
+  identical to the control (116390; control exe 439870929, only tools and docs differ since; also 116360); developer
+  co-op views 0/1 from 13,000 identical to 30,000 (116382/116383, on 116360) and from 23,300 to 25,000 (116391/116392);
+  coop:12000:2 MISPREDICT=5 ok (116393; 116384); coop-sprint:24000:3 MISPREDICT=5 ok (116399, 116400 with CHAL=0;
+  116385). One sprint run (116394) failed only its leaver check: every peer's coop lines stopped at 4,710 and the host
+  then ran at a menu's 600 frames/s to the end (hashes agreed throughout, 681 checks): a run-to-run difference of the
+  sprint's timed pad script, not seen in three other runs. Metal look: c10m05 in developer co-op on 116360, paced,
+  9,000 frames (116388): ok, the challenge's timer and HUD drawn, the guest made beside the host at its start (out of
+  frame in the two challenge shots).
