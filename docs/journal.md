@@ -5109,3 +5109,18 @@ queue shots, the player's settings, TAA, 1280x960):
   (a faithful ground scan, 116118). New floor log lines (ground query at FALL END, main actor's room not resident).
 - Open: a co-op streaming crash in the stream pump's load completion (0x00207410 -> 0x00204f00 / 0x00266220 on a bad
   room slot) in three of 13 spreads tried (210 also without the pedestrian fix); docs/multiplayer.md 26.1.
+
+## 2026-12-08 wpredict1: a learnt guess for a missing remote pad (opt-in)
+
+- `HULK_COOP_PREDICT=model[:PARTS]` (docs/multiplayer.md 30.7): `last` under 8 frames of age, then held analog buttons
+  and the right stick let go at an age chosen by how long they were held, and a left stick in use moved to a ridge
+  regression over its 10/30/90-frame means (tables fitted on play4's live segment by tools/coop_predict.py; runner
+  state only, so it cannot desync; C plans equal the Python model's).
+- Offline on held-out play4 it beats `last` and `decay` (stick drift over 5 s 17 / 31 against 36 / 52 for `last`, the
+  same gaps needing no rollback). In the game it won one set of human-script runs (32 gaps, 20 better / 7 worse, mean
+  16.9 against 21.7) and tied another set on other play (11 / 14, 16.0 against 16.2; `last` against itself 14 / 8) and
+  with bots (7.1 each): `last` stays the default.
+- The stick sum is a weak proxy for the remote Hulk's place (camera-relative stick, momentum, walls); the next step is
+  a target fitted to the game's own displacement from the co-op runs' position lines.
+- Scripted co-op pads from a recording: `coop_predict.py script FROM TO AT` gives HULK_INPUT items; they land one
+  frame later in the sets than their HULK_INPUT frame.

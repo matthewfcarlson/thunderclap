@@ -39,13 +39,16 @@
 // queue of MS, 50: wnet3), HULK_COOP_RELAY=PORT (run a local TURN relay in this process:
 // tests), HULK_COOP_FREEZE=FRAME:MS (wmatrix1, tests: this game's thread sleeps MS once at that frame; its network
 // thread keeps answering pings), HULK_COOP_LOG=1|2, HULK_COOP_TMP=DIR; rollback (wroll3): HULK_COOP_ROLLBACK=0|1, HULK_COOP_INPUT_DELAY=0|1,
-// HULK_COOP_WINDOW=N (1..300, wroll4; 30 before), HULK_COOP_PREDICT=last|decay|release[:N] (wroll4: how a missing
-// remote pad is guessed), HULK_COOP_THROTTLE_MS=N (34: the longest wait a frame), HULK_COOP_MISPREDICT=N
+// HULK_COOP_WINDOW=N (1..300, wroll4; 30 before), HULK_COOP_PREDICT=last|decay|release[:N]|model[:PARTS] (wroll4:
+// how a missing remote pad is guessed; model: wpredict1's learnt guess, opt-in, coop_predict_model.h),
+// HULK_COOP_PREDICT_LOG=1 (wpredict1: each model plan used past 15 frames), HULK_COOP_THROTTLE_MS=N (34: the longest
+// wait a frame), HULK_COOP_MISPREDICT=N
 // (every Nth predicted frame wrong on purpose); HULK_COOP_SHIM's blackout=FRAME/MS (wroll4: nothing this peer sends
 // gets through for MS from its frame FRAME; repeatable); the module's HULK_COOP_RESIM_MS=N (28 since wroll4, 20 before: ms of playing again a tick);
 // HULK_COOP_PARTIAL=0 (wnet3: no partial sets: the host relays none, a guest predicts from complete ones only),
 // HULK_COOP_MISPREDICT_APART=1 (wnet3: each remote slot spoilt at frames of its own).
 #include <ctype.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -333,8 +336,20 @@ struct State {
     double stall_ms = 0, throttle_ms = 0, last_stats = 0;
     uint64_t depth_hist[10] = {};          // rollbacks by depth: 1, 2, 3-4, 5-8, 9-16, 17-32, 33-64, 65-128, 129+
     u32 deepest = 0;                       // (wroll4) the deepest rollback
-    int predict = 0;                       // (wroll4) HULK_COOP_PREDICT: 0 last (the default), 1 decay, 2 release
+    int predict = 0;                       // (wroll4) HULK_COOP_PREDICT: 0 last (the default), 1 decay, 2 release,
+                                           //  3 model (wpredict1)
     u32 predict_n = 15;                    // (wroll4) its N (frames)
+    struct PmEntry {                       // (wpredict1) the model's plan for one remote player from one known pad
+        u32 v = ~0u;                       //  the newest known pad's frame (and the pad: the cache's key)
+        Pad base = {};
+        uint16_t rel[8] = {};              //  the age each held analog button is let go at (0: never)
+        uint16_t rs = 0;                   //  the age the right stick is centred at (0: never)
+        bool ls = false;                   //  the left stick in use: its guess by age bucket
+        int16_t lsq[16][2] = {};
+        bool logged = false;               //  HULK_COOP_PREDICT_LOG=1 printed it
+    };
+    bool pm_log = false;                   // (wpredict1) HULK_COOP_PREDICT_LOG=1: each plan used past 15 frames
+    PmEntry pm[3][4];                      // (wpredict1) by slot and frame & 3 (runner state: never in a snapshot)
     bool sync_extrapolate = true;          // (wroll4) HULK_COOP_SYNC_STALE=0: a stale T_SYNC is taken as it is
     // (wnet3, protocol 5) partial sets: the host relays every pad of a set not yet complete as it has it (T_PART),
     // so a guest predicts only the pads nobody has yet; the confirmed set still settles a frame
@@ -2184,13 +2199,16 @@ void init_once() {
     S->rollback = env_int("HULK_COOP_ROLLBACK", 1) != 0;
     S->local_delay = (u32)std::min(std::max(env_int("HULK_COOP_INPUT_DELAY", 0), 0), 2);
     S->window = (u32)std::min(std::max(env_int("HULK_COOP_WINDOW", (int)kWindow), 1), (int)kMaxWindow);
-    {   // (wroll4) HULK_COOP_PREDICT=last|decay|release[:N]
+    {   // (wroll4) HULK_COOP_PREDICT=last|decay|release[:N]|model[:PARTS] (wpredict1)
         const char* e = getenv("HULK_COOP_PREDICT");
         if (e && *e) {
-            S->predict = !strncmp(e, "decay", 5) ? 1 : !strncmp(e, "release", 7) ? 2 : 0;
+            S->predict = !strncmp(e, "decay", 5) ? 1 : !strncmp(e, "release", 7) ? 2 : !strncmp(e, "model", 5) ? 3 : 0;
             const char* c = strchr(e, ':');
             if (c) S->predict_n = (u32)std::max(atoi(c + 1), 1);
+            else if (S->predict == 3) S->predict_n = 7;   // (wpredict1) model's parts: 1 buttons, 2 right stick, 4 left
+                                                           //  stick
         }
+        S->pm_log = env_int("HULK_COOP_PREDICT_LOG", 0) != 0;
     }
     S->sync_extrapolate = env_int("HULK_COOP_SYNC_STALE", 1) != 0;
     // (HULK_COOP_MISPREDICT=N, not a HULK_NET_TEST value: a test's environment goes to every peer, the refused ones'
@@ -2314,6 +2332,123 @@ Pad predict(Pad p, u32 age) {
     }
     return p;
 }
+// (wpredict1) HULK_COOP_PREDICT=model: a guess learnt from recorded play (tools/coop_predict.py; docs/multiplayer.md
+// 30.7). Under kPmMinAge (8) frames past the newest known pad it is that pad (`last`), so normal play's 1-4-frame-old
+// guesses are wroll3's exactly; past it, each held analog button is let go and the right stick centred at an age chosen
+// by how long it had been held (a resting finger: never), and a left stick in use moves toward a weighted mean of the
+// last 10/30/90 frames' sticks (players steer about a general heading; a held stick predicts the next seconds badly).
+// Like `decay` it is a pure function of the known pads and the age, so a frame is played again only when real input
+// differs, and only confirmed sets settle frames: a guess cannot desync. The plan is made once per known pad (pm[]).
+#include "coop_predict_model.h"
+// (S->mu held) player K's pad of frame V as this peer knows it (a guest's received pad, a confirmed set's, a relayed
+// partial one), or null
+const Pad* known_pad(int k, u32 v) {
+    if (S->role == R_HOST) {
+        Peer* p = S->peers[k];
+        if (!p || v < p->start + S->delay || p->in_u[v % kRing] != v) return nullptr;
+        return &p->in[v % kRing];
+    }
+    const SetRec& s = S->sets[v % kRing];
+    if (s.u == v) return (s.mask >> k & 1) ? &s.pads[k] : nullptr;
+    const PartRec& pr = S->part[v % kPlay];
+    if (S->partial && pr.u == v && (pr.known >> k & 1)) return &pr.pads[k];
+    return nullptr;
+}
+int16_t pm_s16(const Pad& p, int off) {
+    int16_t x;
+    memcpy(&x, p.b + off, 2);
+    return x;
+}
+// the run length ending at V of a part of player K's pad (bytes OFF..OFF+N-1 not all zero), at most 601
+u32 pm_run(int k, u32 v, int off, int n) {
+    u32 r = 0;
+    for (; r <= v && r < 601; r++) {
+        const Pad* q = known_pad(k, v - r);
+        bool on = false;
+        for (int i = 0; q && i < n; i++) on |= q->b[off + i] != 0;
+        if (!on) break;
+    }
+    return r;
+}
+int pm_bucket(const unsigned* edges, int n, u32 x) {
+    int b = 0;
+    while (b < n - 1 && x > edges[b]) b++;
+    return b;
+}
+int16_t pm_q(float x) {                    // a stick (-1..1) on the session's lattice (netplay.c quant: 1,024 steps
+    x = std::min(std::max(x, -1.0f), 1.0f); //  past a dead zone of 3,072)
+    int v = (int)lroundf(x * 32767.0f);
+    if (v > -3072 && v < 3072) return 0;
+    int q = v >= 0 ? (v + 512) / 1024 * 1024 : -((-v + 512) / 1024 * 1024);
+    return (int16_t)std::min(std::max(q, -32768), 32767);
+}
+State::PmEntry& pm_plan(int k, u32 v, const Pad& p) {
+    State::PmEntry& e = S->pm[k][v & 3];
+    if (e.v == v && !memcmp(e.base.b, p.b, sizeof p.b)) return e;
+    e = State::PmEntry();
+    e.v = v;
+    e.base = p;
+    for (int i = 0; i < 8; i++)
+        if (p.b[2 + i]) e.rel[i] = kPmRel[i][pm_bucket(kPmRunEdges, kPmRunBuckets, pm_run(k, v, 2 + i, 1))];
+    if (pm_s16(p, 14) || pm_s16(p, 16)) {
+        int mc = std::max(abs(pm_s16(p, 14)), abs(pm_s16(p, 16))) >= 16384;
+        e.rs = kPmRel[8 + mc][pm_bucket(kPmRunEdges, kPmRunBuckets, pm_run(k, v, 14, 4))];
+    }
+    if (pm_s16(p, 10) || pm_s16(p, 12)) {
+        e.ls = true;
+        float f[14][2] = {}, m[3][2] = {};
+        static const u32 kn[3] = {10, 30, 90};
+        for (u32 j = 0; j < 90 && j <= v; j++) {
+            const Pad* q = known_pad(k, v - j);
+            if (!q) continue;
+            for (int w = 0; w < 3; w++)
+                if (j < kn[w]) m[w][0] += pm_s16(*q, 10) / 32767.0f, m[w][1] += pm_s16(*q, 12) / 32767.0f;
+        }
+        float s0[2] = {pm_s16(p, 10) / 32767.0f, pm_s16(p, 12) / 32767.0f};
+        u32 r = pm_run(k, v, 10, 4);
+        int cls = 0;
+        while (cls < 7 && (r + 1) >> (cls + 1)) cls++;   // floor(log2(r + 1)), at most 7
+        for (int a = 0; a < 2; a++) {
+            f[0][a] = s0[a];
+            for (int w = 0; w < 3; w++) f[1 + w][a] = m[w][a] / kn[w];
+            f[4 + cls][a] = s0[a];
+            f[12][a] = p.b[9] ? s0[a] : 0;
+            f[13][a] = p.b[2] ? s0[a] : 0;
+        }
+        for (int b = 0; b < kPmAgeBuckets; b++)
+            for (int a = 0; a < 2; a++) {
+                float g = 0;
+                for (int i = 0; i < 14; i++) g += kPmC[b][i] * f[i][a];
+                e.lsq[b][a] = pm_q(g);
+            }
+    }
+    return e;
+}
+// player K's pad AGE frames past V, the newest of his pads known (P) (HULK_COOP_PREDICT)
+Pad predict_k(int k, u32 v, const Pad& p, u32 age) {
+    if (S->predict != 3) return predict(p, age);
+    if (age < kPmMinAge || k < 0 || k > 2) return p;
+    State::PmEntry& e = pm_plan(k, v, p);
+    if (S->pm_log && age >= 16 && !e.logged) {
+        e.logged = true;
+        char hex[37];
+        for (int i = 0; i < 18; i++) snprintf(hex + 2 * i, 3, "%02x", p.b[i]);
+        SAY("predict plan: slot %d frame %u pad %s rel %u %u %u %u %u %u %u %u rs %u ls %d q %d,%d %d,%d %d,%d %d,%d %d,%d",
+            k, v, hex, e.rel[0], e.rel[1], e.rel[2], e.rel[3], e.rel[4], e.rel[5], e.rel[6], e.rel[7], e.rs, e.ls,
+            e.lsq[0][0], e.lsq[0][1], e.lsq[2][0], e.lsq[2][1], e.lsq[4][0], e.lsq[4][1], e.lsq[6][0], e.lsq[6][1],
+            e.lsq[9][0], e.lsq[9][1]);
+    }
+    u32 m = S->predict_n;
+    Pad o = p;
+    for (int i = 0; i < 8; i++)
+        if ((m & 1) && e.rel[i] && age >= e.rel[i]) o.b[2 + i] = 0;
+    if ((m & 2) && e.rs && age >= e.rs) memset(o.b + 14, 0, 4);
+    if ((m & 4) && e.ls) {
+        int b = pm_bucket(kPmAgeEdges, kPmAgeBuckets, age);
+        memcpy(o.b + 10, e.lsq[b], 4);
+    }
+    return o;
+}
 // (S->mu held) the set for frame U as this peer knows it now: the confirmed one (true), else a prediction: each
 // remote player's last known pad again (the host: a guest's newest received pad; a guest: the newest set's pads, its
 // own published pad in its own slot) and the newest known mask
@@ -2334,7 +2469,7 @@ bool best(u32 u, SetRec& o) {
             else {
                 u32 last = p->in_next - 1;
                 if (p->in_next > p->start + S->delay && p->in_u[last % kRing] == last)
-                    o.pads[k] = predict(p->in[last % kRing], u - last);
+                    o.pads[k] = predict_k(k, last, p->in[last % kRing], u - last);
                 spoil(u, k, o.pads[k]);
             }
         }
@@ -2363,17 +2498,17 @@ bool best(u32 u, SetRec& o) {
             const SetRec& sv = S->sets[v % kRing];
             const PartRec& pv = S->part[v % kPlay];
             if (sv.u == v) {
-                if (sv.mask >> k & 1) o.pads[k] = predict(sv.pads[k], u - v);
+                if (sv.mask >> k & 1) o.pads[k] = predict_k(k, v, sv.pads[k], u - v);
                 found = true;
                 break;
             }
             if (pv.u == v && (pv.known >> k & 1)) {
-                o.pads[k] = predict(pv.pads[k], u - v);
+                o.pads[k] = predict_k(k, v, pv.pads[k], u - v);
                 found = true;
                 break;
             }
         }
-        if (!found && bs.u == b && (bs.mask >> k & 1)) o.pads[k] = predict(bs.pads[k], u - b);
+        if (!found && bs.u == b && (bs.mask >> k & 1)) o.pads[k] = predict_k(k, b, bs.pads[k], u - b);
         spoil(u, k, o.pads[k]);
     }
     int m = S->my_slot;
