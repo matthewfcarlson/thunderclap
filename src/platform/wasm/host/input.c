@@ -28,16 +28,23 @@ FFG(003eb6e5) {         /* XInputOpen(type, port, slot, parameters) -> handle */
     RET(0x00007000u + port * 16);
 }
 FFG(003eb73b) { UNUSED; RET(0); }                                               /* XInputClose */
+/* (wpredict2) the pad each port's last XInputGetState gave the game (host state, read by gfx/bot.c's HULK_STATELOG) */
+uint8_t ff_pad_seen[4][18];
 FFG(003eb91f) {         /* XInputGetState(handle, XINPUT_STATE*) */
     UNUSED;
     uint32_t port = (ARG(0) - 0x7000u) / 16;
     if (port > 3) { RET(1167); return; }                    /* ERROR_DEVICE_NOT_CONNECTED */
     uint8_t* s = PTR(ARG(1));
     int r = ff_replay_get_state(port, s);           /* a recording's pad (replay.cpp) */
-    if (r >= 0) { RET(r); return; }
+    if (r >= 0) {
+        if (r == 0) memcpy(ff_pad_seen[port], s + 4, 18);
+        RET(r);
+        return;
+    }
     *(uint32_t*)s = SIM->frame;                             /* dwPacketNumber */
     memcpy(s + 4, SIM->pads[port], 18);                     /* XINPUT_GAMEPAD */
     if (ff_pad_filter) ff_pad_filter(port, s + 4);
+    memcpy(ff_pad_seen[port], s + 4, 18);
     RET(0);
 }
 /* XInputSetState(handle, feedback): the motors are the feedback's words at +0x42 (left, the large one) and +0x44; kept

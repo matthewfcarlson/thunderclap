@@ -40,11 +40,12 @@
 // tests), HULK_COOP_FREEZE=FRAME:MS (wmatrix1, tests: this game's thread sleeps MS once at that frame; its network
 // thread keeps answering pings), HULK_COOP_LOG=1|2, HULK_COOP_TMP=DIR; rollback (wroll3): HULK_COOP_ROLLBACK=0|1, HULK_COOP_INPUT_DELAY=0|1,
 // HULK_COOP_WINDOW=N (1..300, wroll4; 30 before), HULK_COOP_PREDICT=last|decay|release[:N]|model[:PARTS] (wroll4:
-// how a missing remote pad is guessed; model: wpredict1's learnt guess, opt-in, coop_predict_model.h),
+// how a missing remote pad is guessed; model: wpredict1's learnt guess, coop_predict_model.h, the default since
+// wpredict2 with parts 5), HULK_COOP_PREDICT_TABLES=FILE (wpredict2, tests: the model's tables from a file),
 // HULK_COOP_PREDICT_LOG=1 (wpredict1: each model plan used past 15 frames), HULK_COOP_THROTTLE_MS=N (34: the longest
 // wait a frame), HULK_COOP_MISPREDICT=N
 // (every Nth predicted frame wrong on purpose); HULK_COOP_SHIM's blackout=FRAME/MS (wroll4: nothing this peer sends
-// gets through for MS from its frame FRAME; repeatable); the module's HULK_COOP_RESIM_MS=N (28 since wroll4, 20 before: ms of playing again a tick);
+// gets through for MS from its frame FRAME; repeatable; wpredict2: FRAME/Nf for N frames, up to 32); the module's HULK_COOP_RESIM_MS=N (28 since wroll4, 20 before: ms of playing again a tick);
 // HULK_COOP_PARTIAL=0 (wnet3: no partial sets: the host relays none, a guest predicts from complete ones only),
 // HULK_COOP_MISPREDICT_APART=1 (wnet3: each remote slot spoilt at frames of its own).
 #include <ctype.h>
@@ -179,8 +180,10 @@ struct Shim {
     uint64_t queued_drops = 0;
     // (wroll4) blackouts: from this peer's frame f[i], nothing it sends gets through for ms[i] (a dead link: a Wi-Fi
     // or relay hiccup, both games still playing)
-    u32 bo_f[8] = {}, bo_n = 0, bo_i = 0;
-    double bo_ms[8] = {}, bo_until = 0;
+    // (wpredict2) up to 32, and FRAME/Nf: for N of this peer's frames instead of milliseconds (paired runs black out
+    // the same input frames whatever the wall clock does)
+    u32 bo_f[32] = {}, bo_n = 0, bo_i = 0, bo_nf[32] = {}, bo_until_f = 0;
+    double bo_ms[32] = {}, bo_until = 0;
     uint64_t bo_drops = 0;
     double rnd() {          // xorshift64*: seeded, so a test's impairment is the same run to run
         s ^= s >> 12, s ^= s << 25, s ^= s >> 27;
@@ -336,8 +339,8 @@ struct State {
     double stall_ms = 0, throttle_ms = 0, last_stats = 0;
     uint64_t depth_hist[10] = {};          // rollbacks by depth: 1, 2, 3-4, 5-8, 9-16, 17-32, 33-64, 65-128, 129+
     u32 deepest = 0;                       // (wroll4) the deepest rollback
-    int predict = 0;                       // (wroll4) HULK_COOP_PREDICT: 0 last (the default), 1 decay, 2 release,
-                                           //  3 model (wpredict1)
+    int predict = 3;                       // (wroll4) HULK_COOP_PREDICT: 0 last, 1 decay, 2 release, 3 model
+                                           //  (wpredict1; the default since wpredict2, parts 5)
     u32 predict_n = 15;                    // (wroll4) its N (frames)
     struct PmEntry {                       // (wpredict1) the model's plan for one remote player from one known pad
         u32 v = ~0u;                       //  the newest known pad's frame (and the pad: the cache's key)
@@ -384,10 +387,16 @@ void send_pkt(Peer* p, const std::vector<uint8_t>& d) {
     if (!S->shim.on) return raw_send(p, d);
     double now = now_ms(), at = now;
     if (S->shim.bo_i < S->shim.bo_n && S->f_now >= S->shim.bo_f[S->shim.bo_i]) {     // (wroll4) a blackout begins
-        SAY("impairment: blackout at frame %u for %.0f ms", S->f_now, S->shim.bo_ms[S->shim.bo_i]);
-        S->shim.bo_until = now + S->shim.bo_ms[S->shim.bo_i++];
+        u32 i = S->shim.bo_i++;
+        if (S->shim.bo_nf[i]) {
+            SAY("impairment: blackout at frame %u for %.0f ms (%u frames)", S->f_now, S->shim.bo_nf[i] * 33.3667, S->shim.bo_nf[i]);
+            S->shim.bo_until_f = S->shim.bo_f[i] + S->shim.bo_nf[i];
+        } else {
+            SAY("impairment: blackout at frame %u for %.0f ms", S->f_now, S->shim.bo_ms[i]);
+            S->shim.bo_until = now + S->shim.bo_ms[i];
+        }
     }
-    if (now < S->shim.bo_until) {
+    if (now < S->shim.bo_until || S->f_now < S->shim.bo_until_f) {
         S->shim.bo_drops++;
         return;
     }
@@ -1743,10 +1752,15 @@ void parse_shim() {
         else if (!strncmp(p, "reorder=", 8)) S->shim.reorder = atof(p + 8);
         else if (!strncmp(p, "reorder_ms=", 11)) S->shim.reorder_ms = atof(p + 11);
         else if (!strncmp(p, "dup=", 4)) S->shim.dup = atof(p + 4);
-        else if (!strncmp(p, "blackout=", 9) && S->shim.bo_n < 8) {     // (wroll4) FRAME/MS
+        else if (!strncmp(p, "blackout=", 9) && S->shim.bo_n < 32) {     // (wroll4) FRAME/MS (wpredict2: or FRAME/Nf)
             const char* m = strchr(p + 9, '/');
             S->shim.bo_f[S->shim.bo_n] = (u32)atoi(p + 9);
             S->shim.bo_ms[S->shim.bo_n] = m ? atof(m + 1) : 2000;
+            char* e = nullptr;
+            if (m) {
+                double n = strtod(m + 1, &e);
+                if (e && *e == 'f') S->shim.bo_nf[S->shim.bo_n] = (u32)n, S->shim.bo_ms[S->shim.bo_n] = n * 33.3667;
+            }
             S->shim.bo_n++;
         }
         p = strchr(p, ',');
@@ -2200,14 +2214,16 @@ void init_once() {
     S->local_delay = (u32)std::min(std::max(env_int("HULK_COOP_INPUT_DELAY", 0), 0), 2);
     S->window = (u32)std::min(std::max(env_int("HULK_COOP_WINDOW", (int)kWindow), 1), (int)kMaxWindow);
     {   // (wroll4) HULK_COOP_PREDICT=last|decay|release[:N]|model[:PARTS] (wpredict1)
+        // (wpredict2) the default is the model with parts 5 (the analog buttons and the left stick: what the in-game
+        // runs measured; the right stick's rule, part 2, is a knob: model:7); `last` is HULK_COOP_PREDICT=last
         const char* e = getenv("HULK_COOP_PREDICT");
-        if (e && *e) {
+        S->predict = 3;
+        if (e && *e)
             S->predict = !strncmp(e, "decay", 5) ? 1 : !strncmp(e, "release", 7) ? 2 : !strncmp(e, "model", 5) ? 3 : 0;
-            const char* c = strchr(e, ':');
-            if (c) S->predict_n = (u32)std::max(atoi(c + 1), 1);
-            else if (S->predict == 3) S->predict_n = 7;   // (wpredict1) model's parts: 1 buttons, 2 right stick, 4 left
+        const char* c = e ? strchr(e, ':') : nullptr;
+        if (c) S->predict_n = (u32)std::max(atoi(c + 1), 1);
+        else if (S->predict == 3) S->predict_n = 5;       // (wpredict1) model's parts: 1 buttons, 2 right stick, 4 left
                                                            //  stick
-        }
         S->pm_log = env_int("HULK_COOP_PREDICT_LOG", 0) != 0;
     }
     S->sync_extrapolate = env_int("HULK_COOP_SYNC_STALE", 1) != 0;
@@ -2340,6 +2356,39 @@ Pad predict(Pad p, u32 age) {
 // Like `decay` it is a pure function of the known pads and the age, so a frame is played again only when real input
 // differs, and only confirmed sets settle frames: a guess cannot desync. The plan is made once per known pad (pm[]).
 #include "coop_predict_model.h"
+// (wpredict2) the tables in use: the header's, or HULK_COOP_PREDICT_TABLES=FILE's (tests: tables fitted without the
+// stretch a test plays, tools/coop_predict.py fit --tables-out; read once, before any plan)
+static unsigned short g_pm_rel[10][kPmRunBuckets];
+static float g_pm_c[kPmAgeBuckets][kPmNCoef];
+static void pm_tables_init() {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    memcpy(g_pm_rel, kPmRel, sizeof g_pm_rel);
+    memcpy(g_pm_c, kPmC, sizeof g_pm_c);
+    const char* path = getenv("HULK_COOP_PREDICT_TABLES");
+    if (!path || !*path) return;
+    FILE* f = fopen(path, "r");
+    int ver = 0, nb = 0, nab = 0, nc = 0;
+    unsigned short rel[10][kPmRunBuckets];
+    float c[kPmAgeBuckets][kPmNCoef];
+    bool ok = f && fscanf(f, "hulk-coop-predict %d %d %d %d", &ver, &nb, &nab, &nc) == 4 && ver == 1 &&
+              nb == kPmRunBuckets && nab == kPmAgeBuckets && nc == kPmNCoef;
+    for (int i = 0; ok && i < 10; i++)
+        for (int j = 0; ok && j < kPmRunBuckets; j++) {
+            unsigned x;
+            ok = fscanf(f, "%u", &x) == 1;
+            rel[i][j] = (unsigned short)x;
+        }
+    for (int i = 0; ok && i < kPmAgeBuckets; i++)
+        for (int j = 0; ok && j < kPmNCoef; j++) ok = fscanf(f, "%f", &c[i][j]) == 1;
+    if (f) fclose(f);
+    if (ok) {
+        memcpy(g_pm_rel, rel, sizeof rel);
+        memcpy(g_pm_c, c, sizeof c);
+    }
+    SAY("predict: tables %s %s", path, ok ? "read" : "NOT read (the built-in ones are used)");
+}
 // (S->mu held) player K's pad of frame V as this peer knows it (a guest's received pad, a confirmed set's, a relayed
 // partial one), or null
 const Pad* known_pad(int k, u32 v) {
@@ -2385,24 +2434,27 @@ int16_t pm_q(float x) {                    // a stick (-1..1) on the session's l
 State::PmEntry& pm_plan(int k, u32 v, const Pad& p) {
     State::PmEntry& e = S->pm[k][v & 3];
     if (e.v == v && !memcmp(e.base.b, p.b, sizeof p.b)) return e;
+    pm_tables_init();
     e = State::PmEntry();
     e.v = v;
     e.base = p;
     for (int i = 0; i < 8; i++)
-        if (p.b[2 + i]) e.rel[i] = kPmRel[i][pm_bucket(kPmRunEdges, kPmRunBuckets, pm_run(k, v, 2 + i, 1))];
+        if (p.b[2 + i]) e.rel[i] = g_pm_rel[i][pm_bucket(kPmRunEdges, kPmRunBuckets, pm_run(k, v, 2 + i, 1))];
     if (pm_s16(p, 14) || pm_s16(p, 16)) {
         int mc = std::max(abs(pm_s16(p, 14)), abs(pm_s16(p, 16))) >= 16384;
-        e.rs = kPmRel[8 + mc][pm_bucket(kPmRunEdges, kPmRunBuckets, pm_run(k, v, 14, 4))];
+        e.rs = g_pm_rel[8 + mc][pm_bucket(kPmRunEdges, kPmRunBuckets, pm_run(k, v, 14, 4))];
     }
     if (pm_s16(p, 10) || pm_s16(p, 12)) {
         e.ls = true;
-        float f[14][2] = {}, m[3][2] = {};
+        float f[kPmNCoef][2] = {}, m[3][2] = {};
         static const u32 kn[3] = {10, 30, 90};
         for (u32 j = 0; j < 90 && j <= v; j++) {
             const Pad* q = known_pad(k, v - j);
             if (!q) continue;
             for (int w = 0; w < 3; w++)
                 if (j < kn[w]) m[w][0] += pm_s16(*q, 10) / 32767.0f, m[w][1] += pm_s16(*q, 12) / 32767.0f;
+            if (j >= 1 && j <= 7)           // (wpredict2) the sticks of the 7 frames before (an unknown one: 0)
+                f[13 + j][0] = pm_s16(*q, 10) / 32767.0f, f[13 + j][1] = pm_s16(*q, 12) / 32767.0f;
         }
         float s0[2] = {pm_s16(p, 10) / 32767.0f, pm_s16(p, 12) / 32767.0f};
         u32 r = pm_run(k, v, 10, 4);
@@ -2418,7 +2470,7 @@ State::PmEntry& pm_plan(int k, u32 v, const Pad& p) {
         for (int b = 0; b < kPmAgeBuckets; b++)
             for (int a = 0; a < 2; a++) {
                 float g = 0;
-                for (int i = 0; i < 14; i++) g += kPmC[b][i] * f[i][a];
+                for (int i = 0; i < kPmNCoef; i++) g += g_pm_c[b][i] * f[i][a];
                 e.lsq[b][a] = pm_q(g);
             }
     }

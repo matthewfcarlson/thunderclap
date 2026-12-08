@@ -241,6 +241,8 @@ int hulk_wasm_coop_players(void) { return coop_n(); }
 /* wnet1: which Hulk this instance's camera follows (0: the host's, the main actor) */
 void hulk_wasm_coop_set_local_view(int k) { g_view = k; }
 int hulk_wasm_coop_local_view(void) { return g_view; }
+/* (wpredict2) extra Hulk K's camera yaw (bot.c's HULK_STATELOG; read only) */
+float hulk_wasm_coop_cam_yaw(int k) { return k > 0 && k < MAXP ? g_co.p[k].yaw : 0.0f; }
 /* player k's character (0: none), for the HUD and the net layer */
 uint32_t hulk_wasm_coop_player(int k) {
     if (k == 0) {

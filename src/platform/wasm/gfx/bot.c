@@ -315,3 +315,81 @@ static int bot_decide(uint8_t pad[18]) {
                 B.st_grab);
     return 1;
 }
+
+/* (wpredict2) HULK_STATELOG=FROM[:TO]: a line a frame for each Hulk in play from game frame FROM (to TO), for the co-op
+ * predictor's training data and scenario labels (tools/coop_predict.py; docs/multiplayer.md 30.7). Log only: it reads
+ * game state (positions, velocity, a flag byte, the character's input block, the camera, the
+ * collision manager's characters and props) and writes nothing; it runs in replays and free runs alike, never in a
+ * frame played again. Fields: frame, slot, game state, in play (camera ours, no letterbox, the Hulk alive and his),
+ * place, velocity, the byte +0x1a39 (taken for grounded, but it reads 1 throughout a replay: undecoded), camera yaw
+ * (slot 0: the logic view's forward row; an extra Hulk: coop.c's camera), two stick-like pairs and a button word from
+ * the character's input block +0x1f58 (undecoded: they do not follow the pad; use the pad below), the nearest hostile
+ * character's distance and the hostiles within 10 / 30 units, the nearest smart prop's distance, health, and the pad
+ * the game last read from his port (host/input.c ff_pad_seen: a replay's pad exactly, frame-aligned with the state). */
+float hulk_wasm_coop_cam_yaw(int k);
+extern uint8_t ff_pad_seen[4][18];      /* host/input.c: the pad each port's last XInputGetState gave the game */
+static void scan_count(uint32_t me, const float p[3], int* n10, int* n30) {
+    *n10 = *n30 = 0;
+    uint32_t mgr = rd(COLL_MGR), vec = mgr ? rd(mgr + 8) : 0, mt = rd(me + 0x11c) ? rd(rd(me + 0x11c) + 0x1b0) : 0;
+    if (!vec) return;
+    uint32_t end = rd(vec + 4), n = 0;
+    for (uint32_t it = rd(vec); it && it < end && n < 2048; it += 4, n++) {
+        uint32_t el = rd(it), obj = el ? rd(el + 0x18) : 0;
+        if (!obj || rd(obj + 0xc) != 1) continue;
+        uint32_t ent = rd(obj + 8);
+        if (!ent || ent == me) continue;
+        uint32_t f70 = rd(obj + 0x70), pa = f70 ? f70 + 0x98 : obj + 0x40;
+        float dx = rf(pa) - p[0], dz = rf(pa + 8) - p[2], d = sqrtf(dx * dx + dz * dz);
+        float h = rf(ent + CH_HEALTH);
+        uint32_t tm = rd(ent + 0x11c);
+        if (!(h > 0) || h >= 5000 || !tm || rd(tm + 0x1b0) == mt || !(d < 30.0f)) continue;
+        (*n30)++;
+        if (d < 10.0f) (*n10)++;
+    }
+}
+void hulk_wasm_statelog(void) {
+    static int on = -1;
+    static uint32_t from, to;
+    if (on < 0) {
+        const char* e = getenv("HULK_STATELOG");
+        on = e && *e;
+        if (on) {
+            from = (uint32_t)strtoul(e, 0, 10);
+            const char* c = strchr(e, ':');
+            to = c ? (uint32_t)strtoul(c + 1, 0, 10) : ~0u;
+        }
+    }
+    if (!on || SIM->frame < from || SIM->frame > to || ff_ring_resim()) return;
+    static uint32_t done = ~0u;
+    if (done == SIM->frame) return;
+    done = SIM->frame;
+    uint32_t game = rd(GAME_PTR), st = game ? rd(game + 4) : 0, gs = st ? rd(st) : 0;
+    int cam_ok = in_game_camera();
+    for (int k = 0; k < 4; k++) {
+        uint32_t ch = hulk_wasm_coop_player(k);
+        float p[3];
+        if (!ch || !actor_pos(ch, p)) {
+            if (k == 0) fprintf(stderr, "hulk: st %u 0 %u none\n", SIM->frame, gs);
+            continue;
+        }
+        float yaw;
+        if (k == 0) {
+            uint32_t v = rd(VIEW_PTR);
+            yaw = v ? atan2f(rf(v + 0x1c + 32), rf(v + 0x1c + 40)) : 0.0f;
+        } else yaw = hulk_wasm_coop_cam_yaw(k);
+        uint32_t in = ch + 0x1f58, bt = 0;
+        for (int b = 0; b < 13; b++) bt |= (rd(in + 12 * b) & 3) << (2 * b);
+        uint32_t ls = in + 0x9c, rs = in + 0x9c + 0x38;
+        cand en, pr;
+        int n10, n30;
+        scan(ch, p, &en, &pr);
+        scan_count(ch, p, &n10, &n30);
+        char hex[37];
+        for (int i = 0; i < 18; i++) snprintf(hex + 2 * i, 3, "%02x", ff_pad_seen[k][i]);
+        fprintf(stderr, "hulk: st %u %d %u %d %.3f %.3f %.3f %.4f %.4f %.4f %d %.4f %.3f %.3f %.3f %.3f %x %.1f %d %d %.1f %.0f %s\n",
+                SIM->frame, k, gs, cam_ok && hulk_ok(ch), (double)p[0], (double)p[1], (double)p[2], (double)rf(ch + 0x80),
+                (double)rf(ch + 0x84), (double)rf(ch + 0x88), (int)*(uint8_t*)PTR(ch + 0x1a39), (double)yaw,
+                (double)rf(ls + 8), (double)rf(ls + 12), (double)rf(rs + 8), (double)rf(rs + 12), bt,
+                en.ent ? (double)en.d : -1.0, n10, n30, pr.ent ? (double)pr.d : -1.0, (double)rf(ch + CH_HEALTH), hex);
+    }
+}

@@ -2477,7 +2477,8 @@ which reads worse than a held frame and a snap (GGPO-style games hold too).
   as many rollbacks. A backlog past one datagram now
   goes as a burst of datagrams covering it (at most `kMaxWindow` frames), at most once a round trip (100 ms at least).
   The wire format is unchanged (every datagram already carried its first frame): no protocol bump.
-- **Predictions for long gaps** (`HULK_COOP_PREDICT=last|decay|release[:N]`, 30.3): `last` (wroll3's) stays the default.
+- **Predictions for long gaps** (`HULK_COOP_PREDICT=last|decay|release[:N]`, 30.3): `last` (wroll3's) stays the default
+  (until wpredict2, 30.8: the learnt `model` is the default now).
 - **Corrections measured** (gfx/netplay.c, coop.c `hulk_wasm_coop_hulk_pos`): each rollback compares every remote
   Hulk's place at the frontier before the restore with his place once the frames are played again (`rollback at frame
   F: ... remote Hulks moved X` at HULK_COOP_LOG=2) and `corrections` lines give count, mean, largest and over-a-unit
@@ -2606,8 +2607,10 @@ place over a few frames, picture only) is a runner pass that was not built.
 
 The user (12-07): "Can we have a simple AI predict the next second of input?" `HULK_COOP_PREDICT=model[:PARTS]` is a
 small model fitted to recorded play (`run/app/netplay.cpp` `predict_k`, tables `run/app/coop_predict_model.h`, harness
-`tools/coop_predict.py`). **It is a knob; `last` stays the default**: it beat `last` offline on held-out play and in
-one set of in-game runs, and tied it in a second set on other recorded play and with bots (below).
+`tools/coop_predict.py`). **It was a knob, `last` the default**: it beat `last` offline on held-out play and in
+one set of in-game runs, and tied it in a second set on other recorded play and with bots (below). wpredict2 (30.8)
+found its training pads mistimed, refitted it on the game's own pads with the last 8 frames as inputs, and made it the
+default (parts 5).
 
 **What it guesses.** Under 8 frames past the newest known pad (`kPmMinAge`) the guess is that pad, so normal play's
 guesses (1-4 frames old) are `last`'s exactly and its rollbacks per second cannot change. Past that, from the newest
@@ -2676,7 +2679,7 @@ walls clip a wrong guess, and the scripts are played out of their own context (t
 on 5 of 7 gaps in the second row, the sizes do not). A better target is the game's own response: fit the Hulk's
 displacement to stick, trigger and A from the co-op runs' `player N at (x, y, z)` lines, and score against that.
 
-**Knobs.** `HULK_COOP_PREDICT=model` (parts 7), `model:N` (1 buttons, 2 right stick, 4 left stick),
+**Knobs.** `HULK_COOP_PREDICT=model` (parts 7; 5 since wpredict2, 30.8), `model:N` (1 buttons, 2 right stick, 4 left stick),
 `HULK_COOP_PREDICT_LOG=1`. Harness: `tools/coop_predict.py eval [--data play3]`, `fit --out H [--hold-out K]`,
 `script FROM TO AT` (play4 frames as HULK_INPUT items), `gaps DIR...` (per-blackout corrections from fetched co-op
 logs, pooled by predictor).
@@ -2687,6 +2690,127 @@ bots on every peer, MISPREDICT=7, 60 + 20 ms and 3% loss, blackouts of 1.5 / 3 /
 DESYNC (the third peer's guesses use the relayed partial sets); `coop-matrix:9000:quick` with `model` (116188): on-on,
 off-off, on-off, off-on, three-mixed, refuse-on-off all ok; a paced Metal co-op run with `model` and 1-3 s blackouts
 (116189): ok, no DESYNC.
+
+### 30.8 The game's own pads, more inputs, a fair test; the model is the default (wpredict2, 2026-12-08)
+
+The user (12-08): "Does it just need more inputs about the state or the world or the hulk? I think it should get access
+to the last 8 frames of input." Then: every frame a start, scenario labels, blocked 5-fold cross-validation with guards,
+intervals from a block bootstrap, a verdict per fold and per scenario. **`HULK_COOP_PREDICT=model` (parts 5: the analog
+buttons and the left stick) is now the default**; `last` is `HULK_COOP_PREDICT=last`.
+
+**wpredict1's data were mistimed.** `coop_predict.py` built the pads by spreading a recording's polls evenly over its
+frames. A replay with a logger shows what the game read each frame (bot.c `HULK_STATELOG=FROM[:TO]`, below; host/input.c
+`ff_pad_seen`): the same pad changes in the same order, at other frames: in play4's live segment the stick is in use on
+60% of the frames, not 30%, and play3 (the xemu recording, "2.6% in use") has 30,119 in-play frames with the stick in
+use, more than play4's 21,768. wpredict1's tables, scored on the game's own pads, guessed worse than `last` over the first
+second (the Hulk's place 15 / 30 frames on: 1.72 / 4.63 units against 1.46 / 4.17) and better only later; refitted on the
+same structure they no longer lose early. Its weak in-game result was most likely this.
+
+**Data now.** `HULK_STATELOG` replays of play4 (from game frame 56,000) and play3 (from 1), ingested as `play4log` and
+`play3log` (`coop_predict.py ingest LOG --name N`; build/coop_predict/, local, never committed): per frame the pad, the
+Hulk's place, velocity, camera yaw, hostiles within 10 / 30 units, the nearest hostile and smart prop. 92,653 frames,
+65,372 in play, 51,930 of them with the stick in use; heavily overlapping windows, so about 346 independent 5-second
+stretches, 124 blocks of 25 s. One player's play, two sessions. (The play4 replay differs from play4.self.ckref at 64,475
+on HEAD, eight `legacy`/`clock` records; the `hulk`, `camera` and `rng` tags agree to the end, so the Hulk's state is the
+recorded session's.)
+
+**Scenario labels** (`coop_predict.scenarios`, from the state; approximate): out (not in play: menus, cutscenes, dead)
+29%, idle 5%, move 15%, sprint (right trigger, moving fast) 17%, air (vertical speed nonzero) 23%, climb (rising with
+little ground speed) 1.3%, combat (a hostile within 10 units) 10%. The character's grounded byte +0x1a39 reads 1
+throughout a replay and is not used; grabbing and carrying have no decoded field and are not labelled.
+
+**The target.** The left stick only matters through where it takes the Hulk: the displacement error at a horizon H is
+|sum over the guessed frames of gain x camera-turned (guess - real stick)|, gain the units a frame a full stick gives in
+the frame's scenario (least squares of the velocity 3 frames on: move 6.0 units/s, sprint 18.1, air 10.9, combat 4.9,
+climb 1.2). As a stand-in for the real displacement it explains R^2 0.7-0.83 of it at 60-150 frames for idle, move,
+sprint, air and climb, but only 0.35-0.39 in combat (and under 0.5 at 15 frames in the air): there the offline numbers
+are weak and the in-game runs decide.
+
+**Offline** (`coop_predict.py cv`: 5 folds of 25-second blocks, stratified so each fold's scenario mix matches the
+whole; 240 frames of guard around each held-out block; every in-play frame a start; 95% block-bootstrap intervals).
+Displacement error in units at 15/30/60/90/150 frames, starts with the stick in use:
+
+| model | 15 | 30 | 60 | 90 | 150 | vs last at 60 | at 150 |
+|---|---|---|---|---|---|---|---|
+| last | 1.52 | 4.25 | 10.12 | 15.47 | 24.67 | | |
+| wpredict1's features, refitted | 1.56 | 4.27 | 9.43 | 13.67 | 20.78 | -0.69 [-0.99, -0.39] | -3.88 [-4.94, -2.84] |
+| + the raw last 8 frames (shipped) | 1.54 | 4.23 | 9.39 | 13.63 | 20.74 | -0.73 [-1.03, -0.43] | -3.93 [-4.98, -2.88] |
+| + the Hulk's state | 1.54 | 4.21 | 9.27 | 13.38 | 20.19 | -0.85 [-1.16, -0.54] | -4.47 [-5.50, -3.41] |
+
+- The raw history (the sticks of the 7 frames before the newest known pad, 7 more vectors) is a small, consistent gain
+  over wpredict1's features (paired, -0.05 units at 30/60/150 frames, intervals +-0.01) and costs nothing at run time: it
+  ships.
+- The Hulk's state (his velocity in the camera's frame on the ground and in the air; the stick x airborne, x combat, x
+  speed; the 90-frame mean x combat) adds -0.15 [-0.22, -0.08] at 60 frames and -0.63 at 150 on play4 alone. Not
+  shipped: the runner would need each remote Hulk's state at the newest known frame from the module (a ring filled at
+  every frame end, captured into the plan once so the guess stays a pure function of the known pads), and the scripted
+  in-game runs cannot credit it (their pads do not react to the run's world). A 64-unit MLP on all of it (pads, state,
+  enemy distances, camera turn) is no better than the linear state model (-0.10 [-0.45, +0.23] at 60 frames): the rest
+  of a human's next seconds is not in these inputs. Fitting in the camera-turned (world) frame instead of the stick's
+  was worse (-0.15 at 60 frames, interval across 0).
+- Nothing beats `last` over the first second (the guess is `last` under 8 frames, and from 8 to 30 frames all models
+  are within 0.1 unit): the gain is from 2 seconds on, 7% at 60 frames and 16% at 150.
+- Per fold at 60 frames: -0.44, -0.17, -1.18, -0.75, -1.09 (the first two intervals cross 0). Per scenario: move -1.34
+  [-1.83, -0.83], sprint -0.28 [-0.87, +0.35], air -0.63 [-1.02, -0.24], combat -1.21 [-2.06, -0.40], climb -0.45 [-1.43,
+  +0.44] (1,015 starts in 50 blocks, about 40 s of climbing in all: too rare to judge; 5-10 times as much, several more
+  sessions of play, would). No scenario loses.
+- Across sessions: fitted on play4 and scored on play3, -0.76 [-1.17, -0.36] at 60 frames; fitted on play3 and scored
+  on play4, -0.57 [-1.05, -0.04].
+
+**In the game** (paced Metal co-op, `coop:7400:2`, both peers' pads stretches of the recordings as `HULK_INPUT` items,
+each peer measuring the other's Hulk; `HULK_COOP_SHIM`'s new frame-denominated blackouts `blackout=FRAME/Nf` (up to 32)
+of 60/90/120/150 frames at frames where a stick is in use, at least 150 frames apart; a gap's correction is `remote Hulks
+moved` summed over its rollbacks to 120 frames past its end; `HULK_COOP_PREDICT_TABLES=FILE` loads tables fitted without
+the stretches played). Paired: the same stretches, roles and blackouts under `last` and `model`; intervals resample
+runs (`bench/paired3.py`) or chunks (5 per set):
+
+| set | gaps | last | model | model - last | better / worse |
+|---|---|---|---|---|---|
+| `last` against `last` (116258/116259) | 48 | 15.35 | 15.24 | -0.11 [-0.42, +0.21] | 9 / 10 |
+| play4, 5 chunks, tables without the chunk (116264-116283) | 304 | 27.91 | 25.12 | -2.79 [-4.35, -1.36]; chunk means -6.4, -2.4, -2.0, -2.9, -0.2 | 140 / 94 |
+| play3, 5 chunks, tables from play4 only (116361-116380) | 328 | 27.99 | 23.21 | -4.78 [-6.00, -3.65]; chunk means -5.4, -3.5, -4.4, -6.5, -4.2 | 155 / 92 |
+
+Over the ten chunks: -3.79 [-5.22, -2.36] (t, 9 df), 14% of `last`'s corrections. By gap length, play3 set: 60 frames
+-2.5, 90 -4.6, 120 -5.8, 150 -6.5, every interval below 0; play4 set: -1.3, -2.8, -2.9, -4.4, every interval just
+across 0. By the scenario the remote's pads came from (the label of the
+recording, not of the run's world): sprint -6.7 / -6.0, air -2.9 / -8.5, combat -3.2 / -3.6, move -1.2 / -3.1, idle
++0.1 / +1.4 (14 gaps each: too few to say). Frame blackouts were the fix for the noise: wpredict1's millisecond
+blackouts landed on other input frames each run (its `last` against `last`: 14 better, 8 worse); now the noise is a
+tenth of the effect. Lossy links, no blackouts (60 + 20 ms 3%, 80 + 40 ms 8%, two stretches each, 116284-116291): no
+rollback deeper than 16 frames for either predictor (wpredict1's three 17-32-deep ones under 8% did not recur under
+either, so these runs cannot show whether the model adds deep rollbacks: the short gaps below do), rollback counts and
+corrections within run noise, no DESYNC anywhere. Short gaps, where the model departs from `last` (from age
+8) but a held stick or button that `last` repeats would have cost nothing: 12/20/30/45-frame blackouts, 22-23 a run,
+play3 stretches with play4-only tables, the final build (116413-116420; `bench/shortgap.py`, intervals resample runs),
+184 paired gaps: rollbacks in a gap's window 12.7 against 13.6 (-0.87 [-2.23, +0.30]), corrections 4.65 against 5.00
+(-0.35 [-0.77, -0.00]; by length -0.09, -0.11, -0.52, -0.75, every interval across 0), gaps corrected at all 139
+against 137, but the deepest rollback a gap 0.8 frames deeper (+0.79 [+0.23, +1.35]; 45-frame gaps +2.2, the deepest
+68 against 55): the model's stick guess changes at age 8, so a wrong guess starts a frame or two earlier. Offline the
+same shows (the stick guess differs from the real one within 12 frames on 82% of starts against `last`'s 70%), and
+starting the stick's guess at 24-31 frames instead of 8 is better at every horizon on both sessions (2 s: -1.08 against
+-0.81 units, the reverse fit -0.79 against -0.54) and adds nothing to gaps under a second; it was not run in a game, so
+the default ships the tested onset 8 and the later onset is the next step (`kPmMinAge` for the stick only).
+
+Limits: every run starts where the scripted front end puts the host (the Hulks then roam about 550 units); a set hosted
+from play3's mission combat (`HULK_COOP_PLAY3_AT=36000`, job 116381) was cancelled after 17 minutes unread (its guest's frame
+budget, 80,000 under pacing, kept it running whatever happened), so the brief's "varied places" was not met: other
+places are untested (wbot1's recipe: `HULK_COOP_PLAY3_AT=60000` with START at 60,250, the guest's frames the host's). The right stick's rule (part 2) never ran in a game (the scripts carry no right stick): it is
+not in the default (`model:7` turns it on). The scripted pads do not react to the run's world, so a learnt guess is
+judged on human pads played out of context; real co-op play will tell.
+
+**Knobs and tools.** `HULK_COOP_PREDICT=last|decay|release[:N]|model[:PARTS]` (the default `model:5`);
+`HULK_COOP_PREDICT_TABLES=FILE` (tests); `HULK_STATELOG=FROM[:TO]` (bot.c; log only, runs in replays: a play4 replay
+with it on gave the same records as one without, 116214 / 116213); `HULK_COOP_SHIM` `blackout=FRAME/Nf`.
+`coop_predict.py ingest`, `cv`,
+`fit --tables-out F --chunk K/N --data play4log[,play3log]`. The shipped tables are fitted on both sessions.
+
+**Gates** (final build 116406 = 751d8cc3a with this change, control 116407 = 751d8cc3a): play3:30000 records identical to
+the control (116408); `coop:12000:3` with the default predictor (`predict 3:5`), bots on every peer, MISPREDICT=7,
+60 + 20 ms and 3% loss, blackouts of 1.5 s / 90 frames / 4 s (116409): no DESYNC, deepest 150; `coop-matrix:9000:quick`
+with the default (116410): every cell ok; a paced Metal co-op run with the default and 16 frame blackouts (116411): ok,
+no DESYNC, and the C plans equal the Python model's (`bench/parity2.py`) on all 14 plans whose newest pad lines up with
+the script (two were logged a frame off it). In-game sets 1 and 2 ran on 116260 (dc75bc27c with the change, tables from
+files).
 
 ## 31. Challenges (wchal1, 2026-12-08)
 

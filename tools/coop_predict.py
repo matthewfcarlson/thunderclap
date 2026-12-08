@@ -5,14 +5,22 @@ In online co-op a peer plays on with a guess for each remote player's missing pa
 arrives (docs/multiplayer.md sections 22, 30). `HULK_COOP_PREDICT=model` (run/app/netplay.cpp predict_k) is a small
 learnt guess; its tables are src/platform/wasm/run/app/coop_predict_model.h, written by `fit`.
 
-Data: the player's own recorded pad input, read from local recordings (never committed): play4.hrp's live segment
-(build/playthrough/play4/play4.hrp, polls 1,231,391..1,304,773 over frames 56,564..91,518; its earlier entries are
-play3's) and, as an out-of-sample check, play3 (build/rp1/play3.hrp, the xemu recording; polls mapped to frames
-uniformly, an approximation). Pads are quantised as sessions publish them (netplay.c quant).
+Data (wpredict2): the pads the game read in a replay of play4 from game frame 56,000, with the Hulk's state, from
+bot.c's HULK_STATELOG (`wasm_build_job.py test --exe JOB --test play4:92000 --test-env HULK_STATELOG=56000`, then
+`ingest` its stdout's `hulk: st` lines into build/coop_predict/play4log*). Local only, never committed. The older
+`play4` / `play3` data map the recordings' polls to frames uniformly: the same pad changes at the wrong frames (the
+stick in use 30% of frames against the 60% the game read), which wpredict1's tables were fitted on.
+Pads are quantised as sessions publish them (netplay.c quant).
 
-  coop_predict.py eval [--data play4|play3]    two-fold held-out comparison (contiguous halves, 160-frame guard)
-  coop_predict.py fit --out H [--hold-out K]   fit the model's tables (all of play4, or all but fold K) -> C header
-  coop_predict.py script FROM TO AT            play4 frames FROM..TO as HULK_INPUT items from game frame AT
+  coop_predict.py ingest STATELOG              a play4 replay's HULK_STATELOG lines -> the play4log cache
+  coop_predict.py cv [--per] [--models M,...]  5-fold blocked cross-validation (25 s blocks stratified by scenario,
+                                               a 240-frame guard), every in-play frame a start; stick drift and the
+                                               Hulk's displacement at 15/30/60/90/150 frames; block-bootstrap intervals
+  coop_predict.py eval [--data play4log|play4|play3]   wpredict1's two-fold comparison (contiguous halves)
+  coop_predict.py fit [--out H] [--tables-out F] [--hold-out K | --chunk K/N]   fit the tables (all of play4log, or
+                                               all but a half / contiguous chunk K of N) -> C header / a table file
+                                               for HULK_COOP_PREDICT_TABLES
+  coop_predict.py script FROM TO AT            play4log rows FROM..TO as HULK_INPUT items from game frame AT
   coop_predict.py gaps DIR...                  per-blackout corrections from fetched co-op test logs
 
 Metrics (eval): `gap` is wroll4's one-shot one (a gap of L frames after frame t: does it need a rollback, the left
@@ -79,6 +87,11 @@ def load(name):
     c = os.path.join(CACHE, name + ".npy")
     if os.path.exists(c):
         return np.load(c)
+    if name.endswith("log") and "," in name:          # (sessions joined: a 300-frame neutral seam, never in play)
+        parts = [load(n) for n in name.split(",")]
+        return np.concatenate(sum([[x, np.zeros((300, 18), np.uint8)] for x in parts], [])[:-1])
+    if name.endswith("log"):
+        raise SystemExit("no %s: run `coop_predict.py ingest STATELOG --name %s` first (a replay with HULK_STATELOG)" % (c, name))
     if name == "play4":
         p = frames_of(os.path.join(ROOT, "build/playthrough/play4/play4.hrp"), 1231391, 1304773, 91518 - 56564)
     elif name == "play3":
@@ -113,7 +126,7 @@ EDGES = [1, 2, 3, 4, 6, 8, 11, 16, 22, 30, 40, 55, 75, 100, 135, 180, 240, 320, 
 NB = len(EDGES)
 AGE_EDGES = [11, 15, 23, 31, 47, 63, 95, 127, 191, 10 ** 9]                                      # ages >= MIN_AGE
 NAB = len(AGE_EDGES)
-NCOEF = 14
+NCOEF = 21                                     # (wpredict2: + the sticks of the 7 frames before the start)
 NEVER = 10 ** 6
 COMPS = ["a%d" % i for i in range(8)] + ["rs0", "rs1"]   # analog buttons, right stick under / over half
 
@@ -160,7 +173,8 @@ def stick_feats(P, v):
     oh[min(int(r + 1).bit_length() - 1, 7)] = 1
     rt = 1.0 if P[v, 9] else 0.0
     a = 1.0 if P[v, 2] else 0.0
-    return np.stack([s0, mean(10), mean(30), mean(90)] + [s0 * x for x in oh] + [s0 * rt, s0 * a])
+    raw = [st[-1 - j] if len(st) > j else np.zeros(2) for j in range(1, 8)]
+    return np.stack([s0, mean(10), mean(30), mean(90)] + [s0 * x for x in oh] + [s0 * rt, s0 * a] + raw)
 
 def qstick(x):
     v = int(math.floor(max(-1.0, min(1.0, x)) * 32767 + 0.5)) if x >= 0 else -int(math.floor(-max(-1.0, x) * 32767 + 0.5))
@@ -367,17 +381,394 @@ def fmt(name, r):
     return s + " || sim: rollbacks/s %.3f shallow %.3f | %d gaps: correction %.2f, none %d" % (
         r["sim"]["rb_per_s"], r["sim"]["shallow"], b["gaps"], b["gap_sum"], b["gap_none"])
 
+# ------------------------------------------------------------------------------------------- blocked cross-validation
+# (wpredict2) every in-play frame of the live segment is a start: the guess for ages 1..150 from the newest known pad
+# (the start), scored at horizons 15/30/60/90/150 against the real pads and, with a state log (HULK_STATELOG on a play4
+# replay), against the Hulk's displacement. Blocks of BLOCK frames go to 5 folds stratified by their scenario mix; a
+# held-out block's neighbours within GUARD frames never train. Intervals: a bootstrap over held-out blocks.
+HZ = (15, 30, 60, 90, 150)
+BLOCK = 750                                   # 25 s
+GUARD = 150 + 90                              # a target's 150 frames + the history's 90
+SCEN = ["out", "idle", "move", "sprint", "air", "climb", "combat"]
+
+ST = re.compile(r"hulk: st (\d+) (\d) (\d+) (\d) (\S+) (\S+) (\S+) (\S+) (\S+) (\S+) (\d+) (\S+) (\S+) (\S+) (\S+) (\S+) ([0-9a-f]+) (\S+) (\d+) (\d+) (\S+) (\S+) ([0-9a-f]{36})")
+SCOLS = ["frame", "slot", "gs", "inplay", "px", "py", "pz", "vx", "vy", "vz", "gr", "yaw", "lsx", "lsy", "rsx", "rsy", "bt",
+         "end", "n10", "n30", "prd", "hp"]                     # (+ the pad's hex, kept apart)
+
+def read_statelog(path, slot=0):
+    """{column: array} of one slot's HULK_STATELOG lines (bot.c), by frame, and "pad": the pads the game read (N, 18)"""
+    rows, pads = [], []
+    for m in ST.finditer(open(path, errors="replace").read()):
+        if int(m.group(2)) != slot: continue
+        r = list(m.groups())
+        r[16] = int(r[16], 16)
+        pads.append(bytes.fromhex(r.pop()))
+        rows.append([float(x) for x in r])
+    a = np.array(rows)
+    _, i = np.unique(a[:, 0], return_index=True)
+    out = {c: a[i, j] for j, c in enumerate(SCOLS)}
+    out["pad"] = [pads[j] for j in i]
+    return out
+
+def load_logged(path, slot=0):
+    """(P, S): the pads the game read, quantised as a session publishes them, and the state, one row a frame from the
+    log's first frame (a frame the log lacks: the previous row's again, have 0)"""
+    s = read_statelog(path, slot)
+    fr = s["frame"].astype(int)
+    n = fr[-1] - fr[0] + 1
+    j = np.searchsorted(fr, fr[0] + np.arange(n), side="right") - 1
+    have = fr[j] == fr[0] + np.arange(n)
+    pads = quantise_stream([s["pad"][k] for k in j])
+    P = np.frombuffer(b"".join(pads), dtype=np.uint8).reshape(-1, 18).copy()
+    S = {c: s[c][j] for c in SCOLS}
+    S["have"] = have
+    last = int(np.nonzero(P[:, 2:18].any(1) | P[:, 0:2].any(1))[0][-1]) + 1   # (the recording's end: a neutral pad on)
+    P = P[:last]
+    S = {c: v[:last] for c, v in S.items()}
+    S["gr"] = (np.abs(S["vy"]) <= 0.01).astype(float)
+    return P, S
+
+def scenarios(P, S):
+    """a label a frame: out (no state, not in play, not in the game), airborne / climbing (off the ground: rising fast
+    is a wall run or climb), combat (a hostile within 10 units), sprint (the right trigger held and moving fast), move,
+    idle"""
+    N = len(P)
+    lab = np.full(N, SCEN.index("idle"))
+    sp = np.hypot(S["vx"], S["vz"])
+    stick = (lstick(P)[:, :2] != 0).any(1)
+    lab[(sp > 1.0) | stick] = SCEN.index("move")
+    lab[(P[:, 9] > 0) & (sp > 1.0)] = SCEN.index("sprint")
+    lab[S["n10"] > 0] = SCEN.index("combat")
+    air = np.abs(S["vy"]) > 0.01                 # (the grounded byte +0x1a39 reads 1 throughout a replay: unused)
+    lab[air] = SCEN.index("air")
+    lab[air & (S["vy"] > 2.0) & (sp < 4.0)] = SCEN.index("climb")   # rising with little ground speed: a wall
+    lab[~S["have"].astype(bool) | (S["inplay"] == 0) | (S["gs"] != 4)] = SCEN.index("out")
+    return lab
+
+def make_folds(lab, nfold=5, block=BLOCK, seed=0):
+    """block -> fold, greedy so each fold's scenario mix (in-play frames) matches the whole"""
+    N = len(lab)
+    nb = (N + block - 1) // block
+    cnt = np.zeros((nb, len(SCEN)))
+    for b in range(nb):
+        cnt[b] = np.bincount(lab[b * block:(b + 1) * block], minlength=len(SCEN))
+    tot = cnt[:, 1:].sum(0)
+    share = tot / tot.sum()
+    rare = cnt[:, 1:] / np.maximum(cnt[:, 1:].sum(1, keepdims=True), 1) / np.maximum(share, 1e-9)
+    order = np.argsort(-rare.max(1))
+    fc = np.zeros((nfold, len(SCEN) - 1))
+    fold = np.zeros(nb, int)
+    for b in order:
+        best = None
+        nblk = np.bincount(fold[np.isin(np.arange(nb), order[:list(order).index(b)])], minlength=nfold)
+        for f in np.nonzero(nblk == nblk.min())[0]:        # (round robin: the folds' sizes stay equal)
+            c = fc.copy()
+            c[f] += cnt[b, 1:]
+            dev = ((c / np.maximum(c.sum(1, keepdims=True), 1) - share) ** 2).sum()
+            if best is None or dev < best[0]: best = (dev, f)
+        fold[b] = best[1]
+        fc[best[1]] += cnt[b, 1:]
+    return fold, cnt
+
+# features: each a 2-vector, the model sum C[bucket][i] * f_i (rotation-equivariant in the stick's plane)
+def cam_rows(yaw):
+    """forward (sin, cos) and right (cos, -sin) of a camera yaw, in the x/z plane"""
+    return np.stack([np.sin(yaw), np.cos(yaw)], -1), np.stack([np.cos(yaw), -np.sin(yaw)], -1)
+
+def feat_all(P, S, kind):
+    """(N, nf, 2) features of every frame as a start. kind: a '+'-joined list of parts: base (wpredict1's 14), raw (the
+    sticks of the 7 frames before the start), vel (the Hulk's velocity in the start's camera frame, on the ground and in
+    the air), gate (the start's stick x airborne, x combat, x speed)"""
+    N = len(P)
+    st = lstick(P)[:, :2]
+    parts = kind.split("+")
+    F = []
+    cs = np.concatenate([np.zeros((1, 2)), np.cumsum(st, 0)])
+    idx = np.arange(N)
+    def mean(n):
+        lo = np.maximum(idx - n + 1, 0)
+        return (cs[idx + 1] - cs[lo]) / n
+    use = (st != 0).any(1)
+    R = runlens(use)
+    cls = np.minimum(np.floor(np.log2(R + 1)).astype(int), 7)
+    s0 = st
+    if "base" in parts or "means" in parts:
+        F += [s0, mean(10), mean(30), mean(90)]
+    if "base" in parts:
+        for c in range(8): F.append(s0 * (cls == c)[:, None])
+        F.append(s0 * (P[:, 9] != 0)[:, None])
+        F.append(s0 * (P[:, 2] != 0)[:, None])
+    if "s0" in parts and "base" not in parts and "means" not in parts:
+        F.append(s0)
+    if "raw" in parts:
+        for j in range(1, 8): F.append(np.concatenate([np.zeros((j, 2)), st[:-j]]))
+    if S is not None and ("vel" in parts or "gate" in parts):
+        fw, rt = cam_rows(S["yaw"])
+        v = np.stack([S["vx"], S["vz"]], -1) / VSCALE
+        vc = np.stack([(v * rt).sum(1), (v * fw).sum(1)], -1)
+        air = (np.abs(S["vy"]) > 0.01)[:, None]
+        if "vel" in parts:
+            F += [vc * ~air, vc * air]
+        if "gate" in parts:
+            sp = np.minimum(np.hypot(S["vx"], S["vz"]) / VSCALE, 2)[:, None]
+            F += [s0 * air, s0 * (S["n10"] > 0)[:, None], s0 * sp, mean(90) * (S["n10"] > 0)[:, None]]
+    return np.stack(F, 1)
+
+VSCALE = 10.0                                 # velocity units of a full-stick run (set from the log: fit_gain)
+
+def bucket_of_age():
+    a = np.arange(1, 151)
+    b = np.searchsorted(AGE_EDGES, a)
+    return a, b
+
+def fit_C(F, st, starts, lam=1.0, target="stick", W=None, Gm=150):
+    """per age bucket ridge over the training starts (stick in use at the start): target 'stick' the mean real stick over
+    the bucket's ages; 'cam' the same expressed in the start's camera frame (each future stick turned by the camera's
+    turn since the start: a world heading)"""
+    nf = F.shape[1]
+    C = np.zeros((NAB, nf))
+    X = np.concatenate([F[starts, :, 0], F[starts, :, 1]])
+    XtX = X.T @ X + lam * np.eye(nf)
+    lo = MIN_AGE
+    for b, hi in enumerate(AGE_EDGES):
+        hi = min(hi, Gm)
+        if lo > hi:
+            C[b] = C[b - 1]
+            continue
+        Y = np.zeros((len(starts), 2))
+        for a in range(lo, hi + 1):
+            r = st[starts + a]
+            if target == "cam":
+                d = W[starts + a] - W[starts]
+                c, s = np.cos(d), np.sin(d)
+                r = np.stack([c * r[:, 0] + s * r[:, 1], -s * r[:, 0] + c * r[:, 1]], -1)
+            Y += r
+        Y /= hi - lo + 1
+        C[b] = np.linalg.solve(XtX, X.T @ np.concatenate([Y[:, 0], Y[:, 1]]))
+        lo = hi + 1
+    return C
+
+def qstick_v(x):
+    v = np.where(x >= 0, np.floor(np.clip(x, -1, 1) * 32767 + 0.5), -np.floor(-np.clip(x, -1, 1) * 32767 + 0.5))
+    q = np.where(v >= 0, (v + 512) // 1024 * 1024, -((-v + 512) // 1024 * 1024))
+    q = np.clip(q, -32768, 32767)
+    return np.where((v > -3072) & (v < 3072), 0, q) / 32767
+
+def guesses(F, C, st, starts):
+    """(len(starts), 150, 2): the left-stick guess at ages 1..150 (`last` under MIN_AGE; C None: `last` throughout); a
+    centred stick at the start stays centred (as predict_k)"""
+    s0 = st[starts]
+    g = np.repeat(s0[:, None, :], 150, 1)
+    if C is None: return g
+    use = (s0 != 0).any(1)
+    f = F[starts]
+    a, b = bucket_of_age()
+    for k in range(NAB):
+        ages = (a >= MIN_AGE) & (b == k)
+        if not ages.any(): continue
+        v = qstick_v(np.einsum("i,nia->na", C[k], f))
+        ui, ai = np.nonzero(use)[0], np.nonzero(ages)[0]
+        g[ui[:, None], ai[None, :]] = v[ui][:, None, :]
+    return g
+
+def errors(g, st, starts, S=None, gain=None):
+    """per start and horizon: the stick drift |sum(guess - real)| (frames of full stick) and, with a state log, the
+    displacement error |sum gain * camera(t) * (guess - real)| (units)"""
+    d = g - st[starts[:, None] + np.arange(1, 151)[None, :]]
+    cd = np.cumsum(d, 1)
+    drift = np.stack([np.hypot(*cd[:, H - 1].T) for H in HZ], 1)
+    if S is None: return drift, None
+    t = starts[:, None] + np.arange(1, 151)[None, :]
+    fw, rt = cam_rows(S["yaw"][t])
+    k = gain[t][..., None] if gain is not None else 1.0
+    w = (d[..., 0:1] * rt + d[..., 1:2] * fw) * k
+    cw = np.cumsum(w, 1)
+    disp = np.stack([np.hypot(*cw[:, H - 1].T) for H in HZ], 1)
+    return drift, disp
+
+def fit_gain(P, S, lab, lags=(0, 1, 2, 3)):
+    """units a frame of horizontal velocity per full stick through the camera, by scenario (least squares of the
+    velocity a few frames on against the camera-turned stick); and the proxy's check: the real displacement over H
+    frames against the sum of gain x camera-turned stick, R^2 per scenario"""
+    st = lstick(P)[:, :2]
+    fw, rt = cam_rows(S["yaw"])
+    w = st[:, 0:1] * rt + st[:, 1:2] * fw
+    v = np.stack([S["vx"], S["vz"]], -1)
+    gain = np.zeros(len(P))
+    rep = {}
+    for si, sn in enumerate(SCEN):
+        if sn == "out": continue
+        m = np.nonzero(lab == si)[0]
+        m = m[m + max(lags) < len(P)]
+        if len(m) < 50: continue
+        best = None
+        for L in lags:
+            x, y = w[m].ravel(), v[m + L].ravel()
+            k = (x @ y) / max(x @ x, 1e-9)
+            r2 = 1 - ((y - k * x) ** 2).sum() / max(((y - y.mean()) ** 2).sum(), 1e-9)
+            if best is None or r2 > best[1]: best = (k, r2, L)
+        gain[lab == si] = best[0]
+        rep[sn] = best
+    return gain, w, rep
+
+def proxy_check(P, S, lab, gain, w, dt=1 / 30):
+    pos = np.stack([S["px"], S["pz"]], -1)
+    kw = w * gain[:, None] * dt
+    ck = np.concatenate([np.zeros((1, 2)), np.cumsum(kw, 0)])
+    out = {}
+    for si, sn in enumerate(SCEN):
+        if sn == "out": continue
+        row = []
+        for H in HZ:
+            t = np.nonzero(lab[:len(P) - H] == si)[0]
+            t = t[(lab[t + H] != 0)]
+            if len(t) < 50:
+                row.append(None)
+                continue
+            real = pos[t + H] - pos[t]
+            prx = ck[t + H] - ck[t]
+            big = np.hypot(*real.T) < 200        # (a put-back or teleport is not motion)
+            real, prx = real[big], prx[big]
+            r2 = 1 - ((real - prx) ** 2).sum() / max(((real - real.mean(0)) ** 2).sum(), 1e-9)
+            row.append((r2, float(np.hypot(*real.T).mean()), float(np.hypot(*(real - prx).T).mean())))
+        out[sn] = row
+    return out
+
+MODELS = {   # name: (feature parts, target; None: `last`)
+    "last": None,
+    "wp1": ("base", "stick"),
+    "base+raw": ("base+raw", "stick"),
+    "means+raw": ("means+raw", "stick"),
+    "base+raw+vel": ("base+raw+vel", "stick"),
+    "base+raw+vel+gate": ("base+raw+vel+gate", "stick"),
+    "base+raw+vel+gate/cam": ("base+raw+vel+gate", "cam"),
+    "base/cam": ("base", "cam"),
+}
+
+def boot(per_block, nb=2000, seed=1):
+    """per_block: list of (sum a, sum b, n): the mean of a - b per start and its 95% interval, resampling blocks"""
+    x = np.array(per_block, float)
+    x = x[x[:, 2] > 0]
+    if not len(x): return (0.0, 0.0, 0.0)
+    rng = np.random.default_rng(seed)
+    m = (x[:, 0].sum() - x[:, 1].sum()) / x[:, 2].sum()
+    i = rng.integers(0, len(x), (nb, len(x)))
+    bs = (x[i, 0].sum(1) - x[i, 1].sum(1)) / np.maximum(x[i, 2].sum(1), 1)
+    return m, float(np.percentile(bs, 2.5)), float(np.percentile(bs, 97.5))
+
+def cmd_cv(a):
+    if a.state:
+        P, S = load_logged(a.state)
+        print("== the state log's own pads: %d frames from game frame %d" % (len(P), int(S["frame"][0])))
+    elif a.data.endswith("log"):
+        P, S = load(a.data), load_state_cache(a.data)
+        print("== %s (ingested): %d frames" % (a.data, len(P)))
+    else:
+        P, S = load("play4"), None
+    N = len(P)
+    st = lstick(P)[:, :2]
+    if S is not None:
+        lab = scenarios(P, S)
+    else:
+        lab = np.where((st != 0).any(1), SCEN.index("move"), SCEN.index("idle"))
+    fold, cnt = make_folds(lab, a.folds)
+    nb = len(fold)
+    print("== %d frames, %d blocks of %d (%.0f s), %d folds; scenario frames:" % (N, nb, BLOCK, BLOCK / 30, a.folds))
+    tot = cnt.sum(0)
+    print("   " + ", ".join("%s %d (%.1f%%)" % (s, tot[i], 100 * tot[i] / N) for i, s in enumerate(SCEN)))
+    for f in range(a.folds):
+        c = cnt[fold == f].sum(0)
+        ip = c[1:].sum()
+        print("   fold %d: %d blocks, %d in play: " % (f, (fold == f).sum(), ip) + ", ".join("%s %.1f%%" % (s, 100 * c[i] / max(ip, 1)) for i, s in enumerate(SCEN) if i))
+    gain = w = None
+    if S is not None:
+        gain, w, rep = fit_gain(P, S, lab)
+        print("== gain (units/s per full stick through the camera; R^2 of the velocity, its lag in frames):")
+        print("   " + ", ".join("%s %.1f (R2 %.2f, lag %d)" % (k, v[0], v[1], v[2]) for k, v in rep.items()))
+        pc = proxy_check(P, S, lab, gain, w)
+        print("== the proxy (sum of gain x camera-turned stick) against the real displacement: R^2 / mean |real| / mean |error| (units) at %s frames" % "/".join(map(str, HZ)))
+        for k, row in pc.items():
+            print("   %-7s " % k + " | ".join("-" if r is None else "%.2f %.1f %.1f" % r for r in row))
+        gain = gain / 30.0
+    blk = np.arange(N) // BLOCK
+    valid = (np.arange(N) >= 90) & (np.arange(N) + 150 < N) & (lab != 0)
+    names = [m for m in (a.models.split(",") if a.models else MODELS)]
+    feats = {}
+    res = {m: {"drift": np.zeros((N, len(HZ))), "disp": np.zeros((N, len(HZ)))} for m in names}
+    W = S["yaw"] if S is not None else None
+    for f in range(a.folds):
+        held = np.isin(blk, np.nonzero(fold == f)[0])
+        near = np.convolve(held.astype(float), np.ones(2 * GUARD + 1), "same") > 0
+        train = valid & ~near & (st != 0).any(1)
+        train_idx = np.nonzero(train)[0][::a.stride]
+        test_idx = np.nonzero(valid & held)[0]
+        for m in names:
+            spec = MODELS[m]
+            if spec is None:
+                C, F = None, None
+            else:
+                kind, target = spec
+                if kind not in feats: feats[kind] = feat_all(P, S, kind)
+                F = feats[kind]
+                C = fit_C(F, st, train_idx, lam=a.lam, target=target, W=W)
+            for c0 in range(0, len(test_idx), 4000):
+                ti = test_idx[c0:c0 + 4000]
+                g = guesses(F, C, st, ti)
+                dr, dp = errors(g, st, ti, S, gain)
+                res[m]["drift"][ti] = dr
+                if dp is not None: res[m]["disp"][ti] = dp
+    act = valid & (st != 0).any(1)
+    eff = int(act.sum() / 150)
+    print("== starts: %d in play (%d with the stick in use; about %d independent 5 s windows, %d blocks)" % (valid.sum(), act.sum(), eff, nb))
+    metrics = ["drift"] + (["disp"] if S is not None else [])
+    for metric in metrics:
+        unit = "frames of full stick" if metric == "drift" else "units"
+        for subset, sm in (("stick in use at the start", act), ("all in-play starts", valid)):
+            print("== %s (%s), %s: mean per start at %s frames; vs last: mean difference [95%% block-bootstrap interval]" % (metric, unit, subset, "/".join(map(str, HZ))))
+            for m in names:
+                e = res[m][metric]
+                row = "   %-22s " % m + " ".join("%6.2f" % e[sm, h].mean() for h in range(len(HZ)))
+                if m != "last":
+                    el = res["last"][metric]
+                    for h in (1, 2, 4):
+                        pb = [(e[sm & (blk == b), h].sum(), el[sm & (blk == b), h].sum(), (sm & (blk == b)).sum()) for b in range(nb)]
+                        d, lo, hi = boot(pb)
+                        row += " | H%d %+.2f [%+.2f, %+.2f]" % (HZ[h], d, lo, hi)
+                print(row)
+        if a.per:
+            h = HZ.index(a.per_h)
+            print("== %s at %d frames, stick in use, per fold and per scenario: model - last [95%% interval] (starts)" % (metric, a.per_h))
+            for m in names:
+                if m == "last": continue
+                e, el = res[m][metric][:, h], res["last"][metric][:, h]
+                row = "   %-22s" % m
+                for f in range(a.folds):
+                    sm = act & np.isin(blk, np.nonzero(fold == f)[0])
+                    pb = [(e[sm & (blk == b)].sum(), el[sm & (blk == b)].sum(), (sm & (blk == b)).sum()) for b in range(nb)]
+                    d, lo, hi = boot(pb)
+                    row += " f%d %+.2f [%+.2f,%+.2f]" % (f, d, lo, hi)
+                print(row)
+                row = "   %-22s" % ""
+                for si, sn in enumerate(SCEN):
+                    if si == 0: continue
+                    sm = act & (lab == si)
+                    if sm.sum() < 30: continue
+                    pb = [(e[sm & (blk == b)].sum(), el[sm & (blk == b)].sum(), (sm & (blk == b)).sum()) for b in range(nb)]
+                    d, lo, hi = boot(pb)
+                    row += " %s %+.2f [%+.2f,%+.2f] (%d, %d blocks)" % (sn, d, lo, hi, sm.sum(), len({b for b in blk[sm]}))
+                print(row)
+
 # -------------------------------------------------------------------------------------------------------- commands
 def cmd_eval(a):
     quiet = (lambda *x: None) if not a.verbose else print
     if a.data == "play3":
-        P4, P = load("play4"), load("play3")
+        P4, P = load("play4log"), load("play3")
         rel, C = fit_rel(P4, np.ones(len(P4), bool), log=quiet), fit_stick(P4, np.ones(len(P4), bool))
         print("== trained on all of play4, scored on play3 (%d frames)" % len(P))
         for pol in (Last(), Decay("decay", 15), Decay("decay", 30), Model(rel, None, "age"), Model(rel, C)):
             print(fmt(pol.name, score(P, pol, 0, len(P))), flush=True)
         return
-    P = load("play4")
+    P = load(a.data)
     for fold in (0, 1):
         train, (lo, hi) = masks(len(P), fold)
         print("== play4 fold %d: scored on frames %d-%d, fitted on the rest (160-frame guard)" % (fold, lo, hi))
@@ -385,19 +776,57 @@ def cmd_eval(a):
         for pol in (Last(), Decay("decay", 15), Decay("decay", 30), Model(rel, None, "age"), Model(rel, C)):
             print(fmt(pol.name, score(P, pol, lo, hi)), flush=True)
 
+def chunk_train(N, k, n, guard=GUARD):
+    """all frames but contiguous chunk K of N (and GUARD frames each side): the in-game runs' held-out stretches"""
+    b = np.linspace(0, N, n + 1).astype(int)
+    train = np.ones(N, bool)
+    train[max(b[k] - guard, 0):min(b[k + 1] + guard, N)] = False
+    return train, (int(b[k]), int(b[k + 1]))
+
+def cmd_ingest(a):
+    """a play4 replay's HULK_STATELOG stdout -> the cache's play4log.npy (the pads the game read, quantised as a
+    session publishes them, one row a game frame from the log's first) and play4log.state.npz"""
+    P, S = load_logged(a.state)
+    os.makedirs(CACHE, exist_ok=True)
+    np.save(os.path.join(CACHE, a.name + ".npy"), P)
+    np.savez(os.path.join(CACHE, a.name + ".state.npz"), **{k: np.asarray(v) for k, v in S.items()})
+    print("%s: %d frames from game frame %d" % (a.name, len(P), int(S["frame"][0])))
+
+def load_state_cache(name="play4log"):
+    if "," in name:
+        parts = [load_state_cache(n) for n in name.split(",")]
+        out = {}
+        for k in parts[0]:
+            seam = np.zeros(300, parts[0][k].dtype)
+            out[k] = np.concatenate(sum([[x[k], seam] for x in parts], [])[:-1])
+        return out
+    z = np.load(os.path.join(CACHE, name + ".state.npz"))
+    return {k: z[k] for k in z.files}
+
 def cmd_fit(a):
-    P = load("play4")
+    P = load(a.data)
     N = len(P)
-    if a.hold_out is None:
-        train, desc = np.ones(N, bool), "all of play4's live segment (%d frames)" % N
+    if a.chunk:
+        k, n = (int(x) for x in a.chunk.split("/"))
+        train, (lo, hi) = chunk_train(N, k, n)
+        desc = "%s but frames %d-%d (+-%d, held out)" % (a.data, lo, hi, GUARD)
+    elif a.hold_out is None:
+        train, desc = np.ones(N, bool), "all of %s (%d frames)" % (a.data, N)
     else:
         train, (lo, hi) = masks(N, a.hold_out)
-        desc = "play4's live segment but frames %d-%d (+-160, held out)" % (lo, hi)
+        desc = "%s but frames %d-%d (+-160, held out)" % (a.data, lo, hi)
     rel, C = fit_rel(P, train), fit_stick(P, train)
     def age(x): return 0 if x >= NEVER else int(x)
-    L = ["// (wpredict1) generated by tools/coop_predict.py fit: the tables of HULK_COOP_PREDICT=model (run/app/netplay.cpp",
-         "// predict_k; docs/multiplayer.md 30.7). Fitted on %s: the player's own pad" % desc,
-         "// input (sticks, analog buttons), no game content. Do not edit: regenerate.",
+    if a.tables_out:            # (HULK_COOP_PREDICT_TABLES: the same numbers for a test run, read at start)
+        with open(a.tables_out, "w") as f:
+            f.write("hulk-coop-predict 1 %d %d %d\n" % (NB, NAB, NCOEF))
+            for c in COMPS: f.write(" ".join(str(age(x)) for x in rel[c]) + "\n")
+            for row in C: f.write(" ".join("%.6f" % x for x in row) + "\n")
+        print("wrote", a.tables_out, "(" + desc + ")")
+        if not a.out: return
+    L = ["// (wpredict1, wpredict2) generated by tools/coop_predict.py fit: the tables of HULK_COOP_PREDICT=model",
+         "// (run/app/netplay.cpp predict_k; docs/multiplayer.md 30.7, 30.8). Fitted on %s:" % desc,
+         "// the player's own pad input as the game read it (sticks, analog buttons), no game content. Do not edit: regenerate.",
          "#pragma once",
          "static const unsigned kPmMinAge = %d;   // under this age the guess is the last known pad (`last`)" % MIN_AGE,
          "static const int kPmRunBuckets = %d;" % NB,
@@ -410,7 +839,9 @@ def cmd_fit(a):
           "static const int kPmAgeBuckets = %d;" % NAB,
           "static const unsigned kPmAgeEdges[%d] = {%s, 0xffffffffu};" % (NAB, ", ".join(str(e) for e in AGE_EDGES[:-1])),
           "// the left stick in use, by age bucket: sum C[i] * f_i, f = {s0, the means of the last 10/30/90 frames, s0 x run-length",
-          "// class 0-7 (floor log2(run + 1)), s0 x right trigger held, s0 x A held}, sticks in -1..1",
+          "// class 0-7 (floor log2(run + 1)), s0 x right trigger held, s0 x A held, the sticks of the 7 frames before}, sticks",
+          "// in -1..1",
+          "static const int kPmNCoef = %d;" % NCOEF,
           "static const float kPmC[%d][%d] = {" % (NAB, NCOEF)]
     for row in C:
         L.append("    {%s}," % ", ".join("%.6ff" % x for x in row))
@@ -419,7 +850,7 @@ def cmd_fit(a):
     print("wrote", a.out)
 
 def cmd_script(a):
-    P = load("play4")
+    P = load("play4log")
     items, cur, start = [], None, None
     def flush(end):
         if cur is not None and cur != (0, 0, 0): items.append("%d-%d:0/%x/%d/%d" % ((start, end) + cur))
@@ -481,20 +912,36 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sp = ap.add_subparsers(dest="cmd", required=True)
     e = sp.add_parser("eval")
-    e.add_argument("--data", default="play4", choices=("play4", "play3"))
+    e.add_argument("--data", default="play4log", choices=("play4log", "play4", "play3"))
     e.add_argument("--verbose", action="store_true")
     f = sp.add_parser("fit")
-    f.add_argument("--out", required=True)
+    f.add_argument("--out")
+    f.add_argument("--tables-out", help="the tables as HULK_COOP_PREDICT_TABLES reads them")
+    f.add_argument("--data", default="play4log,play3log")
     f.add_argument("--hold-out", type=int, choices=(0, 1))
+    f.add_argument("--chunk", help="K/N: hold out contiguous chunk K of N (+ the guard)")
+    i = sp.add_parser("ingest")
+    i.add_argument("state")
+    i.add_argument("--name", default="play4log")
     s = sp.add_parser("script")
     s.add_argument("frm", type=int)
     s.add_argument("to", type=int)
     s.add_argument("at", type=int)
+    c = sp.add_parser("cv")
+    c.add_argument("--state", help="a HULK_STATELOG stdout of a play4 replay (bot.c)")
+    c.add_argument("--folds", type=int, default=5)
+    c.add_argument("--data", default="play4log,play3log", help="ingested sessions, comma-joined")
+    c.add_argument("--train", help="fit only on these frames' session (cross-session: e.g. play4log of play4log,play3log)")
+    c.add_argument("--models", help="comma-separated names of MODELS (default all)")
+    c.add_argument("--lam", type=float, default=1.0)
+    c.add_argument("--stride", type=int, default=2)
+    c.add_argument("--per", action="store_true", help="per fold and per scenario")
+    c.add_argument("--per-h", type=int, default=60)
     g = sp.add_parser("gaps")
     g.add_argument("dirs", nargs="+")
     g.add_argument("--verbose", action="store_true")
     a = ap.parse_args()
-    {"eval": cmd_eval, "fit": cmd_fit, "script": cmd_script, "gaps": cmd_gaps}[a.cmd](a)
+    {"eval": cmd_eval, "fit": cmd_fit, "cv": cmd_cv, "ingest": cmd_ingest, "script": cmd_script, "gaps": cmd_gaps}[a.cmd](a)
 
 if __name__ == "__main__":
     main()

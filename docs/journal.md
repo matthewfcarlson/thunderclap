@@ -5222,3 +5222,25 @@ queue shots, the player's settings, TAA, 1280x960):
   sprint's timed pad script, not seen in three other runs. Metal look: c10m05 in developer co-op on 116360, paced,
   9,000 frames (116388): ok, the challenge's timer and HUD drawn, the guest made beside the host at its start (out of
   frame in the two challenge shots).
+
+## 2026-12-08 wpredict2: the learnt guess on the game's own pads, tested fairly; now the default
+
+- wpredict1's training pads were mistimed: spreading a recording's polls evenly over its frames keeps the pad changes
+  but not when they happen (play4's stick in use on 30% of frames instead of the 60% the game read; play3 "2.6%"
+  is really 30,000 in-play frames). A replay logger (bot.c `HULK_STATELOG`, host/input.c `ff_pad_seen`) now gives the
+  pads the game read and the Hulk's state per frame; `coop_predict.py ingest` turns it into the training data.
+- More inputs: the raw last 8 frames help a little and cost nothing (shipped); the Hulk's state (velocity in the camera
+  frame, airborne, enemies near) a little more (1.5% at 2 s, 3% at 5 s) but needs module-to-runner plumbing and cannot
+  be credited by scripted runs (not shipped); an MLP on everything is no better than linear. Nothing beats `last` in the
+  first second; the gain is from 2 s on.
+- Evaluation: every in-play frame a start, 5-fold blocked CV stratified by scenario labels, guards, block-bootstrap
+  intervals, per fold and scenario; target the Hulk's displacement through a camera-turned, per-scenario gain (a good
+  stand-in except in combat). In game: frame-denominated blackouts (`blackout=FRAME/Nf`) made paired runs repeatable
+  (`last` vs `last` -0.11 [-0.42, +0.21] over 48 gaps); 632 paired gaps on held-out play, tables fitted without it:
+  -3.79 [-5.22, -2.36] units of correction a gap over ten chunks (14%), every chunk better or even, a fully held-out
+  session -4.78 [-6.00, -3.65]; no deep rollbacks on lossy links; no DESYNC. Short gaps (12-45 frames, 184 pairs): no
+  added rollbacks, corrections -0.35 [-0.77, -0.00], but rollbacks 0.8 frames deeper (the stick guess starts at age 8);
+  offline a stick onset of 24-31 frames is better everywhere: the next step, untested in game.
+- `HULK_COOP_PREDICT=model` (parts 5: buttons and the left stick) is the default; `last` remains a knob. Untested: other
+  starting places (a play3-hosted set did not start), the right-stick rule, real (reacting) players.
+- docs/multiplayer.md 30.8.
