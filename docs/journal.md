@@ -4954,3 +4954,17 @@ queue shots, the player's settings, TAA, 1280x960):
   (115845: up from A gives 9, 7; down 9, A, C, E), coop:12000:2 keyboard (115846), coop:16000:3 with refused peers
   (115847), coop:8000:2 guest Leave Game menu (115848); tests/net/coop_loop.sh NEG=1 PASS (it had stopped linking:
   hulk_status_* stubs added); node net/worker/test/worker_test.mjs 170 passed.
+
+## 2026-12-07 wamenu1: menu bars run across the whole screen (Android report)
+
+- **Report.** On a 16:10 Android handheld (build cf40741/def5dad), the front end's Gameplay Options draws each row's
+  white lines, the green highlight bar and the title / Back outline from edge to edge.
+- **Finding: the game's own look, not a port bug.** The front end's bars and frame lines are models authored wider
+  than 4:3 and never clipped. The disc's own screens show it at 4:3 faithful too (Sound Options 115858, the main menu's
+  columns 115836; wwide1's Difficulty Selection crops). No pddi/runner code sets a scissor, and Metal draws the same
+  picture as the photos describe: 16:10 115840 / 115856 (handheld preset, Match Display, Screen Edges, Display HUD,
+  tighter text) / 115857, 16:9 115841, 4:3 115842 (app 115813 at cb297f2d2). Gameplay Options only has more rows, so
+  more stripes. The one wide-only detail: the title outline's top line steps 1-2 pixels ~10 game pixels outside the
+  4:3 edge (where two of the model's segments meet).
+- **Not checked.** Android emulator (the AVD under build/android/avd is gone, and the laptop's disk was at 18 GB, under
+  the 20 GB floor, so none was made) and Linux. No code change; scripted menu path in docs/wasm-port.md "The Android app".

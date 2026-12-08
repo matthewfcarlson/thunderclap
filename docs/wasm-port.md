@@ -1234,6 +1234,17 @@ Gamepad only (the user, 11-22: handhelds with built-in controls, which SDL sees 
   a resize before that): the frame is then placed by the aspect setting instead of stretched. bgfx takes SDL's
   `ANativeWindow` (`SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER`). Checked on the emulator: the front end and gameplay with
   Vulkan and with OpenGL ES 3.0 (`HULK_GFX_RENDERER=gles`), the movies with `apk --ffmpeg`, the chooser and SAF copy.
+- **Menu bars across the whole screen are the game's own look** (wamenu1, 2026-12-07; a report from a 16:10 handheld:
+  Gameplay Options' row lines, the green highlight bar and the title / Back outline run edge to edge through the
+  background). The front end's row bars and frame lines are authored wider than the 4:3 frame and are never clipped:
+  the disc's own screens at 4:3 faithful (Sound Options, the main menu's columns) run them to both edges too, and no
+  pddi/runner code sets a scissor, so no renderer can clip them differently. Metal shots of the same screens (macOS app,
+  cb297f2d2): 4:3 faithful 115842 / 115858, 16:9 115841, 16:10 115840 / 115856 (the handheld preset, Match Display,
+  Screen Edges, Display HUD, tighter text) / 115857 all show it. At wide aspects the title outline's top line has a
+  1-2 pixel step ~10 game pixels outside the 4:3 edge (two segments of the game's model). Scripted path to the front
+  end's Gameplay Options: `HULK_INPUT=300-305:10,500-505:0/2,600-605:4,700-705:0/1,800-805:2,900-905:2,1000-1005:2,
+  1100-1105:2,1200-1205:2,1300-1305:0/1` with `HULK_MOVIES=0` (START, B, left and A enter the Options column, five
+  downs, A; shown from ~1,450); Sound Options: left, A, two downs, A. Not seen on the emulator or a Linux build.
 - **Determinism across platforms.** play3 with `HULK_GFX_RENDERER=null` in the APK on the arm64 emulator writes
   checkpoint records byte-identical to the macOS app's from the same hulk.wasm (two modules: 60,243 and 60,244 frames in
   common, 0 differ; the
