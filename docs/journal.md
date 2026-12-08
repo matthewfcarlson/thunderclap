@@ -5142,3 +5142,31 @@ queue shots, the player's settings, TAA, 1280x960):
 - Checks: play3:30000 identical to HEAD (116191 vs 116171); views 0/1 identical (116192-116195); spreads 200-310 run to
   30,000 (116194-116206) and spread 250 from 15,000 / 38,000 (116207/116208); coop:12000:2 and coop-sprint:24000:3 with
   MISPREDICT=5 agree (116209/116210).
+
+## 2026-12-08 wslots1: 40 room slots for the world stream manager (scaled heaps)
+
+- CWorldStreamManager keeps rooms in 20 CMemoryPool slots inline at +0x48 (0x3c each), then the two district pools
+  (+0x4f8, keys +0x570); each room pool owns a dl heap (ids 21.., 0x25800 from the Room Heap 7). The port builds add 20
+  pools in a game-state array (`hulk_wsm_pools`, include/game/wsm_rooms.h) whose heaps take ids 46..65 in a game-state
+  extension of the 46-entry heap registry DAT_00527c60 (`hulk_heap_ext`, include/engine/heap_ext.h; the registry's seven
+  indexers and its init are the only readers, whole-XBE scan). The count comes from the Room Heap's size in the XBE heap
+  table at construction (0x00208210): 40 once stream.c has doubled the heaps (remastered or more than one local Hulk),
+  else 20. Every loop over the room pools (0x00204540, 0x00204e40, 0x002059d0, 0x002061e0, 0x00207580, 0x002071e0,
+  0x002088a0) goes through `hulk_wsm_nrooms()` / `hulk_wsm_room()` under `HULK_PORT_ABI`; MSVC and Wine code unchanged.
+- 0x002071e0 (the temp-memory release) keeps the original's limit over the first 20 rooms, so a game holding 20 or fewer
+  plays exactly as before: remastered single player is record-identical to HEAD (116307).
+- Checker view: duplicating a block's `for (...) {` line inside `#if/#else` made the view's decl parse lose callees
+  (FUN_00267090/FUN_00267110 dropped, "view changed"); macros that keep one `for` line keep the view (116250, 116336).
+- Memory: none new. 40 x 150 KiB room heaps fit the doubled Room Heap (6,046 of 6,100 KiB); room data in downtown peaks
+  at 95-97 KiB (mean 65-73).
+- Leash: from the location tables, a second Hulk's room and set fit at 400 units 85% of the time with 40 slots (49% with
+  20); the two district slots are now the limit (3-4 would give ~99%). A new measurement knob, `HULK_COOP_WALK=SPEED[:EVERY]`
+  (coop.c), walks the extras straight out: from 13,000 with 40 slots the second Hulk reached 400+ in 24 of 25 walks,
+  never put back (20 slots: 9 of 24, 17 put back; 116338); three Hulks 36 of 48, 12 put back (20 of 48, 37; 116339).
+  From 38,000 (small sets) no gain (116261). coop.c's leash is 400 with 40 slots (LEASH_WIDE), 300 otherwise; an online
+  host with Remastered Edition off keeps 20 slots (coop:12000:2 runs that way, 116330).
+- Checks: app 116303; play3:30000 identical to 116191 (116303); remastered play3 identical (116307); co-op from 13,000
+  identical (116308); views 0/1 identical (116309/116310) and with spread 210 (116311/116312); spreads 200-310, 350,
+  400, 600 from 13,000 to 30,000 and 250 from 15,000 / 38,000 clean, up to 32 slots held (116313-116329);
+  coop:12000:2 MISPREDICT=5 (116330), coop-sprint:24000:3 MISPREDICT=5 TAGS=1 (116331) and the session matrix (116332)
+  agree; walks with the real leash (116333/116334) and without it (116338/116339, three Hulks up to 40 slots); Metal look at downtown (116335); verify 116336.

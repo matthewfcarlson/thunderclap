@@ -12,6 +12,7 @@
 #define TREE_LOCAL_pure3d
 namespace fn_f49c50bb {} using namespace fn_f49c50bb;
 #include "engine/unknown.h"
+#include "engine/heap_ext.h"   // (wslots1) heap ids past 46 (port builds)
 
 // ---- declarations shared by the functions below
 namespace fn_f49c50bb {
@@ -390,7 +391,11 @@ extern "C" void FUN_00266db0(int a, int b) {
 // call sites push a constant (29: 0, 1, 6, ...; 0x8d4ec, 0x1e8e50, 0x20197a) or a register holding the current heap
 // (0x004cdbb0), a parameter or a field (42; 0x8d6c4, 0x1d09b6, 0x204807): HULK_RANGE(0, 45)
 extern "C" void* FUN_00266e00(int a HULK_RANGE(0, 45), int b) {
+    #if defined(HULK_PORT_ABI)
+    void* r = ((Item_266e00*)HULK_HEAP_SLOT(a)->allocator)->Get(b);   // (wslots1)
+#else
     void* r = ((Item_266e00*)DAT_00527c60[a].allocator)->Get(b);
+#endif
     if (!r && (*(Callback_266e00*)&DAT_00527f64))
         (*(Callback_266e00*)&DAT_00527f64)((*(int*)&DAT_00527f68), a, b, 1);
     return r;
@@ -401,7 +406,11 @@ extern "C" void* FUN_00266e00(int a HULK_RANGE(0, 45), int b) {
 // sym: _FUN_00266eb0
 // data: gCallback_266eb0 = DAT_00527f64, gContext = DAT_00527f68
 extern "C" void* FUN_00266eb0(int a, int b, int c) {
+    #if defined(HULK_PORT_ABI)
+    void* r = ((Entry_266eb0*)HULK_HEAP_SLOT(a)->allocator)->Get(b, c);   // (wslots1)
+#else
     void* r = ((Entry_266eb0*)DAT_00527c60[a].allocator)->Get(b, c);
+#endif
     if (r == 0 && (*(Callback_266eb0*)&DAT_00527f64))
         (*(Callback_266eb0*)&DAT_00527f64)((*(int*)&DAT_00527f68), a, b, c);
     return r;
@@ -414,7 +423,11 @@ extern "C" void* FUN_00266eb0(int a, int b, int c) {
 // call sites push 1 (0x201b78, 0x2adb8c) or a register holding a heap id the caller has (25; 0x267ef0, 0x269576,
 // 0x26d200): HULK_RANGE(0, 45)
 extern "C" int __cdecl FUN_00266f00(int a HULK_RANGE(0, 45), void* b) {
+    #if defined(HULK_PORT_ABI)
+    return ((C_266f00*)HULK_HEAP_SLOT(a)->allocator)->f4(b);   // (wslots1)
+#else
     return ((C_266f00*)DAT_00527c60[a].allocator)->f4(b);
+#endif
 }
 
 
@@ -424,14 +437,22 @@ extern "C" int __cdecl FUN_00266f00(int a HULK_RANGE(0, 45), void* b) {
 // 6 call sites: 0x26ffbf, 0x2704aa, 0x277681, 0x277715, 0x277752 (registers holding the caller's heap id) and
 // 0x2474e7 (one of them rejects negative ids first): HULK_RANGE(0, 45)
 extern "C" int FUN_00266f20(int index HULK_RANGE(0, 45), void* value) {
+    #if defined(HULK_PORT_ABI)
+    return ((Item_266f20*)HULK_HEAP_SLOT(index)->allocator)->g(value);   // (wslots1)
+#else
     return ((Item_266f20*)DAT_00527c60[index].allocator)->g(value);
+#endif
 }
 
 
 // 0x00266f40 FUN_00266f40 (14 B): matches/0x00266f40.cpp
 // sym: _FUN_00266f40
 extern "C" void* FUN_00266f40(int index) {
+    #if defined(HULK_PORT_ABI)
+    return HULK_HEAP_SLOT(index)->allocator;   // (wslots1)
+#else
     return DAT_00527c60[index].allocator;
+#endif
 }
 
 

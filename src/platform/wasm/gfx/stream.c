@@ -36,7 +36,10 @@
  * load is in flight no unload frees a district (the load's parent inventory). After a
  * transition the set is the entry's to-room's (the anchor +0x59c moves after it), and the entry's loads stop being ours:
  * a room an extra Hulk asked for first and the main actor's transition then loaded stayed ours, and the caps unloaded it
- * for good (no later transition of his loads it again while he stays in the sets that hold it). All of
+ * for good (no later transition of his loads it again while he stays in the sets that hold it). (wslots1) With the
+ * Room Heap scaled the manager has 40 room slots (the tree's game/wsm_rooms.h: slots 20.. and their heaps, ids 46..,
+ * outside the manager object), so CAP is the manager's count: a main actor's set (up to 19 rooms) and an extra
+ * Hulk's whole set fit together, and the two district slots bind first. All of
  * it reads game state only (the session's Hulks, their positions, the manager's tables): every peer does the same at
  * the same update. Knobs: HULK_COOP_STREAM=0 (no extra rooms: measurements), HULK_STREAM_LOG=1 (promotions, drops, put-backs; each location's sets and rooms on its first
  * pump), 2 (+ the occupancy every 300 updates). */
@@ -64,6 +67,9 @@ static uint32_t rd(uint32_t a) { return a ? *(uint32_t*)PTR(a) : 0; }
 static int16_t rs(uint32_t a) { return *(int16_t*)PTR(a); }
 static float rf(uint32_t a) { return *(float*)PTR(a); }
 static uint32_t A(const void* p) { return (uint32_t)(uintptr_t)p; }
+#define HEAP_EXT 20                     /* (wslots1) ids 46..65: the tree's hulk_heap_ext (engine/heap_ext.h) */
+extern uint8_t hulk_heap_ext[];
+static uint32_t heap_slot(uint32_t id) { return id < 46 ? HEAP_SLOTS + 16 * id : A(hulk_heap_ext) + 16 * (id - 46); }
 
 int hulk_wasm_heap_scale(void) { return g_heap_pct; }
 /* (wcoopsoak) whether the heaps were scaled for co-op, as game state: a guest that booted faithful (Remastered Off)
@@ -108,23 +114,23 @@ void ff_boot_image_loaded(void) {
 /* HULK_HEAP_LOG=N: every N updates each dl heap's live bytes, its peak, the break's high water and its size */
 static void heap_log(void) {
     static int every = -1;
-    static uint32_t hi_total[46], hi_brk[46];
+    static uint32_t hi_total[46 + HEAP_EXT], hi_brk[46 + HEAP_EXT];
     static int from = -1;
     if (every < 0) every = getenv("HULK_HEAP_LOG") ? atoi(getenv("HULK_HEAP_LOG")) : 0;
     if (every <= 0) return;
     if (from < 0) from = getenv("HULK_HEAP_LOG_FROM") ? atoi(getenv("HULK_HEAP_LOG_FROM")) : 0;   /* maxima from frame F */
-    for (uint32_t id = 0; id < 46 && (int)SIM->frame >= from; id++) {
-        uint32_t a = rd(HEAP_SLOTS + 16 * id);
+    for (uint32_t id = 0; id < 46 + HEAP_EXT && (int)SIM->frame >= from; id++) {
+        uint32_t a = rd(heap_slot(id));
         if (!a || rd(a) != DL_VFTABLE) continue;
         uint32_t t = rd(a + DL_TOTAL), b = rd(a + DL_BRK) - rd(a + DL_START);
         if (t > hi_total[id]) hi_total[id] = t;
         if (b > hi_brk[id]) hi_brk[id] = b;
     }
     if (SIM->frame % (uint32_t)every) return;
-    char line[2048];
+    char line[4096];
     int n = snprintf(line, sizeof line, "hulk: heaps f=%u (id: live/max live/max break/size KiB)", SIM->frame);
-    for (uint32_t id = 0; id < 46 && n < (int)sizeof line - 64; id++) {
-        uint32_t a = rd(HEAP_SLOTS + 16 * id);
+    for (uint32_t id = 0; id < 46 + HEAP_EXT && n < (int)sizeof line - 64; id++) {
+        uint32_t a = rd(heap_slot(id));
         if (!a || rd(a) != DL_VFTABLE) continue;
         n += snprintf(line + n, sizeof line - (size_t)n, " %u:%u/%u/%u/%u", id, rd(a + DL_TOTAL) >> 10,
                       hi_total[id] >> 10, hi_brk[id] >> 10, rd(a + DL_SIZE) >> 10);
@@ -135,7 +141,13 @@ static void heap_log(void) {
 /* ------------------------------------------------------------------------------------------------ streaming */
 #define MAXP 3
 #define NROOMS 0x400
-#define CAP 20                          /* the manager's room slots */
+/* (wslots1) the manager's room slots: 20, or up to 40 when the Room Heap was scaled (the tree's game/wsm_rooms.h: the
+ * count and slots 20.. are module game state, set by the constructor 0x00208210) */
+extern int32_t hulk_wsm_rooms;
+extern uint8_t hulk_wsm_pools[];
+#define CAP room_slots()
+static int room_slots(void) { return hulk_wsm_rooms > 20 && hulk_wsm_rooms <= 40 ? hulk_wsm_rooms : 20; }
+int hulk_wasm_stream_room_slots(void) { return room_slots(); }
 #define MAIN_UNRES 15                   /* (wfall1) the detector's updates */
 #define STRAY 45                        /* updates an extra Hulk's room may be away before he is put back */
 #define REG_PTR 0x004e231cu             /* 0x001c3d90's object: +4 the rooms (+0x28 last index, +0x2c the array) */
@@ -291,11 +303,14 @@ static int has(const int32_t* v, int n, int32_t x) {
  * completion 0x00207410 and the unload 0x00207080 look it up by 0x00204540), or -1 */
 #define SLOT_SIZE 0x3c
 #define M_NAME 0x24                     /* char[0x20]: the location's room prefix */
+static uint32_t room_slot(uint32_t m, uint32_t i) {   /* (wslots1) room slot i's pool */
+    return i < 20 ? m + M_SLOTS + SLOT_SIZE * i : A(hulk_wsm_pools) + SLOT_SIZE * (i - 20);
+}
 static int slot_of(uint32_t m, int id) {
     char name[64];
     snprintf(name, sizeof name, "%.31s_r%03d", (const char*)PTR(m + M_NAME), id);
-    for (uint32_t i = 0; i < CAP; i++) {
-        uint32_t s = m + M_SLOTS + SLOT_SIZE * i;
+    for (uint32_t i = 0; i < (uint32_t)CAP; i++) {
+        uint32_t s = room_slot(m, i);
         if (*(uint8_t*)PTR(s + 4) && !strncmp((const char*)PTR(s + 5), name, 0x33)) return (int)i;
     }
     return -1;
@@ -528,9 +543,9 @@ static void stream_apply(uint32_t m, int after_delta, int to_room) {
             int id = r.ids[i];
             s1 += st[id] == 1, s2 += st[id] == 2, s3 += st[id] == 3, so += g_sm.ours[id] != 0;
         }
-        for (int i = 0; i < 20; i++) slots += *(uint8_t*)PTR(m + M_SLOTS + 0x3c * (uint32_t)i + 4) != 0;
+        for (int i = 0; i < CAP; i++) slots += *(uint8_t*)PTR(room_slot(m, (uint32_t)i) + 4) != 0;
         fprintf(stderr, "wsm: frame %u: main room %d (set %d), extras %d %d; resident %d wanted %d unwanted %d ours %d; "
-                "slots %d; districts %d %d\n", SIM->frame, rm, nm, rk[1], rk[2], s1, s2, s3, so, slots,
+                "slots %d/%d; districts %d %d\n", SIM->frame, rm, nm, rk[1], rk[2], s1, s2, s3, so, slots, CAP,
                 (int)rd(m + M_DISTRICTS), (int)rd(m + M_DISTRICTS + 4));
     }
 }
@@ -580,7 +595,7 @@ void ffh_hulk_app_stream_load(uint32_t ecx, uint32_t edx, void* st, void* rb) {
         int32_t d = r.rec[id] ? rs(r.rec[id] + R_DISTRICT) : 0;
         int district_resident = r.rec[id] && ((int32_t)rd(ecx + M_DISTRICTS) == d || (int32_t)rd(ecx + M_DISTRICTS + 4) == d);
         int free_room = 0;
-        for (uint32_t i = 0; i < CAP; i++) free_room += *(uint8_t*)PTR(ecx + M_SLOTS + SLOT_SIZE * i + 4) == 0;
+        for (uint32_t i = 0; i < (uint32_t)CAP; i++) free_room += *(uint8_t*)PTR(room_slot(ecx, i) + 4) == 0;
         if (district_resident && !free_room) {
             static uint32_t last = ~0u;                         /* (log only: the first update of each wait) */
             if (SIM->frame != last && SIM->frame != last + 1)

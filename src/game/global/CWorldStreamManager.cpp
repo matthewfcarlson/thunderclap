@@ -25,6 +25,16 @@ namespace fn_f49dcb8d { extern "C" char DAT_00425b20[]; }   // (x64t6) the game 
 #include "game/global.h"
 #include "decls/managers.h"
 #include "game/script_bind.h"
+#include "game/wsm_rooms.h"   // (wslots1) room slots past 20 (port builds)
+// (wslots1) the room slots a walk visits and room slot i of a view that starts at a pool's state byte: the original's
+// 20 inline pools on the 32-bit builds, every room slot on the port builds (game/wsm_rooms.h)
+#if defined(HULK_PORT_ABI)
+#define HULK_WSM_NROOMS hulk_wsm_nrooms()
+#define HULK_WSM_ROOM(a, i) (*hulk_wsm_room(a, i, sizeof(void*)))
+#else
+#define HULK_WSM_NROOMS 20
+#define HULK_WSM_ROOM(a, i) (a[i])
+#endif
 // (gfx7, C16) The views of CWorldStreamManager (decls/managers.h HulkWorldStreamManager) and of its pools
 // (HulkWorldMemoryPool) below place their words by the record's offsets: the 32-bit layout is the one they had, and
 // natively the words follow the record's pointer words. HULK_WSM / HULK_WMP give a word's offset in the manager / a
@@ -1262,12 +1272,22 @@ namespace fn_f49dcb8d {
 // STATUS: equivalent (tools/equiv.py level 3: 3020 inputs, branch coverage 28/28)
 // FUN_00204540 @ 0x00204540
 Entry_204540* Registry_204540::FUN_00204540(const char* name) {
+#if defined(HULK_PORT_ABI)
+    for (int i = 0; i < hulk_wsm_nrooms(); ++i) {   // (wslots1) every room slot
+        Entry_204540* e = hulk_wsm_room(primary, i, 0);
+        const unsigned char* a = (const unsigned char*)name;
+        const unsigned char* b = (const unsigned char*)e->name;
+        while (*a == *b && *a) { ++a; ++b; }
+        if (*a == *b && e->active != 0) return e;
+    }
+#else
     for (int i = 0; i < 20; ++i) {
         const unsigned char* a = (const unsigned char*)name;
         const unsigned char* b = (const unsigned char*)primary[i].name;
         while (*a == *b && *a) { ++a; ++b; }
         if (*a == *b && primary[i].active != 0) return &primary[i];
     }
+#endif
     for (int j = 0; j < 2; ++j) {
         const unsigned char* a = (const unsigned char*)name;
         const unsigned char* b = (const unsigned char*)secondary[j].name;
@@ -1619,6 +1639,10 @@ void Obj_204e40::run() {
         int old = switchState_00266da0(7);
         for (int i = 0; i < 20; i++)
             items[i].init_002047c0("room data", id++, 0x25800, 7);
+#if defined(HULK_PORT_ABI)
+        for (int i = 20; i < hulk_wsm_nrooms(); i++)   // (wslots1) the slots past 20: heap ids 46.. (engine/heap_ext.h)
+            hulk_wsm_room(items, i, 0)->init_002047c0("room data", 46 + (i - 20), 0x25800, 7);
+#endif
         switchState_00266da0(old);
     }
 }
@@ -2323,8 +2347,8 @@ void Object_205910::target() {
 // FUN_002059d0 @ 0x002059d0
 void Object::cleanup() {
  if ((*(unsigned char*)&DAT_004c91d8)) {
-  for (int i=0;i<20;++i) {
-   Entry_2059d0& e=entries[i];
+  for (int i=0;i<HULK_WSM_NROOMS;++i) {   // (wslots1) every room slot
+   Entry_2059d0& e=HULK_WSM_ROOM(entries,i);
    if(e.handle) {e.handle->FUN_00263e90(); e.handle=0;}
    if(e.resource) FUN_00267110(e.id);
    if(e.resource) {e.resource->release(); e.resource=0;}
@@ -2922,6 +2946,10 @@ void Target_2061e0::Dtor() throw() {
         --p;
         p->Fini();
     }
+#if defined(HULK_PORT_ABI)
+    for (int i = hulk_wsm_nrooms(); i > 0x14; --i)   // (wslots1) the room slots past 20, last first
+        hulk_wsm_room(a, i - 1, 0)->Fini();
+#endif
     p = a + 0x14;
     for (int i = 0x14; i; --i) {
         --p;
@@ -3259,6 +3287,15 @@ void Mixer::FUN_002071e0(int n)
     }
 
     int limit = 0x14 - n;
+#if defined(HULK_PORT_ABI)
+    // (wslots1) the original's rule for the original's 20 room slots (a game that holds no more unloads exactly what
+    // it did: the extra slots never change single-player play); rooms held past 20 (a co-op Hulk's, game/wsm_rooms.h)
+    // stay, so the temp memory still takes n slots' worth and at most n wanted rooms go (ids/vals[20] as the original's)
+    if (used > 0x14)
+        limit += used - 0x14;
+    if (limit > hulk_wsm_nrooms() - n)
+        limit = hulk_wsm_nrooms() - n;
+#endif
     if (used > limit) {
         int k = used - limit;
         do {
@@ -3275,8 +3312,8 @@ void Mixer::FUN_002071e0(int n)
     }
 
     if ((*(unsigned char*)&DAT_004c91d8)) {
-        for (int i = 0; i < 20; ++i) {
-            Slot_2071e0 *s = &slots[i];
+        for (int i = 0; i < HULK_WSM_NROOMS; ++i) {   // (wslots1) every room slot
+            Slot_2071e0 *s = &HULK_WSM_ROOM(slots, i);
             if (s->used)
                 continue;
             if (s->handle != 0) {
@@ -4061,8 +4098,33 @@ CWorldStreamManager::CWorldStreamManager()
         f570 = 0;
         f574 = 0;
     }
+#if defined(HULK_PORT_ABI)
+    // (wslots1) the room slots the Room Heap (heap 7, scaled at boot) holds in the original's ratio, and the pools
+    // past 20 built as the inline ones are (CMemoryPool's constructor)
+    {
+        unsigned int room_heap = ((const unsigned int*)&DAT_00400520)[7 * 3 + 1];
+        unsigned int n = (unsigned int)(20ull * room_heap / 0x2fa800u);
+        hulk_wsm_rooms = n < 20 ? 20 : n > HULK_WSM_ROOMS_MAX ? HULK_WSM_ROOMS_MAX : (int)n;
+        for (int i = 0; i < HULK_WSM_ROOMS_MAX - 20; i++) {
+            HulkWorldMemoryPool* q = &hulk_wsm_pools[i];
+            q->vftable = (void*)DAT_00425b20;
+            q->state = 0;
+            q->name[0] = 0;
+            q->id = 0;
+            q->context = 0;
+            q->resource = 0;
+            q->config = 0x80;
+            q->helper = 0;
+        }
+    }
+#endif
 }
 } // namespace fn_00208210
+#if defined(HULK_PORT_ABI)
+// (wslots1) game/wsm_rooms.h: module game state (wasm_port.py's hulk_game_state section)
+extern "C" int hulk_wsm_rooms = 0;
+extern "C" HulkWorldMemoryPool hulk_wsm_pools[HULK_WSM_ROOMS_MAX - 20] = {};
+#endif
 #undef DAT_004dd6ec
 #undef DAT_004dd700
 #undef DAT_0052c2a8
@@ -4101,8 +4163,8 @@ namespace fn_f49dcb8d {
 void Pool_2088a0::FUN_002088a0() {
     FUN_00207e80();
     if ((*(char*)&DAT_004c91d8) != 0) {
-        for (int i = 0; i < 20; i++) {
-            Slot_2088a0 *s = &slots[i];
+        for (int i = 0; i < HULK_WSM_NROOMS; i++) {   // (wslots1) every room slot
+            Slot_2088a0 *s = &HULK_WSM_ROOM(slots, i);
             if (s->buffer != 0) {
                 s->buffer->FUN_00263e90();
                 s->buffer = 0;

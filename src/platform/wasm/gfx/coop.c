@@ -59,7 +59,7 @@
  * Knobs: HULK_COOP_VIEW=k (the local view at start), HULK_COOP_LOG=1 (spawns, downs, respawns, leashes; 2: every 30
  * updates each player's place). Measurements only (wstream1): HULK_COOP_FROM=F (the developer's Hulks from frame F,
  * e.g. inside a replay of play3), HULK_COOP_SPREAD=D[:EVERY] (the extras put D units out every EVERY updates),
- * HULK_COOP_LEASH=U. */
+ * HULK_COOP_LEASH=U, HULK_COOP_WALK=SPEED[:EVERY] (wslots1: the extras walked straight out). */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -74,12 +74,15 @@
 #define SIDE 2.5f                       /* units to the main actor's side per player at a spawn */
 #define BEHIND 5.0f                     /* units behind the main actor at a respawn */
 #define LEASH 300.0f                    /* farther from the main actor than this: put back beside him (wstream1; 80 at
-                                           * first, 200 after the user's 11-24 note). Downtown night (128 rooms, room
-                                           * sets of 5..19 of the 20 room slots): within 300 units an extra Hulk stands
-                                           * in the main actor's own resident set or in rooms stream.c can add (95% of
-                                           * placements, 99.9% at 250; teleport runs at 250 and 300: every target room
-                                           * resident); at 400 the slots run out (16 of 70 placements in rooms that were
-                                           * not resident, 6 put back). docs/multiplayer.md 19 */
+                                           * first, 200 after the user's 11-24 note): with the original's 20 room slots
+                                           * (a session whose heaps are not scaled) */
+#define LEASH_WIDE 400.0f               /* (wslots1) With 40 room slots (remastered heaps; stream.c) an extra Hulk's
+                                           * room and whole set fit beside the main actor's at 400 units 85% of the time
+                                           * (two Hulks; 49% with 20 slots; three Hulks 63%, 24% with 20), the two
+                                           * district slots binding the rest; walked straight out in the city from
+                                           * 13,000 an extra reached 400+ in 24 of 25 walks and was never put back (20
+                                           * slots: 9 of 24, 17 put back); three Hulks 36 of 48, 12 put back (20 of 48,
+                                           * 37). From 38,000 (small sets) no gain. docs/multiplayer.md 19 */
 #define SOFT_FRAC 0.8f                  /* (wguest1) from this share of the leash an extra Hulk is drawn back, not snapped */
 #define SOFT_STEP 1.2f                  /* units an update at the leash itself (the Hulk runs at about 0.6) */
 #define HD_WINDOW 20.0f                 /* (wguest1) seconds a downed host can be revived; then the original's death runs */
@@ -146,14 +149,15 @@ static int coop_n(void) {
 }
 int hulk_wasm_stream_room_state(const float pos[3], int* room);
 int hulk_wasm_stream_put_back(int k);   /* stream.c (wstream1): player k's room could not be kept resident */
-/* the leash (HULK_COOP_LEASH=U overrides it: measurements only) */
+int hulk_wasm_stream_room_slots(void);   /* stream.c (wslots1): the manager's room slots (game state) */
+/* the leash: LEASH_WIDE with 40 room slots, else LEASH (HULK_COOP_LEASH=U overrides it: measurements only) */
 static float leash_units(void) {
     static float l = -1;
     if (l < 0) {
         const char* e = getenv("HULK_COOP_LEASH");
-        l = e && atof(e) > 10 ? (float)atof(e) : LEASH;
+        l = e && atof(e) > 10 ? (float)atof(e) : 0;
     }
-    return l;
+    return l > 0 ? l : hulk_wasm_stream_room_slots() >= 40 ? LEASH_WIDE : LEASH;
 }
 static int g_view;                      /* the local view (host state, never game state) */
 static int log_level(void) {
@@ -659,6 +663,47 @@ static void spread_test(int k, uint32_t ch, const float p0[3], int ok) {
     }
 }
 
+/* (wslots1) HULK_COOP_WALK=SPEED[:EVERY] (measurements only): every EVERY updates (600) player k starts again beside the
+ * main actor and is then moved SPEED units an update straight away from him, each player in another direction, turning
+ * a little each time: how far an extra Hulk gets before the rooms ahead are not resident and he is held at their edge
+ * (the streaming's reach). Each walk's end logs the farthest distance he reached and the updates he was held */
+static void walk_test(int k, uint32_t ch, const float p0[3], int ok) {
+    static float speed = -1;
+    static int every = 600;
+    static float dir[MAXP][2], far_[MAXP], last[MAXP][3];
+    static int held[MAXP], started[MAXP];
+    if (speed < 0) {
+        const char* e = getenv("HULK_COOP_WALK");
+        speed = e ? (float)atof(e) : 0;
+        const char* c = e ? strchr(e, ':') : 0;
+        if (c && atoi(c + 1) > 0) every = atoi(c + 1);
+    }
+    if (!(speed > 0) || !ok) return;
+    float pk[3];
+    if (!actor_pos(ch, pk)) return;
+    if (SIM->frame % (uint32_t)every == 0) {
+        if (started[k])
+            hulk_coop_logf("hulk: coop: frame %u: player %d walk end: reached %.1f, held %d of %d updates\n", SIM->frame, k,
+                           (double)far_[k], held[k], every);
+        float a = (float)k * 2.0943951f + (float)(SIM->frame / (uint32_t)every) * 0.7f;
+        dir[k][0] = sinf(a), dir[k][1] = cosf(a);
+        float pos[3] = {p0[0] + 3.0f * dir[k][0], p0[1] + 1.0f, p0[2] + 3.0f * dir[k][1]};
+        ff_call_this(FN_SET_POS, ch, 1, A(pos));
+        far_[k] = 0, held[k] = 0, started[k] = 1;
+        memcpy(last[k], pos, sizeof pos);
+        return;
+    }
+    if (!started[k]) return;
+    float dx = pk[0] - p0[0], dz = pk[2] - p0[2], d = sqrtf(dx * dx + dz * dz);
+    if (d > far_[k]) far_[k] = d;
+    float mx = pk[0] - last[k][0], mz = pk[2] - last[k][2];
+    held[k] += mx * mx + mz * mz < 0.25f * speed * speed;     /* (moved less than half a step: held) */
+    float pos[3] = {pk[0] + speed * dir[k][0], pk[1] + 0.2f, pk[2] + speed * dir[k][1]};
+    ff_call_this(FN_SET_POS, ch, 1, A(pos));
+    wf(ch + CH_VELOCITY, 0), wf(ch + CH_VELOCITY + 4, 0), wf(ch + CH_VELOCITY + 8, 0);
+    memcpy(last[k], pk, sizeof pk);
+}
+
 /* (wnet2) Hulk k's player has left the session: the game removes his actor (as a script's am_KillActorByName) */
 static void remove_player(int k) {
     player* p = &g_co.p[k];
@@ -1025,6 +1070,7 @@ static void players_update(float dt) {
             else leash_soft(k, ch, pk, dx, dz, leash);
         }
         spread_test(k, ch, p0, have0 && in_play);
+        walk_test(k, ch, p0, have0 && in_play);
         update_camera(k, ch, dt);
         if (log_level() >= 2 && SIM->frame % 30 == 0 && actor_pos(ch, pk))
             hulk_coop_logf("hulk: coop: frame %u: player %d at (%.1f, %.1f, %.1f) health %.0f (host %.0f) yaw %.2f slot %d\n",

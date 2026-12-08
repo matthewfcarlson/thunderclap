@@ -10,6 +10,7 @@
 #include "decls/data/game/unknown.h"
 #include "gen/owners.h"
 #include "decls/content_load.h"   // (recs1) ContentLoadArgs
+#include "game/wsm_rooms.h"   // (wslots1) room slots past 20 (port builds)
 #define TREE_TU_BEGIN namespace fn_f43ea553 {
 #define TREE_TU_END }
 #define TREE_LOCAL_CCollisionTrack
@@ -1077,9 +1078,16 @@ bool MapLoader::FUN_00207580(int a1, bool a2)
             _sprintf(f.name, "%s_r%03d", str2, a1);
             if ((*(char*)&DAT_004c91d8) != 0) {
                 int s = 0;
+#if defined(HULK_PORT_ABI)
+                int nr = hulk_wsm_nrooms();   // (wslots1) every room slot
+                while (s < nr && hulk_wsm_room(slots, s, 0)->used != 0)
+                    s++;
+                slot = s < nr ? (char *)hulk_wsm_room(slots, s, 0) : 0;
+#else
                 while (s < 0x14 && slots[s].used != 0)
                     s++;
                 slot = s < 0x14 ? (char *)&slots[s] : 0;
+#endif
                 char *d = slot + 5;
                 char *src = f.name;
                 char c;

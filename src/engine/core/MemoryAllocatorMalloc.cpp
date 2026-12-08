@@ -5,6 +5,7 @@
 #include "decls/data/engine/unknown.h"
 #include "decls/data/records.h"
 #include "gen/core.h"
+#include "engine/heap_ext.h"   // (wslots1) heap ids past 46 (port builds)
 #define TREE_TU_BEGIN namespace fn_f03133a3 {
 #define TREE_TU_END }
 #define TREE_LOCAL_CSPHulkProp
@@ -98,13 +99,25 @@ extern "C" void FUN_00267090(void* ptr) {
 
 // 0x002670b0 FUN_002670b0 (81 B): matches/0x002670b0.cpp
 // sym: _FUN_002670b0
+#if defined(HULK_PORT_ABI)
+// (wslots1) the extension's slots (ids 46..; engine/heap_ext.h): module game state
+extern "C" MemoryHeapSlot hulk_heap_ext[HULK_HEAP_EXT] = {};
+#endif
 extern "C" void FUN_002670b0(int a, int b, Obj_2670b0* obj) {
+#if defined(HULK_PORT_ABI)
+    MemoryHeapSlot* dest = HULK_HEAP_SLOT(a);   // (wslots1)
+#else
     MemoryHeapSlot* dest = &DAT_00527c60[a];
+#endif
     MemoryHeapSlot* list;
     if (b == 45)
         list = &DAT_00527f40;
     else {
+#if defined(HULK_PORT_ABI)
+        list = HULK_HEAP_SLOT(b);
+#else
         list = &DAT_00527c60[b];
+#endif
         if (list->parent == 0)
             list = &DAT_00527f40;
     }
@@ -122,7 +135,11 @@ extern "C" void FUN_002670b0(int a, int b, Obj_2670b0* obj) {
 // STATUS: equivalent (tools/equiv.py level 3: 3009 inputs, branch coverage 7/8, incomplete)
 // FUN_00267110 @ 0x00267110
 extern "C" void __cdecl FUN_00267110(unsigned int index) {
+#if defined(HULK_PORT_ABI)
+    MemoryHeapSlot* entry = HULK_HEAP_SLOT(index);   // (wslots1)
+#else
     MemoryHeapSlot* entry = &DAT_00527c60[index];
+#endif
     MemoryHeapSlot* list = entry->parent;
     MemoryHeapSlot* current = list->child;
     MemoryHeapSlot* previous = 0;

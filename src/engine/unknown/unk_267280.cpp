@@ -11,6 +11,7 @@
 #define TREE_LOCAL_pure3d
 namespace fn_fccd9b35 {} using namespace fn_fccd9b35;
 #include "engine/unknown.h"
+#include "engine/heap_ext.h"   // (wslots1) heap ids past 46 (port builds)
 
 // ---- declarations shared by the functions below
 namespace fn_fccd9b35 {
@@ -57,6 +58,14 @@ extern "C" void FUN_00267280() {
         e->allocator = (void*)&DAT_00527f50;
         i += sizeof(MemoryHeapSlot);
     } while (i < 46 * sizeof(MemoryHeapSlot));
+#if defined(HULK_PORT_ABI)
+    for (int k = 0; k < HULK_HEAP_EXT; k++) {   // (wslots1) the extension's ids as the registry's
+        hulk_heap_ext[k].child = 0;
+        hulk_heap_ext[k].parent = 0;
+        hulk_heap_ext[k].next = 0;
+        hulk_heap_ext[k].allocator = (void*)&DAT_00527f50;
+    }
+#endif
     FUN_00270370();
 }
 

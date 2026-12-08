@@ -870,7 +870,7 @@ the host's story with no saves of their own. wcoop1 builds the game side in one 
   the actor manager's main-actor word holds that Hulk while the original runs. Built, not yet seen working (the tutorial
   has no enemies).
 - **Leash and falls.** A player more than 300 units (horizontally; 80 at first, the user found it too short, 11-24; 200,
-  then 300 with streaming, section 19) from the main actor, or below y = -45, is put back 5
+  then 300 with streaming, section 19; 400 with the 40 room slots of scaled heaps, wslots1) from the main actor, or below y = -45, is put back 5
   units behind him. Streaming then never has to hold rooms far from the main actor (the game loads rooms to ~390 units
   around the camera); no second focus point is needed while the leash holds.
 - **Down and respawn (first version of 8.2).** An extra Hulk whose life state leaves 0 is down (the engine removes him
@@ -1332,8 +1332,23 @@ table's entry (from, to) (+0x58c, 0x56-byte entries: two lists of up to 20 room 
 through 0x00207a00 and sets the request (+0x590); while a request is set the pump loads the nearest wanted room (one at
 a time, asynchronously, +0xaec), then unloads the farthest unwanted ones. Rooms live in 20 fixed slots (+0x48) and two
 district slots (+0x570); a load with no free slot writes through a null slot. Downtown night has 128 rooms and sets of
-5..19 rooms (mean 13): the main actor alone holds 16..19 of the 20 slots in the city. More slots would need a larger
-manager object and Room Heap and new room-data heaps; this lane keeps the 20.
+5..19 rooms (mean 13): the main actor alone holds 16..19 of the 20 slots in the city.
+
+**40 room slots when the heaps are scaled (wslots1, 2026-12-08).** The port builds (`HULK_PORT_ABI`) give the manager 20
+more room slots in a game-state array, `hulk_wsm_pools[20]` (include/game/wsm_rooms.h), with their own room-data heaps,
+ids 46..65 in a game-state extension of the heap registry (`hulk_heap_ext`, include/engine/heap_ext.h; every indexer of
+DAT_00527c60 goes through `HULK_HEAP_SLOT`: 0x266e00, 0x266eb0, 0x266f00, 0x266f20, 0x266f40, 0x2670b0, 0x267110, init in
+0x267280). The constructor 0x00208210 sets `hulk_wsm_rooms` from the Room Heap's size in the XBE heap table (heap 7,
+0x2fa800 = 20 x 0x25800 + 50 KiB): 20 at the original's size, 40 when stream.c has doubled it (remastered, or more than
+one local Hulk). The loops over the room pools (0x00204540 lookup, 0x00204e40 heap set-up, 0x002059d0, 0x002061e0,
+0x00207580 find-free, 0x002071e0, 0x002088a0) take `hulk_wsm_nrooms()` and `hulk_wsm_room(i)`; the district slots stay
+where they are (+0x4f8, keys +0x570). The temp-memory release 0x002071e0 keeps the original's rule over the first 20
+rooms (it unloads exactly what the original does while the game holds 20 or fewer), so a single-player remastered game
+plays as before: the extra slots only take co-op Hulks' rooms. No new memory: the 20 extra 150 KiB room heaps come from
+the already doubled Room Heap (6,046 of 6,100 KiB held with 40 heaps); a room's data in downtown peaks at 95-97 KiB of its
+150 KiB (mean 65-73). The extension's own globals are ~1.5 KB. stream.c's cap follows `hulk_wsm_rooms` (`room_slots()`,
+`room_slot(m, i)`); wstream3's rules stand (no load without a free slot, no district freed under a load in flight, the
+safety net). Faithful builds (heaps unscaled) keep 20 and the original's code paths.
 
 gfx/stream.c makes each living extra Hulk's room and then his set (nearest first) wanted as well, while the rooms
 that are or will be resident stay within 20 and two districts; rooms only an extra wants are recorded in game state
@@ -1355,6 +1370,18 @@ main actor his room is in the main actor's set 98.8% of the time and his room pl
 99.9%; at 300, 84.8% and 95.3%; at 400, 21% and 69% (the slots run out). Test runs put the extras 250, 300, 400 and 600
 units out every 10 s for ~14,000 frames: at 250 and 300 every target room was already resident; at 400, 16 of 70
 placements landed in rooms that were not, and 6 Hulks had to be put back; at 600, 27 and 14.
+
+**The leash with 40 slots: 400 units (wslots1).** From the same tables, an extra Hulk's room and whole set fit beside
+the main actor's within 250 / 300 / 400 / 600 units 95 / 93 / 85 / 72% of the time with 40 slots (62 / 60 / 49 / 40% with
+20; peak use 37 slots); three Hulks 83 / 80 / 63 / 41% (39 / 34 / 24 / 15% with 20). With three or four district slots it would be ~99% to 400: the two
+district slots are now the binding limit. In the city (play3 from 13,000, the extra walked straight out 0.8 units an
+update for 600 updates, `HULK_COOP_WALK`, leash off), with 40 slots he reached 400+ units in 24 of 25 walks and was never
+put back (20 slots: 9 of 24, 17 stream put-backs; 116338); three Hulks 36 of 48 walks, 12 put back (20 slots: 20 of 48,
+37; 116339; all 40 slots held at the peak). The evidence is mixed elsewhere: from 38,000, where the main actor's sets are
+small, the walks showed no gain (median 386 against 388 units, 5 against 6 walks past 400; 116261), and teleport
+spreads of 250-600 there differed little (at 400, one placement in a non-resident room in both builds). coop.c's leash
+is `LEASH_WIDE` 400 when the manager has 40 slots and stays 300 otherwise (a session whose heaps are not scaled: an
+online host with Remastered Edition off keeps 20 slots).
 
 **Tests.** play3 to 60,000 frames with co-op off, against HEAD's app: identical records (job 112134). Measurements:
 jobs 112105-112111, 112126-112131 (`HULK_COOP_FROM=38000`, `HULK_COOP_SPREAD`, `HULK_COOP_LEASH=3000`,
@@ -2159,6 +2186,9 @@ with `HULK_COOP_MISPREDICT=5`, also spread 250 (116101/116102, 116116/116117, 11
   throughout; with `HULK_COOP_LOG=1` (the new ground queries live) and with spread 250 no desync either
   (116101/116102, 116127/116128), though with the log on the harness counts 0 hashes and fails its verdict, as it does
   on HEAD (116114).
+- **More room slots (wslots1).** With scaled heaps the manager has 40 room slots (section 19 "Streaming"), so the
+  evictions under slot pressure that led to wstream3's holes in the main actor's set are much rarer: in the walk test
+  from 13,000 the second Hulk was never put back by the streaming (17 times with 20 slots; 116338).
 - **Next, for the fall:** a field log or co-op report with the floor lines from a build with wstream3's rules; failing
   that, the report could carry each Hulk's place, room and room state and the ground query's hit every few seconds.
 
