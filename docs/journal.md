@@ -4909,3 +4909,19 @@ queue shots, the player's settings, TAA, 1280x960):
 - Lesson: `HULK_SETTINGS=remastered=1,quality_preset=4` changes the game (play3 diverges at frame 2160 and stays in the
   desert): pin the renderer rows only. A queue shot's path is capped at 300 characters, and the test name carries the
   shot list: name long ones (`--test NAME=metal:...`), or no shot is written.
+
+## 2026-12-07 wcam1: a guest's picture moved with the host's camera
+
+- Report (online co-op, Android guest, cf40741): the guest's camera moved a lot while the host moved and the guest stood
+  still. Measured before fixing (`HULK_COOP_CAMLOG=1`, coop-sprint with the guest's pad idle): the guest's picture was
+  the host's game camera carried to the guest's Hulk, so the host camera's re-framing (horizontal offset 0.15-13.8
+  units, height -8..+22, pitch over the whole range), its shake and traversal.c's sprint pull-back and wider field of
+  view all reached the guest; 0.08 units of camera motion against his Hulk per picture while the host ran, 0.01 while
+  he stood. Rollback was ruled out: with spoilt predictions and a lossy shim, pictures right after a rollback moved less
+  than the others (115798, 115800).
+- Fix (coop.c `picture_camera`, picture only): his own framing at the game camera's resting values (measured), a smoothed
+  look point, right-stick tilt; the pull-back taken out of the local view; the ground clear kept. 0.003 units a picture
+  in the same sprint (115803). The simulation's inputs are unchanged (sticks by `player_camera(k, 0)`, the multi-Hulk
+  visibility rules by `player_camera(k, 1)`): play3:30000 records identical to control 115802 (gate 0, 115804);
+  coop:9000:2, coop-sprint:9000:2 and coop-sprint:12000:3 with every tag agreeing (115803, 115805); Metal shots of the
+  guest with the host sprinting, new against `HULK_COOP_PICCAM=0` (115806, 115807). docs/multiplayer.md §17.

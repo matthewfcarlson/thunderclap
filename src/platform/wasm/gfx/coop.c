@@ -43,8 +43,8 @@
  * scripts' known-player positions) still mean the main actor.
  *
  * The local view (picture only): from the render function 0x001c3e10's entry (camera.c's hook) to World::Render's end
- * (draw_distance.c's), with the local view on player k > 0, the logic view's matrix is player k's camera (the game
- * camera's framing of the main actor, turned to k's yaw and moved to k); the view's 0x7c bytes are put back exactly as
+ * (draw_distance.c's), with the local view on player k > 0, the logic view's matrix is player k's picture camera (his
+ * yaw, a framing of his own: picture_camera, wcam1); the view's 0x7c bytes are put back exactly as
  * the update left them then (before the next GameClock::Update and its checkpoint), and again at the frame's end and
  * before the next update, so the
  * simulation, the checkpoint records and the snapshots see the game camera only. With co-op on the save and restore
@@ -370,8 +370,79 @@ static int player_camera(int k, float out[16], int pos) {
     return 1;
 }
 
-/* (wfloor2) the local view's camera clear of the ground. The picture camera of player k > 0 is the game camera's framing
- * of the main actor carried to his Hulk and turned to his yaw (player_camera); the game camera avoids the geometry
+/* (wcam1) player k's PICTURE camera (the local view, the audio listener; host state, never the simulation). Until
+ * wcam1 the picture took player_camera(k, POS=1): the host's game camera's offset from the host's Hulk, its pitch and
+ * roll carried to Hulk k. Every move of the host's camera (its follow lag and re-framing as he runs and jumps, its
+ * shake, its pull-in at walls, traversal.c's pull-back at speed) moved an idle guest's picture. Now the picture has a
+ * framing of its own: the yaw is k's simulated one (game state, as before; the sticks still follow player_camera's
+ * POS=0 matrix), the pitch, distance and height are fixed at the game camera's resting follow framing (measured,
+ * below), the right stick's y tilts it (eased back when let go), and the point it looks at follows Hulk k smoothed
+ * (host state stepped by the frames the game advanced since the last picture, so a rollback's correction or a landing
+ * glides instead of snapping). The multi-Hulk rules (hulks_note) keep player_camera(k, 1): what the simulation reads
+ * must be the same on every peer. HULK_COOP_PICCAM=0 gives the old framing back (A/B shots). */
+/* the game camera at rest behind a standing Hulk (coop-sprint, wcam1's camlog): 9.884 units back horizontally, 4.212
+ * up, its forward row's y -0.1642; so 10.02 units from a look point 2.57 above his place, 0.165 rad down */
+#define PIC_PITCH 0.165f                /* radians below the horizontal */
+#define PIC_DIST 10.02f                 /* from the look point back along the forward row */
+#define PIC_FOCUS_H 2.57f               /* the look point above the Hulk's place */
+#define PIC_FOLLOW_H 10.0f              /* 1/s: the look point's horizontal follow */
+#define PIC_FOLLOW_V 5.0f               /* 1/s: and vertical (jumps and landings glide) */
+#define PIC_SNAP 12.0f                  /* units: a jump of the Hulk farther than this (leash, respawn) cuts */
+#define PIC_LOOK_RATE 1.2f              /* radians/s of tilt at full right stick y */
+#define PIC_LOOK_UP 0.35f               /* the tilt's limits: up, */
+#define PIC_LOOK_DOWN 0.45f             /* down */
+#define PIC_LOOK_BACK 1.5f              /* 1/s: the tilt eases back when the stick is let go */
+static struct {
+    uint32_t ch, frame;
+    int ok;
+    float focus[3], look;
+} g_pic[MAXP];
+static int pic_on(void) {
+    static int on = -1;
+    if (on < 0) on = !(getenv("HULK_COOP_PICCAM") && *getenv("HULK_COOP_PICCAM") == '0');
+    return on;
+}
+static int picture_camera(int k, float out[16], int step) {
+    if (!pic_on()) return player_camera(k, out, 1);
+    float rot[16], pk[3];
+    uint32_t ch = g_co.p[k].ch;
+    if (!player_camera(k, rot, 0) || !actor_pos(ch, pk)) return 0;
+    float tgt[3] = {pk[0], pk[1] + PIC_FOCUS_H, pk[2]};
+    __typeof__(g_pic[0])* s = &g_pic[k];
+    if (step) {
+        float dx = tgt[0] - s->focus[0], dy = tgt[1] - s->focus[1], dz = tgt[2] - s->focus[2];
+        if (!s->ok || s->ch != ch || dx * dx + dy * dy + dz * dz > PIC_SNAP * PIC_SNAP || SIM->frame < s->frame) {
+            memcpy(s->focus, tgt, 12);
+            s->look = 0;
+        } else {
+            uint32_t n = SIM->frame - s->frame;
+            float dt = (float)(n > 30 ? 30 : n) / 30.0f, ah = 1 - expf(-dt * PIC_FOLLOW_H), av = 1 - expf(-dt * PIC_FOLLOW_V);
+            s->focus[0] += dx * ah, s->focus[1] += dy * av, s->focus[2] += dz * ah;
+            float sy = rf(ch + CH_INPUT + IN_STICK1 + 12);
+            if (sy > 0.2f || sy < -0.2f) s->look -= sy * PIC_LOOK_RATE * dt;
+            else s->look -= s->look * (1 - expf(-dt * PIC_LOOK_BACK));
+            if (s->look < -PIC_LOOK_UP) s->look = -PIC_LOOK_UP;
+            if (s->look > PIC_LOOK_DOWN) s->look = PIC_LOOK_DOWN;
+        }
+        s->ch = ch, s->frame = SIM->frame, s->ok = 1;
+    }
+    const float* f0 = s->ok && s->ch == ch ? s->focus : tgt;
+    float yaw = g_co.p[k].yaw, p = PIC_PITCH + (s->ok && s->ch == ch ? s->look : 0), cp = cosf(p), sp = sinf(p);
+    float hx = sinf(yaw), hz = cosf(yaw);
+    /* right: horizontal, on the side the game's right row is (its handedness); up = the one of f x r, r x f above */
+    float rx = hz, rz = -hx;
+    if (rot[0] * rx + rot[2] * rz < 0) rx = -rx, rz = -rz;
+    float f[3] = {hx * cp, -sp, hz * cp}, r[3] = {rx, 0, rz};
+    float u[3] = {f[1] * r[2] - f[2] * r[1], f[2] * r[0] - f[0] * r[2], f[0] * r[1] - f[1] * r[0]};
+    if (u[1] < 0) u[0] = -u[0], u[1] = -u[1], u[2] = -u[2];
+    memcpy(out, rot, 64);
+    for (int i = 0; i < 3; i++) out[i] = r[i], out[4 + i] = u[i], out[8 + i] = f[i];
+    for (int i = 0; i < 3; i++) out[12 + i] = f0[i] - f[i] * PIC_DIST;
+    return 1;
+}
+
+/* (wfloor2) the local view's camera clear of the ground. The picture camera of player k > 0 is a framing of his Hulk
+ * (picture_camera; until wcam1 the game camera's framing of the main actor carried to him); the game camera avoids the geometry
  * around the main actor, not around him, so at a cliff foot or under a ledge it ended inside the rock and the guest
  * saw his Hulk from under the world (the picture of a Hulk "falling through the floor"). The ground query
  * (CWorldCollisionManager 0x00201f20, the point-down query props use, which writes nothing but its outputs) is asked
@@ -928,6 +999,7 @@ void hulk_wasm_coop_view_restore(void) {
     uint32_t v = rd(VIEW_PTR);
     if (v && v == g_co.view_obj) memcpy(PTR(v), g_co.view_base, VIEW_SIZE);
 }
+void hulk_wasm_traversal_render_end(void);   /* traversal.c */
 static void view_apply(void) {
     uint32_t v = rd(VIEW_PTR);
     if (!v) return;
@@ -936,8 +1008,34 @@ static void view_apply(void) {
     g_co.view_on = 1;
     int k = g_view;
     float cam[16];
-    if (k <= 0 || k >= coop_n() || !want(k) || !g_co.p[k].ch || g_co.p[k].down || !game_camera() || !player_camera(k, cam, 1)) return;
+    if (k <= 0 || k >= coop_n() || !want(k) || !g_co.p[k].ch || g_co.p[k].down || !game_camera() || !picture_camera(k, cam, 1)) return;
+    /* (wcam1) traversal.c's pull-back and wider field of view follow the main actor's charge sprint: not this picture's */
+    if (pic_on()) {
+        hulk_wasm_traversal_render_end();
+        memcpy(g_co.view_base, PTR(v), VIEW_SIZE);
+    }
+    float pre[3] = {cam[12], cam[13], cam[14]};
     camera_clear(k, cam);
+    /* (wcam1) HULK_COOP_CAMLOG=1: one line a picture: the camera's offset from Hulk k before the ground clear, its
+     * forward row's y, the clear's move, the game camera's offset from the main actor and its forward y, k's yaw, both
+     * Hulks' speeds and the field of view (build/wcam1/scripts/camstat.py sums them) */
+    if (getenv("HULK_COOP_CAMLOG")) {
+        float pk[3], p0[3], *m = (float*)PTR(v + LV_MATRIX);
+        uint32_t c0 = hulk_wasm_coop_player(0);
+        if (actor_pos(g_co.p[k].ch, pk) && c0 && actor_pos(c0, p0)) {
+            float ox = pre[0] - pk[0], oy = pre[1] - pk[1], oz = pre[2] - pk[2];
+            float hx = m[12] - p0[0], hy = m[13] - p0[1], hz = m[14] - p0[2];
+            uint32_t ch = g_co.p[k].ch;
+            fprintf(stderr, "hulk: camlog: frame %u k %d off %.3f %.3f %.3f hd %.3f pitch %.4f clear %.3f %.3f %.3f "
+                    "host hd %.3f hy %.3f hpitch %.4f yaw %.4f vk %.2f v0 %.2f fov %.4f\n", SIM->frame, k, (double)ox,
+                    (double)oy, (double)oz, (double)sqrtf(ox * ox + oz * oz), (double)cam[9], (double)(cam[12] - pre[0]),
+                    (double)(cam[13] - pre[1]), (double)(cam[14] - pre[2]), (double)sqrtf(hx * hx + hz * hz), (double)hy,
+                    (double)m[9], (double)g_co.p[k].yaw,
+                    (double)sqrtf(rf(ch + CH_VELOCITY) * rf(ch + CH_VELOCITY) + rf(ch + CH_VELOCITY + 8) * rf(ch + CH_VELOCITY + 8)),
+                    (double)sqrtf(rf(c0 + CH_VELOCITY) * rf(c0 + CH_VELOCITY) + rf(c0 + CH_VELOCITY + 8) * rf(c0 + CH_VELOCITY + 8)),
+                    (double)rf(v + LV_FOV));
+        }
+    }
     memcpy(PTR(v + LV_MATRIX), cam, 64);
     *(uint8_t*)PTR(v + LV_STALE) = 0;
 }
@@ -977,7 +1075,7 @@ int hulk_wasm_coop_listen_xform(float game[16], float local[16]) {
         return 1;
     }
     memcpy(game, PTR(v + LV_MATRIX), 64);
-    return player_camera(k, local, 1);
+    return picture_camera(k, local, 0);
 }
 
 /* The render function's entry (camera.c's hook on 0x001c3e10) to World::Render's end (draw_distance.c's): the local

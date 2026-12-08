@@ -769,6 +769,28 @@ the host's story with no saves of their own. wcoop1 builds the game side in one 
   differ on guests that do not draw him, and the culling above reads them (0x001c4b50). The probe digest sees neither
   (props and poses are not in it), so a session can run on with them parted until they reach the actors (RNG / ACTORS
   desyncs at 5,160-6,960 before the culled branch was put off: 114964, 115211, 115215).
+- **The picture's own framing (wcam1, 2026-12-07).** A guest on Android reported his picture moving a lot while the host
+  moved and he stood still. The local view's camera was the host's game camera carried to the guest's Hulk
+  (`player_camera(k, 1)`: its offset from the host's Hulk, its pitch, roll and shake, and from the render function's
+  entry traversal.c's pull-back and wider field of view at the host's charge sprint). Measured with `HULK_COOP_CAMLOG=1`
+  (one line per picture: the camera's offset from Hulk k, its pitch, the host camera's, both Hulks' speeds; build
+  115798, `coop-sprint:9000:2` with the guest's pad idle): while the host ran the host camera's horizontal offset ranged
+  0.15-13.8 units, its height -8 to +22 and its forward row's y -1.0 to +0.9, and the idle guest's camera moved 0.08
+  units a picture against his Hulk on average, 346 pictures by more than 0.3 (0.01 while the host stood); the field of
+  view went 1.309 -> 1.434 with the host's sprint. Rollback is not the cause: with prediction spoilt every 5th frame and
+  a 40 ms / 20 ms jitter / 5% loss shim (115800, 345 pictures after a rollback) those pictures moved less than the
+  rest (0.049 vs 0.068). Now the picture has its own framing (coop.c `picture_camera`, host state): k's simulated yaw
+  (game state, as before), the game camera's resting framing (10.02 units back from a look point 2.57 above the Hulk,
+  0.165 rad down: the host camera behind a standing Hulk is 9.884 back, 4.212 up, forward y -0.1642), the look point
+  following the Hulk smoothed (10/s across, 5/s up and down, stepped by the frames the game advanced; a cut past 12
+  units), the right stick's y tilting it (1.2 rad/s, 0.35 up / 0.45 down, easing back), traversal.c's pull-back taken
+  out of the local view, then wfloor2's ground clear. The idle guest's camera then moved 0.003 a picture (6 over 0.3,
+  all while his Hulk was moved by the soft leash or the ground clear) in the same sprint (115803). What the simulation
+  reads is unchanged: the sticks still follow `player_camera(k, 0)` while his controller agent runs, and the multi-Hulk
+  rules keep `player_camera(k, 1)` (game state, the same on every peer); the minimap's heading and the bot's steering
+  keep the yaw they had. `HULK_COOP_PICCAM=0` gives the old framing (A/B shots: Metal `coop-sprint:5200:2`, 115806 new,
+  115807 old). Not done: the guest's picture has no shake of its own, no wall pull-in (only the ground clear) and no
+  pull-back at his own sprint.
 - **Poses while drawing (wdesync4, coop.c).** The simulation evaluates the actors' poses itself, so the drawing finds
   them clean; it bumps their evaluation count (+0x24), refills each PolySkin's bone list (+0x58) and evaluates the
   dirty poses of props and other drawables. In a session every pose an evaluation (0x00284820, 0x00284860, 0x002848b0)
