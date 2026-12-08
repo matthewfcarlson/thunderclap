@@ -20,7 +20,13 @@ class MemStorage {
   constructor() { this.map = new Map(); this.alarmAt = null; }
   async get(k) { return this.map.has(k) ? structuredClone(this.map.get(k)) : undefined; }
   async put(k, v) { this.map.set(k, structuredClone(v)); }
-  async delete(k) { return this.map.delete(k); }
+  async delete(k) {                     // a key or an array of keys (the real storage API's two forms)
+    if (Array.isArray(k)) { let n = 0; for (const x of k) n += this.map.delete(x) ? 1 : 0; return n; }
+    return this.map.delete(k);
+  }
+  async list({ prefix = "" } = {}) {    // sorted by key, as the real storage lists
+    return new Map([...this.map.keys()].filter((k) => k.startsWith(prefix)).sort().map((k) => [k, structuredClone(this.map.get(k))]));
+  }
   async deleteAll() { this.map.clear(); this.alarmAt = null; }
   async setAlarm(t) { this.alarmAt = t; }
   async getAlarm() { return this.alarmAt; }
@@ -531,6 +537,23 @@ const CODE_RE = /^[0-9]{8}$/;
   check((await call(keyed, "GET", `/reports/${k.body.id}`)).status === 404, "with REPORT_READ_KEY: a player (app key only) gets 404");
   const kk = await call(keyed, "GET", `/reports/${k.body.id}`, undefined, undefined, { adminKey: "maintainer-secret" });
   check(kk.status === 200, `with the read key: 200 (${kk.status})`);
+  // the maintainer's list (wlog3): GET /reports, only with the read key
+  const hdr = { v: 1, kind: "leave", why: "player 2 left", build: "abc1234", platform: "android", arch: "arm64", role: "host",
+                players: 2, pairs: ["0123456789ab"], hashes: [], log: ["x"] };
+  const h = await call(keyed, "POST", "/reports", hdr);
+  check((await call(keyed, "GET", "/reports")).status === 404, "the list without the read key: 404");
+  check((await call(keyed, "GET", "/reports", undefined, undefined, { adminKey: "wrong" })).status === 404, "the list with a wrong key: 404");
+  check((await call(keyed, "GET", "/reports", undefined, undefined, { unsigned: true, adminKey: "maintainer-secret" })).status === 401,
+        "the list unsigned: 401");
+  const L = await call(keyed, "GET", "/reports", undefined, undefined, { adminKey: "maintainer-secret" });
+  check(L.status === 200 && L.body.reports.length === 2, `the list with the read key: both reports (${L.status} ${L.body.reports && L.body.reports.length})`);
+  const top = L.body.reports[0];
+  check(top.id === h.body.id && top.kind === "leave" && top.platform === "android" && top.role === "host" && top.players === 2 &&
+        top.pair === "0123456789ab" && top.build === "abc1234" && top.size > 0, "newest first, with the report's header fields");
+  check(!("log" in top) && !("hashes" in top) && !JSON.stringify(L.body).includes("203.0.113"), "no log, hashes or address in the list");
+  check(L.body.reports[1].id === k.body.id && L.body.reports[1].kind === undefined, "a report without a header lists by id and time");
+  check((await call(env, "GET", "/reports", undefined, undefined, { adminKey: "maintainer-secret" })).status === 404,
+        "a Worker without REPORT_READ_KEY has no list at all");
   // expiry: 14 days
   clock += 13 * 86400 * 1000;
   check((await call(env, "GET", `/reports/${a.body.id}`, undefined, undefined, { ip: "203.0.113.90" })).status === 200, "still there on day 13");
@@ -538,6 +561,8 @@ const CODE_RE = /^[0-9]{8}$/;
   await env.REPORTS.fireAlarms();
   check((await call(env, "GET", `/reports/${a.body.id}`, undefined, undefined, { ip: "203.0.113.91" })).status === 404, "gone after 14 days");
   check(env.REPORTS.objects.get(a.body.id).state.storage.map.size === 0, "the alarm emptied its storage");
+  const L2 = await call(keyed, "GET", "/reports", undefined, undefined, { adminKey: "maintainer-secret", ip: "203.0.113.92" });
+  check(L2.status === 200 && L2.body.reports.length === 0, `the list drops expired reports (${L2.body.reports && L2.body.reports.length})`);
   // a server without the binding says so
   const bare = makeEnv();
   delete bare.REPORTS;

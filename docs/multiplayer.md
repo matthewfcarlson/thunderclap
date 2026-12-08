@@ -1220,8 +1220,8 @@ the log to the maintainer, who reads it by id.
 
 - **Worker** (`net/worker/src/index.js`). `POST /reports` (signed like every route; a JSON object of at most 256 KB, counted
   in bytes; other routes keep 16 KB) answers `201 {id, expiresAt}`: a 12-character id from `a-z2-7` (60 random bits). Each
-  report is its own Durable Object (class `Reports`, SQLite-backed, named by the id: nothing indexes them, so nothing can
-  list them; `GET /reports` is 404) and deletes itself by alarm after `REPORT_TTL_S` (14 days). Caps: `IP_REPORTS_PER_HOUR`
+  report is its own Durable Object (class `Reports`, SQLite-backed, named by the id; players cannot list them; the
+  maintainer's index, below, is the only list) and deletes itself by alarm after `REPORT_TTL_S` (14 days). Caps: `IP_REPORTS_PER_HOUR`
   (6) per address and `REPORT_DAILY_CAP` (300 a UTC day, all players; 429 `daily`), so the store holds at most
   300 x 14 x 256 KB in the worst case (a real report is 5-60 KB). `GET /reports/<id>` is signed too and limited per address
   (`IP_REPORT_READS_PER_HOUR`, 60); the app key is in every app, so the id is the read secret, and with the optional secret
@@ -1263,6 +1263,14 @@ the log to the maintainer, who reads it by id.
   every string: the home folder and user name (also `/Users/x`, `/home/x`, Android data paths), the room's code in digits
   and typed form, the room's and peer keys, the token and the app key, IPv4 addresses and any hex run of 32+ digits. Never
   included: save data, the settings file, the room secrets. The log shrinks from its oldest end to fit 230 KB.
+- **Listing** (the maintainer; wlog3, 2026-12-08). One more `Reports` object, named `~index` (never a report id), keeps an
+  entry per stored report: its id, time, expiry, size and short fields of the report's own header (kind, why, build,
+  platform, arch, role, players, the first `pairs` tag; strings capped, never the log, hashes or an address), at most
+  2,000, dropped as their reports expire. `GET /reports` returns them newest first, and only with the Worker's
+  `REPORT_READ_KEY` in `X-Hulk-Admin` (signed like any request, per-IP read limit); without the secret set, or with a
+  wrong key, it is 404. A failure to index never loses the report. `tools/coop_report.py list` prints the table;
+  `fetch-all [--dir build/coop-reports]` saves every listed report not already there. Reports sent before the
+  2026-12-08 deploy are not in the index.
 - **Reading one** (the maintainer): `build/venv/bin/python tools/coop_report.py fetch ID [--out FILE] [--summary]` (signed with
   the app key from netplay.local.json, and its `report_read_key` when there is one). Diff the two peers' `hashes` and
   `tags` lines (matching `pairs`) as for any DESYNC.

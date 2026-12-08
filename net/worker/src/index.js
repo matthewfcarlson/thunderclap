@@ -29,6 +29,7 @@
 // A third job (wlog1): co-op logs players choose to send (docs/multiplayer.md 18.3), kept REPORT_TTL_S (14 days) for the
 // maintainer, who reads one by its id; nobody can list them:
 //   POST /reports                {JSON object, at most 256 KB}  -> 201 {id, expiresAt}   (signed; per-IP and daily caps)
+//   GET  /reports                -> {reports: [...]} the live reports, newest first (only with REPORT_READ_KEY; wlog3)
 //   GET  /reports/<id>           -> the report as stored (signed; with the secret REPORT_READ_KEY set, also header
 //                                   X-Hulk-Admin: <that key>; there is no listing, an unknown id is 404)
 //
@@ -735,8 +736,11 @@ function same(a, b) {   // constant time
 
 // ---- co-op reports (wlog1) ----
 //
-// One Durable Object per report, named by its id (60 random bits): nothing indexes them, so nothing can list them.
-// Storage key "r": {t, body}; the alarm deletes it REPORT_TTL_S after it arrived.
+// One Durable Object per report, named by its id (60 random bits). Storage key "r": {t, body}; the alarm deletes it
+// REPORT_TTL_S after it arrived. One more object of the class, named "~index" (never a report id), lists the live
+// reports for the maintainer (GET /reports, only with REPORT_READ_KEY; wlog3): per report its id, time, expiry and a few
+// short fields of the report's own header (kind, why, build, platform, arch, role, players, the first pair tag, size),
+// nothing a player typed and no address. Entries expire with their reports.
 function newReportId() {
   let out = "";
   while (out.length < 12) for (const x of crypto.getRandomValues(new Uint8Array(16))) if (out.length < 12) out += ID_ALPHABET[x & 31];
@@ -744,8 +748,36 @@ function newReportId() {
 }
 const reportStub = (env, id) => env.REPORTS.get(env.REPORTS.idFromName(id));
 
+const REPORT_INDEX = "~index";
+const REPORT_INDEX_MAX = 2000;
+// the index entry of a stored report: short fields of its header only (the body is the game's own JSON, already scrubbed)
+function reportMeta(b, id, t, until, size) {
+  const s = (v, n) => (typeof v === "string" ? v.replace(/[^\x20-\x7e]/g, "?").slice(0, n) : undefined);
+  const i = (v) => (Number.isInteger(v) ? v : undefined);
+  return { id, t, until, size, kind: s(b.kind, 16), why: s(b.why, 80), build: s(b.build, 40), platform: s(b.platform, 16),
+           arch: s(b.arch, 16), role: s(b.role, 8), players: i(b.players),
+           pair: Array.isArray(b.pairs) ? s(b.pairs[0], 24) : undefined };
+}
+
 export class Reports {
   constructor(state, env) { this.storage = state.storage; this.env = env || {}; }
+  async indexOp(op, request, now) {
+    if (op === "ix-add") {
+      const e = await request.json();
+      await this.storage.put(`e:${String(e.t).padStart(15, "0")}:${e.id}`, e);
+      const all = await this.storage.list({ prefix: "e:" });
+      if (all.size > REPORT_INDEX_MAX) await this.storage.delete([...all.keys()].slice(0, all.size - REPORT_INDEX_MAX));
+      return json({ ok: true }, 201);
+    }
+    if (op === "ix-list") {
+      const all = await this.storage.list({ prefix: "e:" });
+      const live = [], gone = [];
+      for (const [k, e] of all) { if (now >= e.until) gone.push(k); else live.push(e); }
+      if (gone.length) await this.storage.delete(gone);
+      return json({ reports: live.reverse() });
+    }
+    return fail(404, "unknown report operation");
+  }
   async alarm() {
     const r = await this.storage.get("r");
     if (!r || Date.now() >= r.until) await this.storage.deleteAll();
@@ -754,6 +786,7 @@ export class Reports {
   async fetch(request) {
     const op = new URL(request.url).pathname.slice(1);
     const now = Date.now();
+    if (op.startsWith("ix-")) return this.indexOp(op, request, now);
     let r = await this.storage.get("r");
     if (r && now >= r.until) { await this.storage.deleteAll(); r = undefined; }
     if (op === "put") {
@@ -774,8 +807,15 @@ export class Reports {
 
 async function reportRoute(request, env, id, text, sig) {
   if (!env.REPORTS) return fail(503, "this server does not store reports", { code: "noreports" });
+  if (id === null && request.method === "GET") {   // GET /reports: the maintainer's list (wlog3); without the read key 404
+    const g = guardFail(await guard(env, { ip: clientIp(request), nonce: sig.nonce, ts: sig.ts, rate: ipLimit(env, "report_reads") }));
+    if (g) return g;
+    if (!env.REPORT_READ_KEY || !same(String(env.REPORT_READ_KEY), request.headers.get("X-Hulk-Admin") || ""))
+      return fail(404, "not found");
+    return reportStub(env, REPORT_INDEX).fetch("https://report/ix-list", { method: "POST" });
+  }
   if (id === null) {                        // POST /reports
-    if (request.method !== "POST") return fail(404, "not found");   // (no listing: GET /reports is not a thing)
+    if (request.method !== "POST") return fail(404, "not found");
     const b = parseBody(text);
     if (b instanceof Response) return b;
     const g = guardFail(await guard(env, { ip: clientIp(request), nonce: sig.nonce, ts: sig.ts, rate: ipLimit(env, "reports"),
@@ -785,7 +825,14 @@ async function reportRoute(request, env, id, text, sig) {
     for (let i = 0; i < 4; i++) {
       const rid = newReportId();
       const r = await reportStub(env, rid).fetch("https://report/put", { method: "POST", body: text });
-      if (r.status === 201) return json({ id: rid, expiresAt: (await r.json()).expiresAt }, 201);
+      if (r.status === 201) {
+        const expiresAt = (await r.json()).expiresAt;
+        try {                               // the maintainer's index; a failure here never loses the report
+          const e = reportMeta(b, rid, Date.now(), expiresAt, enc.encode(text).length);
+          await reportStub(env, REPORT_INDEX).fetch("https://report/ix-add", { method: "POST", body: JSON.stringify(e) });
+        } catch (_) { /* the report is stored; it only misses the list */ }
+        return json({ id: rid, expiresAt }, 201);
+      }
       if (r.status !== 409) return fail(500, "internal error");
     }
     return fail(503, "no free report id: try again");
