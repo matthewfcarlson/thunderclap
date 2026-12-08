@@ -34,6 +34,10 @@ extern "C" int64_t hdisc_pread(int fd, void* p, size_t n, uint64_t off) { return
 extern "C" uint64_t hdisc_size(int) { return 0; }   // (the XBE hash: every peer's identity alike)
 extern "C" void hdisc_close(int fd) { close(fd); }
 extern "C" const char* hulk_app_default_dir(void) { return ""; }     // (start.cpp's, in the app)
+// (the app's status overlay, run/app: notices, the guest's flags and vitals; nothing to draw here)
+extern "C" void hulk_status_notice(const char*, int) {}
+extern "C" void hulk_status_flags(uint32_t) {}
+extern "C" void hulk_status_vitals(uint32_t, float, float) {}
 // weather.cpp's seed (wweather2): each peer its own; a guest must take the host's from the join package
 static int g_peer;
 extern "C" uint32_t hulk_app_weather_seed(void) { return 0x5eed0000u + (uint32_t)g_peer; }

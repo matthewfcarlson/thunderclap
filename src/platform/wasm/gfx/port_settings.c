@@ -112,8 +112,9 @@ static void apply_traversal(int value) { hulk_wasm_traversal_apply(value); }
 void hulk_wasm_net_apply(int value);                                   /* netplay.c: online co-op (wnet1) */
 static void apply_coop(int value) {             /* (only a change: at load it is off, as it was) */
     static int last;
-    if (value != last) hulk_wasm_net_apply(value);
-    last = value;
+    int was = last;
+    last = value;                               /* (wjoin5: before the apply, which may set the row again) */
+    if (value != was) hulk_wasm_net_apply(value);
 }
 void hulk_wasm_report_send(void);                                      /* netplay.c (wlog1) */
 void hulk_wasm_report_share_apply(int value);

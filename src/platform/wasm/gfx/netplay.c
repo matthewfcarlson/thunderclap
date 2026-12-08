@@ -733,17 +733,72 @@ void ff_coop_frame_label(void) {
  * the 7 characters a player types (host/room_code.h); the Worker and the runner keep its eight digits. */
 int hulk_wasm_join_keyboard(void);                 /* fe_options.c: 0 when there is no code keyboard to open */
 static int g_join_hint;                            /* (host state) the row's Join a Game had no keyboard to open */
+static int g_row_quiet;                            /* (host state, wjoin5) the row is set by a typed join, not chosen */
+#define NET_PARTNERS 0x200u                        /* (wjoin5) the runner's status: someone else is in this peer's room */
 void hulk_wasm_net_apply(int value) {
-    if (ff_replay_active()) return;
+    if (ff_replay_active() || g_row_quiet) return;
     g_join_hint = 0;
     if (value == 2) {
+        /* (wjoin5) in a session, or with a partner in this peer's room, the row shows the room's code (wjoin4); a
+         * room nobody is in no longer stops it: the keyboard opens, saying the room closes when a code is entered */
         char st[160];
-        uint32_t kind = gi_net_status(st, sizeof st) & 0xffu;
-        if (kind == 1 || kind == 2 || kind == 4) return;     /* (wjoin4: hosting or in a game: the row shows the room's code) */
+        uint32_t w = gi_net_status(st, sizeof st);
+        if (G.active) {                         /* (in a session the row goes back to Host a Game: every peer's row
+                                                   is 1 there, the host's settings, and the press is every peer's) */
+            int i = hulk_settings_find("coop");
+            g_row_quiet = 1;
+            if (i >= 0) hulk_setting_choose(i, 1);
+            g_row_quiet = 0;
+            return;
+        }
+        if (w & NET_PARTNERS) return;           /* (hosting: hulk_wasm_net_row_mode puts the row back to Hosting) */
         g_join_hint = !hulk_wasm_join_keyboard();
         return;
     }
     gi_net_menu((uint32_t)value, "");
+}
+/* (wjoin5) the Online Co-op row's mode (fe_options.c coop_row_choices), outside a session only (the row's text is
+ * game state in one): 1 while this peer hosts or makes a room, else 0. In mode 1 the row's value is Host a Game (shown
+ * as "Hosting"), set here without applying it: a Join a Game chosen there (the keyboard opens) or a launch option's
+ * room (the row still Off) never leaves the row saying something co-op is not doing. *CHANGED: the value was set. */
+int hulk_wasm_net_row_mode(int* changed) {
+    *changed = 0;
+    if (ff_replay_active() || G.active) return 0;
+    char st[160];
+    uint32_t kind = gi_net_status(st, sizeof st) & 0xffu;
+    if (kind != 1 && kind != 2) return 0;
+    int i = hulk_settings_find("coop");
+    if (i >= 0 && !hulk_setting_locked(i) && hulk_setting("coop") != 1) {
+        g_row_quiet = 1;
+        hulk_setting_choose(i, 1);
+        g_row_quiet = 0;
+        *changed = 1;
+    }
+    return 1;
+}
+/* (wjoin5) what the Code Input screen's prompt says in join mode before a code is typed (fe_options.c join_mode,
+ * join_status), "" for the usual prompt or status: in a session the refusal (from G alone, so every peer's menu says
+ * the same), with a partner in this peer's room (outside a session) the refusal, and with a room nobody is in (or one
+ * being made) that it closes when a code is entered */
+void hulk_wasm_net_join_note(char* buf, uint32_t cap) {
+    buf[0] = 0;
+    if (ff_replay_active()) return;
+    if (G.active) {
+        snprintf(buf, cap, "You are in a co-op game: turn Online Co-op off first");
+        return;
+    }
+    char st[160];
+    uint32_t w = gi_net_status(st, sizeof st), kind = w & 0xffu;
+    if (w & NET_PARTNERS) snprintf(buf, cap, "A player is in your room: turn Online Co-op off first");
+    else if (kind == 1) snprintf(buf, cap, "Enter the host's room code (yours, still being made, closes)");
+    else if (kind == 2 || kind == 4) {
+        char code[24];
+        if (room_code_typed(st, code)) {
+            memmove(code + 4, code + 3, strlen(code + 3) + 1);
+            code[3] = '-';
+            snprintf(buf, cap, "Enter the host's room code (your room %s closes)", code);
+        } else snprintf(buf, cap, "Enter the host's room code (your room closes)");
+    }
 }
 /* (wlog1) the report rows (port_settings.c; docs/multiplayer.md 18.3): Send Co-op Report (the runner posts a report of
  * this peer's session log to the lobby: menu 10) and Share Co-op Reports (menu 11 off / 12 on: a DESYNC or a stall then
@@ -767,17 +822,26 @@ void hulk_wasm_report_share_apply(int value) {
     last = value;
 }
 /* a code typed on the keyboard in join mode (fe_options.c): 1 when it names a room (the join is under way), 0 not a
- * code, and when this peer already has a room the runner would refuse (w2c_hulk_net_menu: "already hosting"), which
- * left the screen saying "Joining..." with nothing under way (wjoin4): -1 hosting a room, -2 a join is under way,
- * -3 in a game */
+ * code, -3 in a session (G alone: every peer's menu takes the host's keys and must answer alike), -1 a partner is in
+ * this peer's room outside a session. (wjoin4 refused -1 hosting / -2 joining after the code was typed; wjoin5: a room
+ * nobody is in, one being made or a join under way is replaced: the runner ends it and joins the typed room, w2c_hulk_
+ * net_menu. The Online Co-op row follows: Host a Game becomes Join a Game, so Off and Host stay real changes.) */
 int hulk_wasm_net_join(const char* typed) {
     char digits[ROOM_DIGITS_LEN + 1];
     if (ff_replay_active() || !room_code_digits(typed, digits)) return 0;
+    if (G.active) return -3;
     char st[160];
-    uint32_t kind = gi_net_status(st, sizeof st) & 0xffu;     /* (ST_*: 1 making, 2 hosting, 3 joining, 4 in a game) */
-    if (kind == 1 || kind == 2) return -1;
-    if (kind == 3) return -2;
-    if (kind == 4) return -3;
+    uint32_t w = gi_net_status(st, sizeof st), kind = w & 0xffu;  /* (ST_*: 1 making, 2 hosting, 3 joining, 4 in a game) */
+    if ((w & NET_PARTNERS) && kind != 5) return -1;
+    if (kind >= 1 && kind <= 4)
+        fprintf(stderr, "hulk: co-op: a code typed while %s: that %s for the typed room\n",
+                kind == 3 ? "joining" : "this peer has a room", kind == 3 ? "join stops" : "room closes");
+    int i = hulk_settings_find("coop");
+    if (i >= 0 && hulk_setting("coop") == 1) {     /* (the row said Host a Game: it says Join a Game now) */
+        g_row_quiet = 1;
+        hulk_setting_choose(i, 2);
+        g_row_quiet = 0;
+    }
     g_join_hint = 0;
     gi_net_menu(2, digits);
     return 1;

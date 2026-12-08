@@ -204,6 +204,7 @@ const CODE_RE = /^[0-9]{8}$/;
   const settings = { build: "abc123", dataHash: "f00d", level: 1 };
   const created = await call(env, "POST", "/rooms", { settings });
   check(created.status === 201 && CODE_RE.test(created.body.code), `create: 201 with a code (${created.body?.code})`);
+  check(Number(created.body.code) < 21 ** 6, `the code is below 21^6, as the games' base-21 form needs (wjoin5; ${created.body.code})`);
   check(/^[0-9a-f]{32}$/.test(created.body.token) && created.body.role === "host" && created.body.slot === 0, "create: host token, slot 0");
   check(created.body.maxPlayers === 3, "three players by default");
   const { code, token: hostTok } = created.body;

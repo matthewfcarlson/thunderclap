@@ -64,7 +64,7 @@ const CF_TURN_API = "https://rtc.live.cloudflare.com/v1/turn/keys/";
 const STUN_ONLY = [{ urls: ["stun:stun.cloudflare.com:3478"] }];
 
 // a code: 8 digits (wnet1): a guest enters it with a gamepad, a digit a menu row (no keyboard on a handheld), and
-// it reads out easily ("1234 5678"); 10^8 codes against at most a few thousand live rooms
+// it reads out easily ("1234 5678"); 85,766,121 codes (below 21^6, wjoin5) against at most a few thousand live rooms
 const CODE_ALPHABET = "0123456789";
 const CODE_LEN = 8;
 const CODE_RE = new RegExp(`^[${CODE_ALPHABET}]{${CODE_LEN}}$`);
@@ -99,7 +99,7 @@ const DEFAULTS = {
   CHALLENGE_TTL_S: 120,         // a disc challenge must be answered within this
   IP_CHALLENGES_PER_10MIN: 40,  // per IP address
   IP_ROOMS_PER_HOUR: 12,
-  IP_JOINS_PER_10MIN: 30,       // (also what a code guesser gets: 30 tries in 10^8)
+  IP_JOINS_PER_10MIN: 30,       // (also what a code guesser gets: 30 tries in 21^6)
   IP_ICE_PER_HOUR: 30,
   REPORT_DAILY_CAP: 300,        // reports stored per UTC day, all players
   REPORT_TTL_S: 14 * 86400,     // a report is deleted this long after it arrived
@@ -156,16 +156,18 @@ function randomHex(bytes) {
   return hex(crypto.getRandomValues(new Uint8Array(bytes)));
 }
 
+// (wjoin5) the games show a code as 6 base-21 symbols and a check (src/platform/wasm/host/room_code.h: no 0/O, 1/I/L,
+// 5/S, 8/B, D, Z, U/V, Q/G), so a code is below 21^6 = 85,766,121; older games (base 22, wjoin3) read these numbers as
+// other codes: games and Worker change together
+const CODE_LIMIT = 21 ** 6;
 function newCode() {
-  // rejection sampling: no bias towards the first characters
-  const n = CODE_ALPHABET.length, limit = 256 - (256 % n);
-  let out = "";
-  while (out.length < CODE_LEN) {
-    for (const x of crypto.getRandomValues(new Uint8Array(16))) {
-      if (x < limit && out.length < CODE_LEN) out += CODE_ALPHABET[x % n];
+  // rejection sampling over 32-bit words: uniform below CODE_LIMIT
+  const span = 2 ** 32, limit = span - (span % CODE_LIMIT);
+  for (;;) {
+    for (const x of crypto.getRandomValues(new Uint32Array(8))) {
+      if (x < limit) return String(x % CODE_LIMIT).padStart(CODE_LEN, "0");
     }
   }
-  return out;
 }
 
 // the body text (already read) as a JSON object, or a Response saying why not

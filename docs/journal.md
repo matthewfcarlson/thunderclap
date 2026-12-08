@@ -4925,3 +4925,32 @@ queue shots, the player's settings, TAA, 1280x960):
   visibility rules by `player_camera(k, 1)`): play3:30000 records identical to control 115802 (gate 0, 115804);
   coop:9000:2, coop-sprint:9000:2 and coop-sprint:12000:3 with every tag agreeing (115803, 115805); Metal shots of the
   guest with the host sprinting, new against `HULK_COOP_PICCAM=0` (115806, 115807). docs/multiplayer.md §17.
+
+## 2026-12-07 wjoin5: joining while this peer hosts an empty room; the row says what co-op does; 21-symbol codes
+
+- User report (build cf40741): after a co-op session a player chose Join Online Game, typed the whole code and only then
+  read "You are hosting: turn Online Co-op off first". Cause: a host whose guests have left keeps its room open
+  ("waiting for players", by design: a dropped guest rejoins with the same code), the runner refused any join while a
+  room was open (w2c_hulk_net_menu "already hosting"), and wjoin4 only turned that into a message after the code was
+  typed. Now a typed code replaces a room nobody is in, one being made or a join under way (the runner ends it, the
+  lobby DELETEs it, and joins the typed room); the Code Input prompt says so when it opens ("Enter the host's room code
+  (your room ABC-DEFG closes)"); refusals (a session: G only, the same on every peer; a partner in the room outside
+  one, status bit 0x200) show before typing. A guest that said goodbye is no partner (`left`).
+- Finding: stop() then begin() in one call never worked: begin() refuses until the last attempt's thread ends (a lobby
+  request, its 150 ms sleep). The choice now waits in the runner (`pend_what`) and starts from the per-frame status
+  call; a stopped attempt's late fail() no longer overwrites the status, and a join answered after a stop gives its slot
+  back.
+- User (12-07, Android photo "Co-op: room H4H-6RNW, waiting for players: Join a Game"): hosting and joining at once read
+  oddly. While this peer hosts or makes a room the row reads Stop Hosting / Hosting / Join Another with its value kept
+  at Hosting (also for a launch option's room); a Join a Game chosen in a session goes back to Host a Game on every peer.
+  port_settings.c apply_coop records the value before applying (a row set inside its own apply stayed stale).
+- User (12-07): no 0 / O in room codes. Codes never held them; the keyboard offered all 36 characters. In join mode an
+  entry hook on FETextInput::vfunc_12 0x000dd040 steps a box only through the code's symbols (the box set one short,
+  the original takes the step and plays its sound). D (reads as O) is dropped too: base 21, check weights prime to 21,
+  the Worker's codes below 21^6 = 85,766,121; builds before wjoin5 show the same digits as other characters, so the
+  Worker and the apps go out together. The D glyph was not looked at in a picture.
+- Checks: candidate 115837 (rehost: guest 1 hosts by launch option, types the host's code: its room closed, joined;
+  local lobby with the new Worker), play3 30,000 identical to control 115814 (115844), input run of the keyboard
+  (115845: up from A gives 9, 7; down 9, A, C, E), coop:12000:2 keyboard (115846), coop:16000:3 with refused peers
+  (115847), coop:8000:2 guest Leave Game menu (115848); tests/net/coop_loop.sh NEG=1 PASS (it had stopped linking:
+  hulk_status_* stubs added); node net/worker/test/worker_test.mjs 170 passed.

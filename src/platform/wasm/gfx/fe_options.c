@@ -238,7 +238,8 @@ static uint32_t selector_of(int p) {
 }
 
 static int g_busy;
-GAME_STATE static int32_t g_shown[NPLACE];      /* the setting each place's selector shows (its parsed row after a parse) */
+GAME_STATE static int32_t g_shown[NPLACE];
+GAME_STATE static int32_t g_row_mode[NPLACE];   /* (wjoin5) the Online Co-op row's choice texts a place shows (row_mode) */      /* the setting each place's selector shows (its parsed row after a parse) */
 /* Place p shows its setting: its named int holds the choice; `screen`: the selector too (its shown choice written and
  * the selector refreshed, slot 0; not vfunc_25, which would commit the named int again: its callback and receivers).
  * When the window has moved since, the selector is relabelled first: its label and choices
@@ -278,6 +279,7 @@ static void show_place(int p, int screen) {
             ff_call_this(vft[3], s, 0);
             ff_call_this(vft[0], s, 0);
             g_shown[p] = i;
+            g_row_mode[p] = 0;          /* (wjoin5: the row's choices are its own string ids again) */
             if (log_on()) fprintf(stderr, "hulk: frame %u: place %s %d shows %s\n", SIM->frame, k_screens[p / PLACES].key, p % PLACES + 1, st->key);
         }
         if (*(uint32_t*)PTR(s + SEL_INDEX) != k) {
@@ -337,9 +339,44 @@ static void on_change(uint32_t ecx, uint32_t edx, void* st, void* rb) {
 GAME_STATE static char g_coop_label[96];
 static void join_status(const char* text);         /* (wjoin1, below) */
 static void story_join_item(const char* text);     /* (wjoin4, below) */
+/* (wjoin5) the Online Co-op row's choices follow what co-op is doing outside a session (netplay.c
+ * hulk_wasm_net_row_mode, which also keeps the row's value): mode 1, hosting or making a room: Stop Hosting / Hosting /
+ * Join Another (it closes the room: the keyboard says so first); mode 0 the row's own Off / Host a Game / Join a Game.
+ * A place showing the row is relabelled when the mode moves, and its index put back only when the value was set (a
+ * per-frame show_place would undo a left/right press the game has not committed yet). In a session nothing changes
+ * here (mode 0: the texts as the session found them on every peer, G alone). (The user, 12-07: hosting and joining at
+ * once looked odd.) */
+int hulk_wasm_net_row_mode(int* changed);           /* netplay.c */
+static void coop_row_choices(void) {
+    static const char* const k_hosting[3] = {"Stop Hosting", "Hosting", "Join Another"};
+    if (g_busy) return;
+    int changed, mode = hulk_wasm_net_row_mode(&changed), i = hulk_settings_find("coop");
+    if (i < 0) return;
+    for (int p = 0; p < NPLACE; p++) {
+        if (place_setting(p) != i || g_shown[p] != i || (!changed && g_row_mode[p] == mode)) continue;
+        uint32_t sel = selector_of(p);
+        if (!sel) continue;
+        if (changed) show_place(p, 1);          /* (the index and the named int: the row's value now) */
+        if (g_row_mode[p] == mode) continue;
+        g_row_mode[p] = mode;
+        uint32_t mgr = ff_call(0x000fc1b0u, 0);
+        uint32_t* vft = (uint32_t*)PTR(*(uint32_t*)PTR(sel));
+        for (int c = 0; c < 3 && c < *(int32_t*)PTR(sel + SEL_COUNT); c++) {
+            char id[64];
+            str_id(i, c, id, sizeof id);
+            ff_call_this(0x000f8500u, sel + SEL_ITEMS + (uint32_t)c * SEL_ITEM_SIZE, 3,
+                         (uint32_t)(uintptr_t)(mode ? k_hosting[c] : id), mgr, 1);
+        }
+        ff_call_this(vft[3], sel, 0);
+        ff_call_this(vft[0], sel, 0);
+        if (log_on()) fprintf(stderr, "hulk: frame %u: the Online Co-op row's choices: %s\n", SIM->frame,
+                              mode ? "hosting" : "its own");
+    }
+}
 void hulk_wasm_net_label(const char* text) {
     join_status(text);
     story_join_item(text);
+    coop_row_choices();
     if (!strncmp(text, g_coop_label, sizeof g_coop_label - 1) || g_busy) return;
     snprintf(g_coop_label, sizeof g_coop_label, "%s", text);
     int i = hulk_settings_find("coop");
@@ -580,6 +617,7 @@ GAME_STATE static uint32_t g_quit_handler[2], g_quit_vft[4], g_status_handler[2]
 #define CODE_WIDGET "FE_code_input_widget"
 int hulk_wasm_net_join(const char* typed);          /* netplay.c */
 uint32_t hulk_wasm_net_status(char* buf, uint32_t cap);
+void hulk_wasm_net_join_note(char* buf, uint32_t cap);   /* netplay.c (wjoin5): what join mode says before a code */
 GAME_STATE static int32_t g_join;                   /* the Code Input screen is in join mode */
 GAME_STATE static uint32_t g_code_orig, g_code_handler[2], g_code_vft[4], g_mode_handler[2][2], g_mode_vft[2][4];
 GAME_STATE static char g_join_shown[96];            /* the prompt's text last set */
@@ -668,7 +706,10 @@ static void join_mode(int on) {
     g_join = on;
     if (on != was) join_cheats(on);
     const char* t = getenv("HULK_JOIN_PROMPT_TEST");     /* (tests: a status to fit, shown when join mode starts) */
-    join_prompt(!on ? "TBS_MENU_ITEM_CI_ENTER_CODE" : t && *t ? t : join_locked() ? k_join_locked : k_join_prompt);
+    char note[96] = {0};
+    if (on && !join_locked()) hulk_wasm_net_join_note(note, sizeof note);
+    join_prompt(!on ? "TBS_MENU_ITEM_CI_ENTER_CODE" : t && *t ? t : join_locked() ? k_join_locked
+                : note[0] ? note : k_join_prompt);
 }
 /* the co-op status while the screen is in join mode (netplay.c, at frame ends and updates): shown when it changes, so
  * a refusal of the typed text stays until the status moves */
@@ -679,7 +720,9 @@ static void join_status(const char* text) {
     char t[160];                                /* (the screen says what it is for: "Co-op: " goes; join_prompt fits it) */
     snprintf(t, sizeof t, "%s", strncmp(text, "Co-op: ", 7) ? text : text + 7);
     t[0] = (char)toupper((unsigned char)t[0]);
-    if (g_join) join_prompt(t[0] ? t : join_locked() ? k_join_locked : k_join_prompt);
+    char note[96] = {0};                        /* (wjoin5) a room of this peer's (or a session): what a code would do */
+    if (g_join && !join_locked()) hulk_wasm_net_join_note(note, sizeof note);
+    if (g_join) join_prompt(note[0] ? note : t[0] ? t : join_locked() ? k_join_locked : k_join_prompt);
 }
 /* (wjoin4) Story Mode's Join Online Game (FEmain_center_item4) has nothing to join while this peer hosts a room or is in
  * a game: its text becomes "Room ABC-DEFG" (the code the host reads out; the status text "Co-op: room ABC-DEFG, ..." of
@@ -732,11 +775,14 @@ static void on_code_input(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     int r = locked ? 0 : hulk_wasm_net_join(text);
     int ok = r > 0;
     fprintf(stderr, "hulk: frame %u: co-op: join code \"%s\" %s\n", SIM->frame, text,
-            ok ? "entered" : locked ? "refused (not remastered)" : r < 0 ? "refused (a room is open)" : "is no room code");
+            ok ? "entered" : locked ? "refused (not remastered)" : r == -3 ? "refused (in a co-op game)"
+            : r < 0 ? "refused (a player is in this peer's room)" : "is no room code");
     if (ok) g_join_status[0] = 0;               /* (wjoin4: the next status shows even when it repeats the last one's text) */
-    join_prompt(ok ? "Joining..." : locked ? k_join_locked : r == -1 ? "You are hosting: turn Online Co-op off first"
-                : r == -2 ? "Already joining a room: wait for it"
-                : r == -3 ? "You are in a game: turn Online Co-op off first"
+    char note[96] = {0};                        /* (wjoin5: a refusal says what the screen said when it opened) */
+    if (r < 0) hulk_wasm_net_join_note(note, sizeof note);
+    join_prompt(ok ? "Joining..." : locked ? k_join_locked : r < 0 && note[0] ? note
+                : r == -1 ? "A player is in your room: turn Online Co-op off first"
+                : r == -3 ? "You are in a co-op game: turn Online Co-op off first"
                 : "That is no room code: check it and try again");
     RET(0);
 }
@@ -772,6 +818,34 @@ static void join_test_type(void) {
     ff_call_this(((uint32_t*)PTR(rd32(w)))[12], w, 2, 8, 0);       /* (vfunc_12: 8, the A press) */
 }
 void hulk_wasm_join_frame(void) { join_test_type(); }
+/* (wjoin5) FETextInput::vfunc_12 (this, key, argument) -> handled: in join mode up (4) and down (0) on the code
+ * widget's box step through the room code's symbols only (host/room_code.h: in the widget's own order, A C E ... Y
+ * then 2 3 4 6 7 9), never 0, O or another character no code holds (the user, 12-07). The box is set one step short of
+ * the next symbol and the original takes the step (its sound, its wrap); the cheat screen keeps the whole alphabet. */
+void ffgo_000dd040(uint32_t, uint32_t, void*, void*);   /* the original */
+void ffh_hulk_app_text_input_key(uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    uint32_t key = ARG(0);
+    if (g_join && (key == 0 || key == 4) && ecx && *(uint8_t*)PTR(ecx + 0x74) && rd32(ecx + TI_STATE) == 2 &&
+        ecx == fe_find(CODE_WIDGET, TEXT_INPUT_TD)) {
+        static const char abc[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";     /* (the widget's 36) */
+        int cur = (int)rd32(ecx + TI_CURSOR), n = (int)rd32(ecx + TI_COUNT);
+        uint32_t slots = rd32(ecx + TI_SLOTS);
+        int32_t* p = cur >= 0 && cur < n && slots ? (int32_t*)PTR(slots + 4u * (uint32_t)cur) : 0;
+        if (p && *p >= 0 && *p < 36) {
+            int d = key == 4 ? 1 : -1, t = *p;
+            for (int k = 0; k < 36; k++) {
+                t = (t + d + 36) % 36;
+                if (room_sym(abc[t]) >= 0) break;
+            }
+            *p = key == 4 ? (t == 0 ? 35 : t - 1) : (t == 35 ? 0 : t + 1);
+            ffgo_000dd040(ecx, edx, st, rb);
+            if (log_on()) fprintf(stderr, "hulk: frame %u: join keyboard: key %u, box %d shows %c\n", SIM->frame, key, cur,
+                                  *p >= 0 && *p < 36 ? abc[*p] : '?');
+            return;
+        }
+    }
+    ffgo_000dd040(ecx, edx, st, rb);
+}
 
 /* ------------------------------------------------------------------------------------------- the church's Skin item
  * (wskin3) The church is the front end's "computer_interface" screen (fe_real.txt: the game exits to it from the

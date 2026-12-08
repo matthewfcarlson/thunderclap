@@ -299,6 +299,8 @@ struct State {
     u32 guest_weather_seed = 0;
     bool desync = false;
     bool relay_only = false;               // HULK_COOP_RELAY_ONLY=1 (tests): only relayed candidates
+    int pend_what = 0;                     // (wjoin5) a menu choice (1 host, 2 join pend_code) waiting for the last
+    std::string pend_code;                 // attempt's thread to end (w2c_hulk_net_status starts it)
     u32 hashes_ok = 0;
     std::thread signal_thread, pump_thread;
     // (wroll3) prediction and rollback (docs/multiplayer.md §22): every frame is played at once with the remote pads
@@ -1586,6 +1588,10 @@ void signal_guest(std::string code) {
         fail("could not join %s: %s", code.c_str(), refusal(r).c_str());
         return;
     }
+    if (S->stopping) {          // (wjoin5) turned off (or replaced by another join) while the lobby answered: give the slot back
+        api("POST", "/rooms/" + code + "/leave", "{}", j["token"].s, 3000);
+        return;
+    }
     S->token = j["token"].s, S->peer_key = j["peerKey"].s;
     if (getenv("HULK_NET_TEST") && !strcmp(getenv("HULK_NET_TEST"), "badpeer")) {
         SAY("test: a wrong peer key (HULK_NET_TEST=badpeer)");
@@ -1679,6 +1685,10 @@ void fail(const char* fmt, ...) {          // (S->mu held or not: only the statu
     va_start(ap, fmt);
     vsnprintf(b, sizeof b, fmt, ap);
     va_end(ap);
+    if (S->stopping) {          // (wjoin5) an attempt the player ended: its thread's last failure is no status any more
+        SAY("%s (after co-op was turned off: not shown)", b);
+        return;
+    }
     SAY("%s", b);
     S->why = b;
     S->status = ST_FAILED;
@@ -2049,6 +2059,8 @@ bool begin(Role role, std::string code) {
         return false;
     }
     S->status = role == R_HOST ? ST_WORKING : ST_JOINING;
+    if (role == R_GUEST && code.size() == ROOM_DIGITS_LEN && code.find_first_not_of("0123456789") == std::string::npos)
+        S->code = code;                         // (wjoin5: the status names the room at once, as signal_guest will)
     S->join_started = now_ms();
     S->turn.clear(), S->turn_str.clear(), S->stun_host.clear();
     S->signal_done = false;
@@ -2743,6 +2755,18 @@ void w2c_hulk_net_hash(struct w2c_hulk*, u32 update, u64 hash) {
     }
 }
 
+// (wjoin5, S->mu held) someone else is in this peer's game or room: a session runs, a guest is connected, being sent
+// the game or playing and not gone (a connecting one is not yet anyone), or (a guest) it is in the host's game
+static bool has_partners() {
+    if (S->role == R_GUEST) return S->session;
+    if (S->role != R_HOST) return false;
+    if (S->session || S->join_prepared) return true;
+    for (int k = 1; k <= kMaxGuests; k++)
+        if (S->peers[k] && S->peers[k]->st != P_GONE && S->peers[k]->st != P_CONNECTING && !S->peers[k]->left)
+            return true;                    // (a guest that said goodbye is gone, whatever its state still says)
+    return false;
+}
+
 // the menu's Online Co-op row (gfx/netplay.c): 0 off, 1 host a game, 2 join CODE. A peer of a session gets the host's
 // presses too (its menus follow pad 0): a guest ignores "host" and "join" while it is in a game, and "off" leaves.
 void w2c_hulk_net_menu(struct w2c_hulk*, u32 what, u32 code) {
@@ -2754,10 +2778,13 @@ void w2c_hulk_net_menu(struct w2c_hulk*, u32 what, u32 code) {
     }
     init_once();
     std::string c = code ? (const char*)M(code) : "";
-    bool busy;
+    bool busy, partners;
+    Role role;
     {
         std::lock_guard<std::mutex> lk(S->mu);
         busy = S->role != R_NONE && S->status != ST_FAILED;
+        partners = has_partners();
+        role = S->role;
     }
     if (what >= 10) {           // (wlog1) 10: send a report now, 11 / 12: Share Co-op Reports off / on
         if (what == 10) report_manual();
@@ -2767,25 +2794,71 @@ void w2c_hulk_net_menu(struct w2c_hulk*, u32 what, u32 code) {
         }
         return;
     }
-    if (what == 0) stop();
-    else if (busy) SAY("co-op: already %s", S->role == R_HOST ? "hosting" : "joining or in a game");
-    else begin(what == 1 ? R_HOST : R_GUEST, c);
+    if (what == 0) {
+        bool pending;
+        {
+            std::lock_guard<std::mutex> lk(S->mu);
+            pending = S->pend_what != 0;
+            S->pend_what = 0;
+            if (pending && S->role == R_NONE) S->status = ST_IDLE;
+        }
+        if (pending) SAY("co-op off: the attempt waiting to start is dropped");
+        stop();
+        return;
+    }
+    if (busy && what == 2 && !partners) {
+        // (wjoin5) a join typed while this peer hosts a room nobody is in (or is still making one), or while another
+        // join is under way: that room ends (or that join stops) and the typed room is joined, as Off then Join would
+        SAY("co-op: %s to join %s", role == R_HOST ? "closing this game's empty room" : "dropping the join under way",
+            c.c_str());
+        stop();
+        busy = false;
+    }
+    if (busy) SAY("co-op: already %s", S->role == R_HOST ? "hosting" : "joining or in a game");
+    else if (!S->signal_done) {
+        // (wjoin5) the last attempt's thread is still on its way out (a lobby request, its 150 ms sleep): begin() would
+        // refuse, leaving the menu saying "Joining..." with nothing under way; start once it has ended
+        std::lock_guard<std::mutex> lk(S->mu);
+        S->pend_what = (int)what;
+        S->pend_code = c;
+        S->status = what == 1 ? ST_WORKING : ST_JOINING;      // (the code shown is pend_code: the old thread's
+        S->why.clear();                                         // requests still name S->code)
+        SAY("co-op: %s once the last attempt has ended", what == 1 ? "hosting" : "joining");
+    } else begin(what == 1 ? R_HOST : R_GUEST, c);
 }
+
 // the status line: kind (ST_*), and into BUF the room's code or why it failed
 u32 w2c_hulk_net_status(struct w2c_hulk*, u32 buf, u32 cap) {
     init_once();
+    {   // (wjoin5) a menu choice that waited for the last attempt's thread (the module asks for the status every frame)
+        int pw = 0;
+        std::string pc;
+        {
+            std::lock_guard<std::mutex> lk(S->mu);
+            if (S->pend_what && S->signal_done) pw = S->pend_what, pc = S->pend_code, S->pend_what = 0;
+        }
+        if (pw) {
+            SAY("co-op: the last attempt has ended: %s now", pw == 1 ? "hosting" : "joining");
+            if (!begin(pw == 1 ? R_HOST : R_GUEST, pc)) {
+                std::lock_guard<std::mutex> lk(S->mu);
+                if (S->role == R_NONE && S->status != ST_FAILED) S->status = ST_IDLE;
+            }
+        }
+    }
     std::lock_guard<std::mutex> lk(S->mu);
     static const std::string none;
     // (wlog1) idle: only the report's note (S->code may be stale), for a minute
     const std::string& t = S->status == ST_FAILED ? S->why
-                           : S->status == ST_IDLE ? (now_ms() < S->report_until ? S->report_note : none) : S->code;
+                           : S->status == ST_IDLE ? (now_ms() < S->report_until ? S->report_note : none)
+                           : S->pend_what == 2 ? S->pend_code : S->code;
     if (cap) {
         size_t n = std::min<size_t>(t.size(), cap - 1);
         memcpy(M(buf), t.data(), n);
         M(buf)[n] = 0;
     }
     // (wshare1) bit 8: a lobby address is compiled in (netplay.local.json), so Share Co-op Reports defaults On
-    return (u32)S->status | (HULK_NET_BAKED_LOBBY ? 0x100u : 0u);
+    // (wjoin5) bit 9: someone else is in this peer's game or room (has_partners): a typed join is refused, not taken
+    return (u32)S->status | (HULK_NET_BAKED_LOBBY ? 0x100u : 0u) | (has_partners() ? 0x200u : 0u);
 }
 
 // the app quits (start.cpp hulk_app_quit): the guests get the last sets, everyone a goodbye; a guest's folder goes

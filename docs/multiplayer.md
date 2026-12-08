@@ -959,14 +959,35 @@ steps a box through A-Z and 0-9, A enters). In join mode the screen's prompt sho
 its "Co-op: ", fitted to the line by its width in the font: a reason in brackets goes first, then words, ending
 "...") and the entered text goes to the join instead of the cheat check (fe_options.c answers the front-end function "DoFECodeInput" with a handler that forwards to the game's own outside join
 mode); Code Input itself stays the cheat screen. The pause menu has no keyboard: Join a Game there says to join from the
-main menu. The menus show a room's code as those 7 characters (src/platform/wasm/host/room_code.h): 6 base-22 symbols of
-the Worker's 8-digit number (wjoin3: only 2 3 4 6 7 9 A C D E F H J K M N P R T W X Y, none that the font or an eye mixes up; shown as "ABC-DEFG", the dash ignored when typed) and a check symbol that catches any one
-wrong character; the Worker and the runner's requests keep the digits. While co-op is on, the Online Co-op row's label
+main menu. The menus show a room's code as those 7 characters (src/platform/wasm/host/room_code.h): 6 base-21 symbols of
+the Worker's 8-digit number (wjoin3: only 2 3 4 6 7 9 A C E F H J K M N P R T W X Y, none that the font or an eye mixes up; shown as "ABC-DEFG", the dash ignored when typed; wjoin5 dropped D, which reads as O, so the Worker's codes are below 21^6 = 85,766,121 and games before wjoin5 read them as other characters: games and Worker change together) and a check symbol that catches any one
+wrong character; in join mode the keyboard's boxes step only through those 21 symbols (A C E ... Y, then 2 3 4 6 7 9;
+an entry hook on FETextInput::vfunc_12 0x000dd040, wjoin5), never 0, O or another character no code holds; the Worker and the runner's requests keep the digits. While co-op is on, the Online Co-op row's label
 shows the status: "Co-op: room 0BRRAEW, waiting for players" / "..., 2 players" / "joining ..." / why it failed. In a
 session the label is set at the same update on every peer from what they all know (the code, how many play), so the
 menus stay equal. Launch options do the same: `--host`, `--join 0BRRAEW` or `--join 12345678` (HULK_COOP_HOST=1, HULK_COOP_JOIN=CODE). The lobby server's URL and
 the app key are compiled into the app (18.1); `HULK_NET_WORKER` / `HULK_NET_KEY`, or `coop.txt` in the app folder (the
 URL on its first line, `key=HEX` on another), override them.
+
+**Joining while this peer has a room (wjoin5, 2026-12-07).** A code typed while this peer hosts a room nobody is in
+(none connected, being sent the game or playing; a guest still connecting counts as nobody), is still making one, or
+is already joining another, replaces it: the runner ends that room (the lobby's DELETE) or join and joins the typed room
+(w2c_hulk_net_menu), and the row's Host a Game becomes Join a Game (so Off and Host stay real changes). The join waits
+in the runner (`pend_what`, started from the status call each frame) while the last attempt's thread is still ending,
+which `begin()` used to refuse. The screen says so before anything is typed: "Enter the host's room code (your room
+ABC-DEFG closes)". Refusals are said when the screen opens, not after the code: in a session "You are in a co-op game:
+turn Online Co-op off first" (from G alone, so every peer's menu says the same), and outside one with a partner in the
+room (status bit 0x200) "A player is in your room: ...". The row's Join a Game opens the keyboard in the same cases
+(wjoin4 kept it closed while hosting). A host whose last guest has left keeps the room open on purpose: a dropped or
+desynced guest rejoins with the same code, the menus show it (the row, Story Mode's "Room ABC-DEFG"), and joining
+elsewhere now just closes it. The row itself follows what co-op does (fe_options.c `coop_row_choices`, netplay.c `hulk_wasm_net_row_mode`; the user
+12-07: "you can host a game and join a game at the same time" read oddly): while this peer hosts or makes a room its
+choices read Stop Hosting / Hosting / Join Another and its value is Hosting (set without applying it, also for a
+launch option's room; port_settings.c `apply_coop` notes the value before applying, so a row set inside its own apply
+stays consistent); otherwise, and always in a session (the row's text is game state there; the label and texts only
+move at updates), Off / Host a Game / Join a Game, and a Join a Game chosen in a session goes back to Host a Game on
+every peer. Test: `coop:12000:2 --test-env HULK_COOP_TEST_KEYBOARD=1 HULK_COOP_TEST_REHOST=1
+HULK_SETTINGS=remastered=1` (guest 1 hosts its own room by the launch option, then types the host's code).
 
 **Hosting turns the extra Hulks on itself (wnet2, the user 11-24).** Hulk k exists while slot k is in the session's
 set: coop.c reads netplay.c's `hulk_net_mask()` (game state, equal on every peer at every update), so a guest's Hulk is

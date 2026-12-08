@@ -830,6 +830,12 @@ def test_coop(t, exes, base, spec):
                     # Mode's Join Online Game (wjoin2: two downs past the greyed Continue Game with no save, A)
                     extra = dict(HULK_COOP_TYPE="@" + code, HULK_INPUT="300-305:10,450-455:2,520-525:2,590-595:0/1" +
                                  extra["HULK_INPUT"][len(START_SCRIPT):])
+                    if t.get("env", {}).get("HULK_COOP_TEST_REHOST") == "1":
+                        # (wjoin5) guest 1 first hosts a room of its own (the launch option; the Online Co-op row then
+                        # says Hosting: setting coop=1), nobody joins it, and the code it then types must close that
+                        # room and join the host's (wjoin4 refused it: "You are hosting: turn Online Co-op off first").
+                        # (HULK_SETTINGS_AT does not fire in co-op runs.)
+                        extra["HULK_COOP_HOST"] = "1"
             if k == 1 and t.get("env", {}).get("HULK_COOP_TEST_MENU") == "1":
                 # (wcoopmenu1) guest 1 opens its co-op menu with START and resumes (A), opens it again, chooses Leave
                 # Game (down, A) and confirms (down to Leave, A); the guest's pad is neutral while it is open
@@ -968,6 +974,21 @@ def test_coop(t, exes, base, spec):
                     and m["back"] and "hulk-coop-" not in m["back"][-1][1] and r.get("rc") == 0):
                 ok = False
                 r["why"] = "the guest's menu did not run as scripted: %s" % json.dumps(m)
+        if t.get("env", {}).get("HULK_COOP_TEST_REHOST") == "1" and role == "guest1":
+            # (wjoin5) its own room was made, the typed code closed it (the lobby saw the DELETE) and joined the host's
+            gtxt = open(os.path.join(base, role, "stdout.txt"), errors="replace").read()
+            slog = open(os.path.join(base, "server.log"), errors="replace").read()
+            own = re.findall(r"hosting room (\d+)", gtxt)
+            r["rehost"] = {"own_room": own[:1],
+                           "closed": "closing this game's empty room" in gtxt,
+                           "row_join": "setting coop=2" in gtxt,
+                           "deleted": bool(own) and ("DELETE /rooms/%s " % own[0]) in slog,
+                           "refused": bool(re.search(r"join code .* refused", gtxt)), "joined": r["joined_frame"]}
+            m = r["rehost"]
+            if not (m["own_room"] and m["closed"] and m["row_join"] and m["deleted"] and not m["refused"]
+                    and m["joined"] is not None):
+                ok = False
+                r["why"] = "the hosting guest's typed join did not replace its room: %s" % json.dumps(m)
         if resync and role == "guest1":
             gtxt = open(os.path.join(base, role, "stdout.txt"), errors="replace").read()
             htxt = open(os.path.join(base, "host", "stdout.txt"), errors="replace").read()
