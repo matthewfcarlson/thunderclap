@@ -11,6 +11,17 @@
 #include "gen/owners.h"
 #include "decls/content_load.h"   // (recs1) ContentLoadArgs
 #include "game/wsm_rooms.h"   // (wslots1) room slots past 20 (port builds)
+// (wslots2) the district slots a walk visits, district key i and district pool i of a view of the 22 pools (port
+// builds: game/wsm_rooms.h)
+#if defined(HULK_PORT_ABI)
+#define HULK_WSM_NDIST hulk_wsm_ndistricts()
+#define HULK_WSM_DKEY(a, i) (*hulk_wsm_dkey(a, i))
+#define HULK_WSM_DSLOT(a, i) (*hulk_wsm_dpool(&a[20], i, 0))
+#else
+#define HULK_WSM_NDIST 2
+#define HULK_WSM_DKEY(a, i) (a[i])
+#define HULK_WSM_DSLOT(a, i) (a[20 + (i)])
+#endif
 #define TREE_TU_BEGIN namespace fn_f43ea553 {
 #define TREE_TU_END }
 #define TREE_LOCAL_CCollisionTrack
@@ -338,8 +349,8 @@ void District_205860::FUN_00205860(int id)
     struct Frame {
         char label[0x100];
     } fr;
-    for (int i = 0; i < 2; i++) {
-        if (ids[i] != id)
+    for (int i = 0; i < HULK_WSM_NDIST; i++) {   // (wslots2) every district key
+        if (HULK_WSM_DKEY(ids, i) != id)
             continue;
         if (!FUN_002046b0(id)) {
             _sprintf(fr.label, "%s_district_%d", name, id);
@@ -1049,18 +1060,18 @@ bool MapLoader::FUN_00207580(int a1, bool a2)
     for (;;) {
         f.key = f.node->key;
         int j = 0;
-        while (j < 2 && keys[j] != f.key)
+        while (j < HULK_WSM_NDIST && HULK_WSM_DKEY(keys, j) != f.key)   // (wslots2) every district key
             j++;
         int ref;
-        if (j >= 2) {
+        if (j >= HULK_WSM_NDIST) {
             FUN_000964a0(f.path, 0x100, "art/locations/%s/%s_district_%d.p3d", str1, str2, f.key);
             _sprintf(f.name, "%s_district_%d", str2, f.key);
             ((owners::C_207150 *)this)->FUN_00207150();
             if ((*(char*)((char*)&DAT_004c91d8 + 1)) != 0) {
                 int s = 0;
-                while (s < 2 && slots[20 + s].used != 0)
+                while (s < HULK_WSM_NDIST && HULK_WSM_DSLOT(slots, s).used != 0)   // (wslots2) every district slot
                     s++;
-                slot = s < 2 ? (char *)&slots[20 + s] : 0;
+                slot = s < HULK_WSM_NDIST ? (char *)&HULK_WSM_DSLOT(slots, s) : 0;
                 char *d = slot + 5;
                 char *src = f.name;
                 char c;
@@ -1105,10 +1116,10 @@ bool MapLoader::FUN_00207580(int a1, bool a2)
                 if ((*(char*)((char*)&DAT_004c91d8 + 1)) != 0) {
                     int k2 = f.node->key;
                     int m = 0;
-                    while (m < 2 && keys[m] != k2)
+                    while (m < HULK_WSM_NDIST && HULK_WSM_DKEY(keys, m) != k2)
                         m++;
-                    if (m < 2)
-                        ref = slots[20 + m].f38;
+                    if (m < HULK_WSM_NDIST)
+                        ref = HULK_WSM_DSLOT(slots, m).f38;
                 }
             }
         }
@@ -1131,10 +1142,10 @@ bool MapLoader::FUN_00207580(int a1, bool a2)
         }
         pending = 0;
         int q = 0;
-        while (q < 2 && keys[q] != 0)
+        while (q < HULK_WSM_NDIST && HULK_WSM_DKEY(keys, q) != 0)
             q++;
-        if (q < 2)
-            keys[q] = f.key;
+        if (q < HULK_WSM_NDIST)
+            HULK_WSM_DKEY(keys, q) = f.key;
         int arg2_ = f44;
         ((Thing_207580 *)((owners::Obj_203db0 *)this)->FUN_00203db0((hulk_intptr)(f.key)))->FUN_002660a0(arg2_);
     }

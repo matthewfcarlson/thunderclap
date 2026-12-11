@@ -870,7 +870,8 @@ the host's story with no saves of their own. wcoop1 builds the game side in one 
   the actor manager's main-actor word holds that Hulk while the original runs. Built, not yet seen working (the tutorial
   has no enemies).
 - **Leash and falls.** A player more than 300 units (horizontally; 80 at first, the user found it too short, 11-24; 200,
-  then 300 with streaming, section 19; 400 with the 40 room slots of scaled heaps, wslots1) from the main actor, or below y = -45, is put back 5
+  then 300 with streaming, section 19; 400 with the 40 room slots of scaled heaps, wslots1; 800 with 64 room and 6
+  district slots, wslots2) from the main actor, or below y = -45, is put back 5
   units behind him. Streaming then never has to hold rooms far from the main actor (the game loads rooms to ~390 units
   around the camera); no second focus point is needed while the leash holds.
 - **Down and respawn (first version of 8.2).** An extra Hulk whose life state leaves 0 is down (the engine removes him
@@ -1388,9 +1389,9 @@ more, and more varied, training data than two recorded sessions.
 **The game heaps.** The "game heap" behind 0x00266e00 is a set of core::MemoryDlAllocator heaps carved at start-up
 (0x0008d480 -> 0x0008d3a0, ids 3..18) out of the default heap (malloc; on this port the arena). Their sizes are
 constants in the XBE's table 0x00400520 (`{name, size, 0}` by id), not a share of the console's memory:
-GlobalMemoryStatus (0x00209f01; 64 MB here, as on a retail console) is only stored. Heaps 19..40 are carved later
-from the Room Heap (7): two district heaps of 200 KiB and twenty room-data heaps of 0x25800 bytes (0x00204e40), which
-fill it (3,023 of 3,050 KiB). A heap that cannot serve a request calls 0x0008d320, which spins forever.
+GlobalMemoryStatus (0x00209f01; 64 MB here, as on a retail console) is only stored. Heaps 19..40 are carved later:
+two district ("texture data") heaps of 200 KiB from the Stream Heap (11; 0x00205910) and twenty room-data heaps of
+0x25800 bytes from the Room Heap (7; 0x00204e40), which fill it (3,000 of 3,050 KiB). A heap that cannot serve a request calls 0x0008d320, which spins forever.
 
 With the remastered edition on (or the developer's `dev_coop_local` > 1) the app doubles every table size but the
 Debug Heap's before any game code runs (`ff_boot_image_loaded`, called by boot.c after the image is loaded;
@@ -1476,6 +1477,100 @@ small, the walks showed no gain (median 386 against 388 units, 5 against 6 walks
 spreads of 250-600 there differed little (at 400, one placement in a non-resident room in both builds). coop.c's leash
 is `LEASH_WIDE` 400 when the manager has 40 slots and stays 300 otherwise (a session whose heaps are not scaled: an
 online host with Remastered Edition off keeps 20 slots).
+
+**64 room slots and 6 district slots; the leash 800 (wslots2, 2026-12-11).** With 40 room slots the two district slots
+bound how far apart the Hulks could be; downtown has six districts. The district slots now follow the rooms' pattern
+(include/game/wsm_rooms.h): districts 2.. are `hulk_wsm_dpools` with their keys in `hulk_wsm_dkeys` (game state; the keys
+cannot grow in place, the manager's +0x578 follows them) and their 200 KiB heaps at ids 90..93 of `hulk_heap_ext` (now 48
+ids: 44 rooms, 4 districts). The constructor 0x00208210 sets `hulk_wsm_districts` to 6 once the Stream Heap has grown by
+half, else 2. Every district walk goes through `hulk_wsm_dpool` / `hulk_wsm_dkey` under `HULK_PORT_ABI` (a whole-XBE scan
+for the pools' and keys' displacements and the helpers' callers): 0x00203db0 (a district's inventory), 0x00204540
+(lookup by name), 0x00204720 / 0x00204760 (add / clear a key), 0x00205860 (free a district with no rooms), 0x00205910
+(heap set-up), 0x002059d0, 0x002061e0, 0x00207150 and 0x00207580 (the district load). Only 0x00207150 has the count as
+behaviour: before a district load it frees a district no room needs, or unloads the farthest unwanted room, until fewer
+than two districts are held (and spins when neither is possible). It keeps that threshold unless gfx/stream.c raises it
+by the districts only extra Hulks' rooms hold (`hulk_wsm_dlimit`, game state written from game state), and with a district
+slot free and nothing to unload it stops instead of spinning: the main actor's districts are freed exactly as before.
+stream.c's caps keep the districts of the rooms that hold or want a slot within the manager's count.
+
+The rooms: the Room Heap is scaled to at least 320% whenever the heaps are scaled (stream.c `HEAP_PCT_ROOMS`; the other
+heaps stay at 200%), which the constructor's ratio turns into 64 room slots (ids 46..89). Two Hulks never needed more
+than 38 in the city; three need up to 54.
+
+Fit from the location tables (downtown night, 128 rooms, 6 districts; an extra Hulk's room and whole set beside the
+main actor's; 24 directions from every room):
+
+| room / district slots | 2 Hulks, 400 / 600 / 800 / 1,000 units | 3 Hulks, 400 / 500 / 600 / 800 units |
+|---|---|---|
+| 40 / 2 (wslots1) | 85 / 72 / 59 / 51% | 63 / 50 / 41 / 25% |
+| 40 / 4 | 100 / 100 / 100 / 100% | 95 / 90 / 88 / 88% |
+| 64 / 4 | 100% | 100 / 99.7 / 99.6 / 98.8% |
+| 64 / 6 | 100% | 100% |
+
+Outskirts day (os_day, 181 rooms, 4 districts; play4 reaches it at ~76,200): two Hulks fit 99 / 97 / 95 / 92% with 40/2
+and 100% with 4 districts; three Hulks 89 / 76 / 69 / 62% at 400 / 500 / 600 / 800 with 40/2, 72% at 800 with 40/4, 100%
+with 64 rooms (peak 55 slots).
+
+Walked straight out in the city from 13,000 (`HULK_COOP_WALK=SPEED:EVERY`, leash off; walks, then how many got past 600
+units, the median reach and the stream's put-backs; the 40/2 build is HEAD's app, 116445, in the same job):
+
+| walk | 40 rooms / 2 districts | 40 / 4 | 64 / 6 |
+|---|---|---|---|
+| 2 Hulks, 1.5 for 600 (to 900) | 24 of 24, median 860, 1 put back | 25 of 25, 874, none | 24 of 24, 874, none |
+| 3 Hulks, 1.5 for 600 | 26 of 50, 611, 34 | 25 of 48, 630, 58 | 47 of 48, 859, none |
+| 3 Hulks, 2.0 for 600 (to 1,200) | crashed at 15,835 (below) | - | 48 of 48, 1,161, none |
+| 3 Hulks, 3.0 for 300 (to 900) | 42 of 98, 552, 71 | - | 100 of 100, 876, none |
+| 3 Hulks, 1.0 for 500 (to 500; past 400) | 47 of 58, 480, 14 | - | 57 of 60, 497, none |
+| 3 Hulks, 1.2 for 700 (to 840) | 20 of 42, 571, 36 | - | 16 of 18, 763, none (the diverged replay sat in a menu 19,500-28,700) |
+| 2 Hulks from 38,000, 2.0 for 600 | 10 of 11, 1,149, none | - | 9 of 10, 1,150, none |
+| 3 Hulks from 38,000, 2.0 for 600 | 15 of 18, 1,129, none | - | 15 of 18, 1,129, none |
+| os_day (play4 from 77,000), 2 Hulks, 2.0 for 600 | 19 of 20, 1,078, 5 | - | 19 of 19, 1,144, none |
+| os_day, 3 Hulks, 1.5 for 600 | 30 of 40, 777, 19 | - | 36 of 38, 846, none |
+
+(Jobs 116455-116464: the 40/4 build 116446, and 64/6 at `HULK_HEAP_SCALE=320`; 116488-116491 and 116512-116516: build
+116477, the final one but for the leash and the district-load wait; os_day 116575/116576 on the final build. Falls,
+y < -45, are the outskirts' own: 6-9 a run in both builds.) In os_day with the real leash three Hulks walked out to
+the soft zone and back with no stream put-back (116577) and spreads of 780 ran clean to 89,500 (116578).
+Four districts alone help two Hulks but not three: with 40 room slots the room count binds again and the extra districts
+let more of their rooms compete for it (more put-backs). From 38,000 (smaller sets) every build reaches the walk's end.
+coop.c's leash is `LEASH_FAR` 800 with 64 room and 6 district slots (400 with 40, 300 with 20): a third below the
+reach the walks found, with the soft zone from 640. Teleport spreads (`HULK_COOP_SPREAD`) of 500, 600, 700, 800 and 1,000
+units from 13,000 to 30,000 and from 38,000 to 52,000, two and three Hulks, ran clean (no stream put-backs, no floor
+warnings; a Hulk placed in a room that is not resident is held until it streams in).
+
+**wslots1's build hangs with Hulks far apart (leash off).** In two of these walks HEAD's app spun for good in 0x00207150
+(sampled: 0x00207150 -> 0x00204c10; 116488 two Hulks 2.0:600 at 29,591, 116516 three Hulks 1.7:800 at 28,600): both
+district slots held by wanted rooms and none unwanted, so it can neither free a district nor unload a room. It also
+once made an indirect call through a freed object (`this` 0x02415850, vftable 0x02415d98 in the arena; 116489's control,
+three Hulks 2.0:600, ~15,835, right after the second Hulk fell into a resident room and the rooms ahead were loaded for
+him; not investigated further). Neither was seen with the 400 leash, nor in 50+ runs of the 64/6 build. Beyond the
+threshold rule above, stream.c's load hook makes a district load wait (as wstream3's room loads) when 0x00207150 could
+free no district slot (`district_room`). With 64 rooms and 2 districts (`HULK_HEAP_SCALE=140`: the Stream Heap below
+150%) the two-Hulk walk reached that state at the very update HEAD hung in (29,591): the load waited one update, the
+run went on to 30,000 (116573; three Hulks 116574). Unscaled sessions (20 / 2, `HULK_HEAP_SCALE=100`, the same walks)
+run as HEAD's, room-bound, and finish (116568/116569). Synchronous loads (a script's, 0x00207580 with its second
+argument set) pass the hook as before.
+
+Memory: the Room Heap grows from 6,100 to 9,760 KiB (+3,660 KiB, the game heaps 29,534 -> 33,194 KiB of arena); the
+four district heaps take 800 KiB of the doubled Stream Heap (peak 3,029 -> 3,834 of 7,280 KiB in remastered play3); the
+game-state additions are ~3.7 KB. Only pages the rooms write are touched (a room's data peaks at 97 KiB of its 150; a
+district's at 173 of 200), and the rollback ring stores an all-zero page as nothing and shares unchanged pages: with
+three Hulks 400 units apart the ring's peak (a keyframe every frame, `HULK_RINGSTAT=1`, 13,000-19,000) went from 98.0 to
+102.6 MB and a keyframe's mean save from 3.13 to 3.31 ms (116525); a rolltest snapshot is 72.6 MB (116503). On a
+handheld the cost is the ~3.6 MiB of address space plus the rooms actually held: up to ~24 more (~2 MiB) with three
+Hulks far apart. The renderer's textures: the Metal runs with two Hulks 700 units apart peaked at 12.1 MB of texture
+memory against 10.2 MB for HEAD's app in the same job (116561/116562; HEAD's leash keeps him within 400).
+
+Gates (D187; final build 116536): play3:30000 faithful records identical to HEAD's (116536, also 116446/116477);
+remastered play3 identical (116545: the extra slots and the larger Room Heap change nothing while one Hulk plays);
+co-op from 13,000 at the default spread identical (116546); spreads of 780 units (inside the real leash) two and three
+Hulks from 13,000 / 15,000 / 38,000 clean to 30,000 / 52,000 (116547-116550); walks with the real leash (116551/116552:
+pulled back by the soft zone, median ~770, 2-3 leash put-backs, none by the stream) and without it (116553/116554:
+to 1,163 / 1,282 units, none put back); views 0 and 1 with spread 700 (116555/116556); rolltest 14,000-16,000 with three
+Hulks spread 700 identical (116557); coop:12000:2 and coop-sprint:24000:3 with MISPREDICT=5 and the session matrix
+(on-on, on-off, off-off, heapscale, three-mixed) agree (116558-116560); Metal shots of downtown from both views, 120
+updates after each spread (116561/116562); tests/net/coop_loop.sh 3 peers 3,000 frames PASS (transport only: unchanged
+code); tree_tu verify --relocs (116507: 139 MATCH, 49 equivalent hashes unchanged, no view changes).
 
 **Tests.** play3 to 60,000 frames with co-op off, against HEAD's app: identical records (job 112134). Measurements:
 jobs 112105-112111, 112126-112131 (`HULK_COOP_FROM=38000`, `HULK_COOP_SPREAD`, `HULK_COOP_LEASH=3000`,

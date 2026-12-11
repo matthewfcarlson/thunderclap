@@ -39,7 +39,12 @@
  * for good (no later transition of his loads it again while he stays in the sets that hold it). (wslots1) With the
  * Room Heap scaled the manager has 40 room slots (the tree's game/wsm_rooms.h: slots 20.. and their heaps, ids 46..,
  * outside the manager object), so CAP is the manager's count: a main actor's set (up to 19 rooms) and an extra
- * Hulk's whole set fit together, and the two district slots bind first. All of
+ * Hulk's whole set fit together, and the two district slots bind first. (wslots2) 64 room slots (the Room Heap at
+ * 320% whenever the heaps are scaled) and 6 district slots (the Stream Heap doubled; game/wsm_rooms.h: districts 2..
+ * and their keys outside the manager object): CAP and DCAP are the manager's counts, the caps keep
+ * the districts to the manager's count (DCAP), and the threshold at which the game's 0x00207150 frees a district before
+ * a district load is raised from two by the districts only our rooms hold (hulk_wsm_dlimit): the main actor's own
+ * districts are freed exactly as before, and a game with no co-op Hulk far out plays as the original. All of
  * it reads game state only (the session's Hulks, their positions, the manager's tables): every peer does the same at
  * the same update. Knobs: HULK_COOP_STREAM=0 (no extra rooms: measurements), HULK_STREAM_LOG=1 (promotions, drops, put-backs; each location's sets and rooms on its first
  * pump), 2 (+ the occupancy every 300 updates). */
@@ -67,7 +72,8 @@ static uint32_t rd(uint32_t a) { return a ? *(uint32_t*)PTR(a) : 0; }
 static int16_t rs(uint32_t a) { return *(int16_t*)PTR(a); }
 static float rf(uint32_t a) { return *(float*)PTR(a); }
 static uint32_t A(const void* p) { return (uint32_t)(uintptr_t)p; }
-#define HEAP_EXT 20                     /* (wslots1) ids 46..65: the tree's hulk_heap_ext (engine/heap_ext.h) */
+#define HEAP_EXT 48                     /* (wslots1) ids 46..93: the tree's hulk_heap_ext (engine/heap_ext.h; 44 rooms,
+                                         * then (wslots2) 4 districts) */
 extern uint8_t hulk_heap_ext[];
 static uint32_t heap_slot(uint32_t id) { return id < 46 ? HEAP_SLOTS + 16 * id : A(hulk_heap_ext) + 16 * (id - 46); }
 
@@ -90,6 +96,10 @@ void hulk_wasm_boot_config(char* buf, int cap) {
 
 /* the heap scale for a session that may play co-op: the remastered edition or the developer's co-op Hulks */
 #define HEAP_PCT_COOP 200
+/* (wslots2) the Room Heap's at least: 64 room slots of 0x25800 bytes in the original's ratio (the tree's
+ * game/wsm_rooms.h counts them from its size), room for three Hulks' sets 600+ units apart (9,760 KiB; 6,100 at 200%) */
+#define HEAP_PCT_ROOMS 320
+#define ROOM_HEAP 7
 void ff_boot_image_loaded(void) {
     int pct = 100;
     g_boot_rem = hulk_remastered() != 0;
@@ -105,10 +115,12 @@ void ff_boot_image_loaded(void) {
     for (uint32_t id = 3; id < 19; id++) {
         uint32_t* size = (uint32_t*)PTR(HEAP_TABLE + 12 * id + 4);
         if (!*size || id == 9) continue;                            /* (9: the debug heap) */
-        uint64_t s = (uint64_t)*size * (uint32_t)pct / 100;
+        uint32_t p = id == ROOM_HEAP && pct < HEAP_PCT_ROOMS ? HEAP_PCT_ROOMS : (uint32_t)pct;
+        uint64_t s = (uint64_t)*size * p / 100;
         *size = (uint32_t)((s + 0x7ff) & ~0x7ffull);
     }
-    fprintf(stderr, "hulk: game heaps at %d%% (co-op or remastered)\n", pct);
+    fprintf(stderr, "hulk: game heaps at %d%%, the Room Heap at %d%% (co-op or remastered)\n", pct,
+            pct < HEAP_PCT_ROOMS ? HEAP_PCT_ROOMS : pct);
 }
 
 /* HULK_HEAP_LOG=N: every N updates each dl heap's live bytes, its peak, the break's high water and its size */
@@ -141,18 +153,27 @@ static void heap_log(void) {
 /* ------------------------------------------------------------------------------------------------ streaming */
 #define MAXP 3
 #define NROOMS 0x400
-/* (wslots1) the manager's room slots: 20, or up to 40 when the Room Heap was scaled (the tree's game/wsm_rooms.h: the
+/* (wslots1) the manager's room slots: 20, or up to 64 when the Room Heap was scaled (the tree's game/wsm_rooms.h: the
  * count and slots 20.. are module game state, set by the constructor 0x00208210) */
+#define ROOMS_MAX 64                    /* the tree's HULK_WSM_ROOMS_MAX */
+#define DISTRICTS_MAX 6                 /* (wslots2) the tree's HULK_WSM_DISTRICTS_MAX */
 extern int32_t hulk_wsm_rooms;
 extern uint8_t hulk_wsm_pools[];
+extern int32_t hulk_wsm_districts, hulk_wsm_dlimit;   /* (wslots2) the district slots; 0x00207150's threshold */
+extern int32_t hulk_wsm_dkeys[];
 #define CAP room_slots()
-static int room_slots(void) { return hulk_wsm_rooms > 20 && hulk_wsm_rooms <= 40 ? hulk_wsm_rooms : 20; }
+#define DCAP district_slots()
+static int room_slots(void) { return hulk_wsm_rooms > 20 && hulk_wsm_rooms <= ROOMS_MAX ? hulk_wsm_rooms : 20; }
+static int district_slots(void) {
+    return hulk_wsm_districts > 2 && hulk_wsm_districts <= DISTRICTS_MAX ? hulk_wsm_districts : 2;
+}
 int hulk_wasm_stream_room_slots(void) { return room_slots(); }
+int hulk_wasm_stream_district_slots(void) { return district_slots(); }
 #define MAIN_UNRES 15                   /* (wfall1) the detector's updates */
 #define STRAY 45                        /* updates an extra Hulk's room may be away before he is put back */
 #define REG_PTR 0x004e231cu             /* 0x001c3d90's object: +4 the rooms (+0x28 last index, +0x2c the array) */
 #define M_SLOTS 0x48                    /* 22 x 0x3c: 20 rooms, 2 districts; +4 used */
-#define M_DISTRICTS 0x570               /* int[2]: the resident districts' keys */
+#define M_DISTRICTS 0x570               /* int[2]: the resident districts' keys (wslots2: then hulk_wsm_dkeys) */
 #define M_TRANS 0x58c                   /* short* entries */
 #define M_REQUEST 0x590                 /* the entry being loaded (0: none) */
 #define M_NTRANS 0x594
@@ -306,6 +327,14 @@ static int has(const int32_t* v, int n, int32_t x) {
 static uint32_t room_slot(uint32_t m, uint32_t i) {   /* (wslots1) room slot i's pool */
     return i < 20 ? m + M_SLOTS + SLOT_SIZE * i : A(hulk_wsm_pools) + SLOT_SIZE * (i - 20);
 }
+static int32_t district_key(uint32_t m, int i) {   /* (wslots2) district key i (0: free) */
+    return i < 2 ? (int32_t)rd(m + M_DISTRICTS + 4 * (uint32_t)i) : hulk_wsm_dkeys[i - 2];
+}
+static int district_held(uint32_t m, int32_t d) {
+    for (int i = 0; i < DCAP; i++)
+        if (district_key(m, i) == d) return 1;
+    return 0;
+}
 static int slot_of(uint32_t m, int id) {
     char name[64];
     snprintf(name, sizeof name, "%.31s_r%03d", (const char*)PTR(m + M_NAME), id);
@@ -360,7 +389,10 @@ static void stream_apply(uint32_t m, int after_delta, int to_room) {
     int n = off ? 1 : hulk_wasm_coop_players();
     int any_ours = 0;
     for (int i = 1; i < NROOMS && !any_ours; i++) any_ours = g_sm.ours[i];
-    if (n < 2 && !any_ours) return;
+    if (n < 2 && !any_ours) {
+        if (hulk_wsm_dlimit) hulk_wsm_dlimit = 0;               /* (wslots2) the original's threshold */
+        return;
+    }
     if ((int32_t)rd(m + M_BUSY) > 0 || *(uint8_t*)PTR(m + M_LOCKED) || !rd(m + M_TRANS) || rd(m + M_NTRANS) == 0) return;
     /* (wstream3) after a transition the anchor is still the room he left (0x00208920 stores the new one after the
      * transition 0x00208040 -> 0x00207a00): the main actor's set is the entry's to-room's */
@@ -437,7 +469,7 @@ static void stream_apply(uint32_t m, int after_delta, int to_room) {
         }
         if (s != 0) continue;
         int32_t d = rs(r.rec[id] + R_DISTRICT);
-        if (occ + 1 > CAP || (!has(dist, nd, d) && nd >= 2)) continue;
+        if (occ + 1 > CAP || (!has(dist, nd, d) && nd >= DCAP)) continue;
         if (!has(dist, nd, d)) dist[nd++] = d;
         st[id] = 2;
         g_sm.ours[id] = 1;
@@ -470,7 +502,7 @@ static void stream_apply(uint32_t m, int after_delta, int to_room) {
     if (fl) skip[fl] = 1;
     occ = occupancy(st, &r);
     nd = districts(st, &r, dist);
-    while (occ > CAP || nd > 2) {
+    while (occ > CAP || nd > DCAP) {
         int victim = -1;
         for (int i = 0; i < r.n && victim < 0; i++) {           /* the game's unwanted, in another district first */
             int id = r.ids[i];
@@ -481,7 +513,7 @@ static void stream_apply(uint32_t m, int after_delta, int to_room) {
         for (int i = nc - 1; i >= 0 && victim < 0; i--) {       /* ours, the least wanted first */
             int id = c[i].id;
             if (!g_sm.ours[id] || st[id] == 0 || skip[id]) continue;
-            if (nd > 2 && occ <= CAP && has(dm, ndm, rs(r.rec[id] + R_DISTRICT))) continue;
+            if (nd > DCAP && occ <= CAP && has(dm, ndm, rs(r.rec[id] + R_DISTRICT))) continue;
             victim = id;
         }
         for (int id = 1; id < NROOMS && victim < 0; id++)       /* (ours no candidate names: none, normally) */
@@ -504,6 +536,28 @@ static void stream_apply(uint32_t m, int after_delta, int to_room) {
     }
     if (occ > CAP && log_level())
         fprintf(stderr, "wsm: frame %u: %d rooms hold or want a slot (room %d loading)\n", SIM->frame, occ, fl);
+    /* (wslots2) 0x00207150's threshold: two (the main actor's districts, as the original) plus the districts that only
+     * our rooms hold or want, within the manager's district slots */
+    {
+        int32_t dg[8], ndg = 0, dx[8], ndx = 0;
+        for (int i = 0; i < ndm; i++) dg[ndg++] = dm[i];
+        for (int i = 0; i < r.n; i++) {
+            int id = r.ids[i];
+            if (st[id] < 1 || st[id] > 3 || g_sm.ours[id]) continue;
+            int32_t d = rs(r.rec[id] + R_DISTRICT);
+            if (!has(dg, ndg, d) && ndg < 8) dg[ndg++] = d;
+        }
+        for (int i = 0; i < r.n; i++) {
+            int id = r.ids[i];
+            if (st[id] < 1 || st[id] > 3 || !g_sm.ours[id]) continue;
+            int32_t d = rs(r.rec[id] + R_DISTRICT);
+            if (!has(dg, ndg, d) && !has(dx, ndx, d) && ndx < 8) dx[ndx++] = d;
+        }
+        int lim = 2 + ndx;
+        if (lim > DCAP) lim = DCAP;
+        lim = lim > 2 ? lim : 0;
+        if (hulk_wsm_dlimit != lim) hulk_wsm_dlimit = lim;
+    }
     /* a wanted room loads only while a request is set (0x00207850): the main actor's own entry, which says no fade */
     if (promoted && !rd(m + M_REQUEST)) {
         uint32_t e = entry_0(m, rm);
@@ -544,9 +598,16 @@ static void stream_apply(uint32_t m, int after_delta, int to_room) {
             s1 += st[id] == 1, s2 += st[id] == 2, s3 += st[id] == 3, so += g_sm.ours[id] != 0;
         }
         for (int i = 0; i < CAP; i++) slots += *(uint8_t*)PTR(room_slot(m, (uint32_t)i) + 4) != 0;
+        char dk[64];
+        int dn = 0, dh = 0;
+        dk[0] = 0;
+        for (int i = 0; i < DCAP && dn < (int)sizeof dk - 12; i++) {
+            dn += snprintf(dk + dn, sizeof dk - (size_t)dn, " %d", (int)district_key(m, i));
+            dh += district_key(m, i) != 0;
+        }
         fprintf(stderr, "wsm: frame %u: main room %d (set %d), extras %d %d; resident %d wanted %d unwanted %d ours %d; "
-                "slots %d/%d; districts %d %d\n", SIM->frame, rm, nm, rk[1], rk[2], s1, s2, s3, so, slots, CAP,
-                (int)rd(m + M_DISTRICTS), (int)rd(m + M_DISTRICTS + 4));
+                "slots %d/%d; districts %d/%d:%s; dlimit %d\n", SIM->frame, rm, nm, rk[1], rk[2], s1, s2, s3, so, slots,
+                CAP, dh, DCAP, dk, (int)hulk_wsm_dlimit);
     }
 }
 
@@ -574,15 +635,37 @@ void ffh_hulk_app_stream_pump(uint32_t ecx, uint32_t edx, void* st, void* rb) {
 
 /* (wstream3) a room load (0x00207580, from the pump's 0x00207850): while co-op Hulks stream, an asynchronous load of a
  * room whose district is resident that would find no free room slot waits for the next update instead of writing
- * through the null slot (the next apply makes room; with the caps held it never waits). A district load passes: the
- * load frees a district slot itself first (0x00207150), and the caps keep the districts to two. Faithful and
- * single-player runs pass straight through */
+ * through the null slot (the next apply makes room; with the caps held it never waits). A district load passes when
+ * the load can free a district slot itself first (0x00207150), as the caps normally leave it; (wslots2) else it waits
+ * too (district_room). Faithful and single-player runs pass straight through */
 static int coop_streaming(void) {
     static int off = -1;
     if (off < 0) off = getenv("HULK_COOP_STREAM") && *getenv("HULK_COOP_STREAM") == '0';
     if (!off && hulk_wasm_coop_players() >= 2) return 1;
     for (int i = 1; i < NROOMS; i++)
         if (g_sm.ours[i]) return 1;
+    return 0;
+}
+/* (wslots2) whether 0x00207150 can make room for a district load: fewer districts held than its threshold or than the
+ * slots (it stops there), or a held district whose rooms that hold or want a slot are all unwanted and not blocked (the
+ * rooms 0x00204c10 finds for it to unload, after which the district goes too). Otherwise it spins: wslots1's build hung
+ * there with extra Hulks far out (both district slots held by wanted rooms, nothing unwanted; 116488, 116516) */
+#define R_BLOCKED 9                     /* (0x00204c10: a blocked room is never unloaded to make room) */
+static int district_room(uint32_t m, const rooms_t* r) {
+    const uint8_t* st = (const uint8_t*)PTR(m + M_STATE);
+    int held = 0, lim = hulk_wsm_dlimit > 2 && hulk_wsm_dlimit <= DCAP ? hulk_wsm_dlimit : 2;
+    for (int i = 0; i < DCAP; i++) held += district_key(m, i) > 0;
+    if (held < lim || held < DCAP) return 1;
+    for (int i = 0; i < DCAP; i++) {
+        int32_t k = district_key(m, i), ok = 1;
+        if (k <= 0) continue;
+        for (int j = 0; j < r->n && ok; j++) {
+            int id = r->ids[j];
+            if (st[id] < 1 || st[id] > 3 || rs(r->rec[id] + R_DISTRICT) != k) continue;
+            ok = st[id] == 3 && !*(uint8_t*)PTR(r->rec[id] + R_BLOCKED);
+        }
+        if (ok) return 1;
+    }
     return 0;
 }
 void ffgo_00207580(uint32_t, uint32_t, void*, void*);
@@ -593,7 +676,7 @@ void ffh_hulk_app_stream_load(uint32_t ecx, uint32_t edx, void* st, void* rb) {
         static rooms_t r;
         rooms_read(&r);
         int32_t d = r.rec[id] ? rs(r.rec[id] + R_DISTRICT) : 0;
-        int district_resident = r.rec[id] && ((int32_t)rd(ecx + M_DISTRICTS) == d || (int32_t)rd(ecx + M_DISTRICTS + 4) == d);
+        int district_resident = r.rec[id] && district_held(ecx, d);   /* (wslots2) every district slot */
         int free_room = 0;
         for (uint32_t i = 0; i < (uint32_t)CAP; i++) free_room += *(uint8_t*)PTR(room_slot(ecx, i) + 4) == 0;
         if (district_resident && !free_room) {
@@ -601,6 +684,15 @@ void ffh_hulk_app_stream_load(uint32_t ecx, uint32_t edx, void* st, void* rb) {
             if (SIM->frame != last && SIM->frame != last + 1)
                 hulk_coop_logf("hulk: stream: WARNING frame %u: the load of room %d waits (no free room slot)\n",
                                SIM->frame, id);
+            last = SIM->frame;
+            RET(0);
+            return;
+        }
+        if (r.rec[id] && !district_resident && !district_room(ecx, &r)) {   /* (wslots2) */
+            static uint32_t last = ~0u;
+            if (SIM->frame != last && SIM->frame != last + 1)
+                hulk_coop_logf("hulk: stream: WARNING frame %u: the load of room %d waits (district %d: no district slot "
+                               "can be freed)\n", SIM->frame, id, (int)d);
             last = SIM->frame;
             RET(0);
             return;

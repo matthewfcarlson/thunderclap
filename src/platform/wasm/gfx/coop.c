@@ -93,6 +93,16 @@
                                            * 13,000 an extra reached 400+ in 24 of 25 walks and was never put back (20
                                            * slots: 9 of 24, 17 put back); three Hulks 36 of 48, 12 put back (20 of 48,
                                            * 37). From 38,000 (small sets) no gain. docs/multiplayer.md 19 */
+#define LEASH_FAR 800.0f                /* (wslots2) With 64 room slots and 6 district slots (stream.c: the remastered
+                                           * heaps, the Room Heap at 320%) an extra Hulk's room and set fit beside the
+                                           * main actor's at any distance in the city (two Hulks; three 99-100% to 800
+                                           * units, location tables). Walked straight out from 13,000 (leash off) three
+                                           * Hulks went as far as each walk could (2.0 units an update: 48 of 48 walks
+                                           * past 900, median 1,161; at 1.5, 47 of 48 past 600 where 40 room and 2
+                                           * district slots gave 26 of 50 and 34 put back), never put back by the
+                                           * stream; from 38,000 as far as the 40-slot build (~1,130). Teleport
+                                           * spreads of 500-1,000 units ran clean to 30,000 / 52,000. 800 keeps a third
+                                           * below that reach. docs/multiplayer.md 19 */
 #define SOFT_FRAC 0.8f                  /* (wguest1) from this share of the leash an extra Hulk is drawn back, not snapped */
 #define SOFT_STEP 1.2f                  /* units an update at the leash itself (the Hulk runs at about 0.6) */
 #define HD_WINDOW 20.0f                 /* (wguest1) seconds a downed host can be revived; then the original's death runs */
@@ -162,14 +172,18 @@ static int coop_n(void) {
 int hulk_wasm_stream_room_state(const float pos[3], int* room);
 int hulk_wasm_stream_put_back(int k);   /* stream.c (wstream1): player k's room could not be kept resident */
 int hulk_wasm_stream_room_slots(void);   /* stream.c (wslots1): the manager's room slots (game state) */
-/* the leash: LEASH_WIDE with 40 room slots, else LEASH (HULK_COOP_LEASH=U overrides it: measurements only) */
+int hulk_wasm_stream_district_slots(void);   /* stream.c (wslots2): its district slots (game state) */
+/* the leash: LEASH_FAR with 64 room and 6 district slots, LEASH_WIDE with 40 room slots, else LEASH (HULK_COOP_LEASH=U
+ * overrides it: measurements only) */
 static float leash_units(void) {
     static float l = -1;
     if (l < 0) {
         const char* e = getenv("HULK_COOP_LEASH");
         l = e && atof(e) > 10 ? (float)atof(e) : 0;
     }
-    return l > 0 ? l : hulk_wasm_stream_room_slots() >= 40 ? LEASH_WIDE : LEASH;
+    if (l > 0) return l;
+    int rooms = hulk_wasm_stream_room_slots();
+    return rooms >= 64 && hulk_wasm_stream_district_slots() >= 6 ? LEASH_FAR : rooms >= 40 ? LEASH_WIDE : LEASH;
 }
 static int g_view;                      /* the local view (host state, never game state) */
 static int log_level(void) {

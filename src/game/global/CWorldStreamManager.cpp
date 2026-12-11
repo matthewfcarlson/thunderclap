@@ -31,10 +31,22 @@ namespace fn_f49dcb8d { extern "C" char DAT_00425b20[]; }   // (x64t6) the game 
 #if defined(HULK_PORT_ABI)
 #define HULK_WSM_NROOMS hulk_wsm_nrooms()
 #define HULK_WSM_ROOM(a, i) (*hulk_wsm_room(a, i, sizeof(void*)))
+#define HULK_WSM_NDIST hulk_wsm_ndistricts()
+#define HULK_WSM_DPOOL(a, i) (*hulk_wsm_dpool(a, i, 0))
+#define HULK_WSM_DPOOLS(a, i) (*hulk_wsm_dpool(a, i, sizeof(void*)))
+#define HULK_WSM_DKEY(a, i) (*hulk_wsm_dkey(a, i))
+#define HULK_WSM_DHEAP(i) hulk_wsm_dheap(i)
 #else
 #define HULK_WSM_NROOMS 20
 #define HULK_WSM_ROOM(a, i) (a[i])
+#define HULK_WSM_NDIST 2
+#define HULK_WSM_DPOOL(a, i) (a[i])
+#define HULK_WSM_DPOOLS(a, i) (a[i])
+#define HULK_WSM_DKEY(a, i) (a[i])
+#define HULK_WSM_DHEAP(i) (19+(i))
 #endif
+// (wslots2) the district slots likewise (game/wsm_rooms.h): their count, district pool i of a view that starts at a
+// pool's vftable (DPOOL) or state byte (DPOOLS), key i, and its heap id
 // (gfx7, C16) The views of CWorldStreamManager (decls/managers.h HulkWorldStreamManager) and of its pools
 // (HulkWorldMemoryPool) below place their words by the record's offsets: the 32-bit layout is the one they had, and
 // natively the words follow the record's pointer words. HULK_WSM / HULK_WMP give a word's offset in the manager / a
@@ -971,6 +983,14 @@ hulk_intptr owners::Obj_203db0::FUN_00203db0(hulk_intptr key) {
     int result = 0;
     if ((*(unsigned char*)((char*)&DAT_004c91d8 + 1))) {
         int i;
+#if defined(HULK_PORT_ABI)
+        for (i = 0; i < hulk_wsm_ndistricts(); ++i) {   // (wslots2) every district slot
+            if (*hulk_wsm_dkey(keys, i) == ((int)key)) {
+                result = (int)(hulk_intptr)hulk_wsm_dpool(&((HulkWorldStreamManager*)this)->pools[20], i, 0)->helper;
+                break;
+            }
+        }
+#else
         for (i = 0; i < 2; ++i) {
             if (keys[i] == ((int)key)) {
                 if (i >= 0)
@@ -978,6 +998,7 @@ hulk_intptr owners::Obj_203db0::FUN_00203db0(hulk_intptr key) {
                 break;
             }
         }
+#endif
     }
     return result;
 }
@@ -1288,11 +1309,11 @@ Entry_204540* Registry_204540::FUN_00204540(const char* name) {
         if (*a == *b && primary[i].active != 0) return &primary[i];
     }
 #endif
-    for (int j = 0; j < 2; ++j) {
+    for (int j = 0; j < HULK_WSM_NDIST; ++j) {   // (wslots2) every district slot
         const unsigned char* a = (const unsigned char*)name;
-        const unsigned char* b = (const unsigned char*)secondary[j].name;
+        const unsigned char* b = (const unsigned char*)HULK_WSM_DPOOL(secondary, j).name;
         while (*a == *b && *a) { ++a; ++b; }
-        if (*a == *b && secondary[j].active != 0) return &secondary[j];
+        if (*a == *b && HULK_WSM_DPOOL(secondary, j).active != 0) return &HULK_WSM_DPOOL(secondary, j);
     }
     return 0;
 }
@@ -1318,6 +1339,14 @@ bool Game::FUN_002046b0(int value) {
 // 0x00204720 FUN_00204720 (59 B): matches/0x00204720.cpp
 // sym: ?Add@Obj@fn_f49dcb8d@@QAEXPAX@Z
 void Obj::Add(void* p) {
+#if defined(HULK_PORT_ABI)
+    for (int i = 0; i < hulk_wsm_ndistricts(); ++i) {   // (wslots2) the first free district key
+        if (!*hulk_wsm_dkey(slots, i)) {
+            *hulk_wsm_dkey(slots, i) = p;
+            break;
+        }
+    }
+#else
     int i = 0;
     void** q = slots;
     do {
@@ -1328,6 +1357,7 @@ void Obj::Add(void* p) {
         ++i;
         ++q;
     } while (i < 2);
+#endif
     ((Item *)((owners::Obj_203db0 *)this)->FUN_00203db0((hulk_intptr)p))->Go_002660a0(m);
 }
 
@@ -1336,12 +1366,21 @@ void Obj::Add(void* p) {
 // 0x00204760 FUN_00204760 (48 B): matches/0x00204760.cpp
 // sym: ?FUN_00204760@Thing_204760@owners@@QAEXH@Z
 void owners::Thing_204760::FUN_00204760(int value) {
+#if defined(HULK_PORT_ABI)
+    for (int i = 0; i < hulk_wsm_ndistricts(); ++i) {   // (wslots2) every district key
+        if (*hulk_wsm_dkey(slots, i) == value) {
+            *hulk_wsm_dkey(slots, i) = 0;
+            return;
+        }
+    }
+#else
     for (int i = 0; i < 2; ++i) {
         if (slots[i] == value) {
             slots[i] = 0;
             return;
         }
     }
+#endif
 }
 
 namespace fn_f49dcb8d {
@@ -2329,9 +2368,9 @@ void Object_205910::target() {
  int previous = FUN_00266da0(11);
  FUN_00266d90();
  if ((*(unsigned char*)((char*)&DAT_004c91d8 + 1))) {
- for (int i=0; i<2; ++i) {
- textures[i].size = 0x200;
- textures[i].FUN_002047c0("texture data",19+i,0x32000,11);
+ for (int i=0; i<HULK_WSM_NDIST; ++i) {   // (wslots2) every district slot (heap ids 19, 20, then HULK_WSM_DHEAP0..)
+ HULK_WSM_DPOOL(textures,i).size = 0x200;
+ HULK_WSM_DPOOL(textures,i).FUN_002047c0("texture data",HULK_WSM_DHEAP(i),0x32000,11);
  }
  }
  FUN_00204e40();
@@ -2360,16 +2399,16 @@ void Object::cleanup() {
   mainResource->FUN_002665a0();
   if(mainResource) {mainResource->release();mainResource=0;}
  }
- for(int j=0;j<2;++j) {
+ for(int j=0;j<HULK_WSM_NDIST;++j) {   // (wslots2) every district slot and key
   if((*(unsigned char*)((char*)&DAT_004c91d8 + 1))) {
-   Entry_2059d0& e=extra[j];
+   Entry_2059d0& e=HULK_WSM_DPOOLS(extra,j);
    if(e.handle) {e.handle->FUN_00263e90();e.handle=0;}
    if(e.resource) FUN_00267110(e.id);
    if(e.resource) {e.resource->release();e.resource=0;}
    if(e.allocation) {FUN_00267090(e.allocation);e.allocation=0;}
    e.active=0;e.flag=0;e.id=0;
   }
-  tail.values[j]=0;
+  HULK_WSM_DKEY(tail.values,j)=0;
  }
 }
 
@@ -2941,6 +2980,10 @@ struct Target_2061e0 {
 HULK_WSM_AT(Target_2061e0, a, pools);
 void Target_2061e0::Dtor() throw() {
     vf = hulk_at_00425cf4;
+#if defined(HULK_PORT_ABI)
+    for (int i = hulk_wsm_ndistricts(); i > 2; --i)   // (wslots2) the district slots past 2, last first
+        hulk_wsm_dpool(b, i - 1, 0)->Fini();
+#endif
     CWorldStreamManager_2061e0* p = b + 2;
     for (int i = 2; i; --i) {
         --p;
@@ -3239,6 +3282,32 @@ bool owners::Obj_207130::FUN_00207130() {
 // 0x00207150 FUN_00207150 (129 B): matches/0x00207150.cpp
 // sym: ?FUN_00207150@C_207150@owners@@QAE_NXZ
 bool owners::C_207150::FUN_00207150() {
+#if defined(HULK_PORT_ABI)
+    // (wslots2) the original's rule over every district slot: while at least the threshold's districts are held (two,
+    // or two plus the districts only co-op Hulks hold: game/wsm_rooms.h), free one that no room needs or unload the
+    // farthest unwanted room. With no unwanted room left and a district slot free it stops (the original spins there:
+    // it never had a free slot in that case)
+    for (;;) {
+        int nd = hulk_wsm_ndistricts(), n = 0;
+        for (int i = 0; i < nd; i++)
+            n += *hulk_wsm_dkey(a, i) > 0;
+        if (n < hulk_wsm_dthreshold())
+            break;
+        for (int i = 0; i < nd; i++) {
+            int k = *hulk_wsm_dkey(a, i);
+            if (k > 0 && !Check(k)) {
+                Finish(k);
+                return true;
+            }
+        }
+        int r = Get(0);
+        if (r > 0)
+            Do(r);
+        else if (n < nd)
+            break;
+    }
+    return false;
+#else
     for (;;) {
         int n = 0;
         if (a[0] > 0)
@@ -3261,6 +3330,7 @@ bool owners::C_207150::FUN_00207150() {
         }
     }
     return false;
+#endif
 }
 
 namespace fn_f49dcb8d {
@@ -4116,6 +4186,24 @@ CWorldStreamManager::CWorldStreamManager()
             q->config = 0x80;
             q->helper = 0;
         }
+        // (wslots2) the district slots: all of them once the Stream Heap (heap 11, whose 200 KiB district heaps take
+        // 400 of its 3,640 KiB) has grown by half (4 more heaps, 800 KiB, with 1 MiB more to spare), and their pools
+        // and keys past 2
+        unsigned int stream_heap = ((const unsigned int*)&DAT_00400520)[11 * 3 + 1];
+        hulk_wsm_districts = stream_heap >= 0x38e000u + 0x38e000u / 2 ? HULK_WSM_DISTRICTS_MAX : 2;
+        hulk_wsm_dlimit = 0;
+        for (int i = 0; i < HULK_WSM_DISTRICTS_MAX - 2; i++) {
+            HulkWorldMemoryPool* q = &hulk_wsm_dpools[i];
+            q->vftable = (void*)DAT_00425b20;
+            q->state = 0;
+            q->name[0] = 0;
+            q->id = 0;
+            q->context = 0;
+            q->resource = 0;
+            q->config = 0x80;
+            q->helper = 0;
+            hulk_wsm_dkeys[i] = 0;
+        }
     }
 #endif
 }
@@ -4124,6 +4212,11 @@ CWorldStreamManager::CWorldStreamManager()
 // (wslots1) game/wsm_rooms.h: module game state (wasm_port.py's hulk_game_state section)
 extern "C" int hulk_wsm_rooms = 0;
 extern "C" HulkWorldMemoryPool hulk_wsm_pools[HULK_WSM_ROOMS_MAX - 20] = {};
+// (wslots2) the district slots past 2
+extern "C" int hulk_wsm_districts = 0;
+extern "C" int hulk_wsm_dlimit = 0;
+extern "C" HulkWorldMemoryPool hulk_wsm_dpools[HULK_WSM_DISTRICTS_MAX - 2] = {};
+extern "C" hulk_intptr hulk_wsm_dkeys[HULK_WSM_DISTRICTS_MAX - 2] = {};
 #endif
 #undef DAT_004dd6ec
 #undef DAT_004dd700

@@ -5263,3 +5263,32 @@ queue shots, the player's settings, TAA, 1280x960):
 - Also: worker_test.mjs's wlog3 report-list case was flaky (two reports at one fake time); the clock now steps.
 - Gates: play3:30000 with `HULK_PLAYDATA=1` against a control of the base without play data (build 116440 vs 116439, wasm test 116441, studio; also 116436 on the first build): checkpoint records identical to the control's (no divergence; both runs show only play3's known camera@5875 / particle@14584 transients against the reference), so recording is read-only. Its chunks: 30,728 records (frames 1..30,728) in five chunks (three ended by the game's saves, one full, the last at exit), 206 KB in all, 6.7 bytes a record: **about 0.7 MB an hour** of 30 Hz play (a scripted co-op host standing still: 0.1-0.4 bytes a record). A run the harness kills loses its open chunk (116436 lost its last 7,800 records), as a crash would. The records decode and ingest (stick, place, yaw, pitch, health, mission, enemies and props all vary; +0x1b28 stayed 0). Against bot.c's `HULK_STATELOG` lines of the same frames (coop:8000:2, 116440; host 6,992 and guest 6,171 frames): frame, slot, game state, in play, place, velocity, yaw, n10/n30, health and the pad identical; the ingest's lsx..rsy are 0 (statelog's undecoded input block, not recorded); the nearest hostile differs on 1.9% (the record keeps hostiles within 40 units) and the nearest prop on 6% of the guest's frames. coop:8000:2 (116440: 103 state-hash checks agreed) and coop:12000:2 (116437, the first build: 169 agreed, 48 rollbacks, their frames not recorded again) with `HULK_PLAYDATA=1` on every peer: ok, no DESYNC; host and guest each wrote their own chunks. `tests/net/playdata_loop.sh` PASS (12,000 made-up records: identical after upload, list, fetch and decode; 2.2 bytes a record), worker_test.mjs 208 passed, tests/test_play_data.py ok. Not run: the row's own (unforced) path in a real session, which scripted runs refuse by design (read, and the baked default checked through wasm_app.write_netplay_config); the new row sits before the developer rows on Gameplay Options (they move down one; no test walks that screen).
 - docs/multiplayer.md 18.4.
+
+## 2026-12-11 wslots2: 64 room slots and 6 district slots (scaled heaps); co-op leash 800
+
+- The district slots follow wslots1's rooms (include/game/wsm_rooms.h): districts 2..5 in game state (`hulk_wsm_dpools`,
+  `hulk_wsm_dkeys`: the keys at +0x570 cannot grow in place, +0x578 is another table), their 200 KiB "texture data"
+  heaps at ids 90..93 of `hulk_heap_ext` (48 ids now), carved from the Stream Heap 11 (not the Room Heap: §19 said so
+  wrongly). Whole-XBE scan for the pools' and keys' displacements (+0x4f8..+0x574) and the district helpers' callers:
+  0x00203db0, 0x00204540, 0x00204720, 0x00204760, 0x00205860, 0x00205910, 0x002059d0, 0x002061e0, 0x00207150,
+  0x00207580, the constructor 0x00208210; all under `HULK_PORT_ABI`, MSVC and Wine code unchanged.
+- 0x00207150 is the one place where the count is behaviour: before a district load it frees a district no room needs or
+  unloads the farthest unwanted room until fewer than two districts are held, and spins when it can do neither. The port
+  keeps the threshold 2 unless stream.c raises it by the districts only extra Hulks' rooms hold (`hulk_wsm_dlimit`), and
+  stops when a slot is free and nothing is left to unload. Single-player remastered stays record-identical.
+- **wslots1's build hangs there.** With the leash off and extras far out (HULK_COOP_WALK 2.0:600 two Hulks, 1.7:800
+  three Hulks), HEAD's app spun in 0x00207150 / 0x00204c10 (sampled on studio; 116488 at 29,591 and 116516 at 28,600):
+  both district slots held by wanted rooms, nothing unwanted. With the 400 leash it was not seen. Also once an indirect
+  call through a freed object (116489's control at ~15,835, three Hulks walking 2.0). The new build never hit either; its
+  load hook also makes a district load wait (like wstream3's room loads) when 0x00207150 could free no district slot:
+  with 64 rooms and 2 districts (HULK_HEAP_SCALE=140) the walk reached that state at HEAD's hang frame, 29,591, waited
+  one update and finished (116573).
+- Rooms: the Room Heap goes to 320% whenever the heaps are scaled (stream.c HEAP_PCT_ROOMS), 64 room slots (ids 46..89).
+  Four districts at 40 rooms helped two Hulks but made three Hulks worse (more of their rooms competed for 40 slots:
+  58 put back against 34); 64 / 6 fixed both.
+- Measurements and the before/after tables: docs/multiplayer.md §19 "64 room slots and 6 district slots". Location
+  tables: play3 reaches only ot_dusk (27 rooms, 2 districts), bc_day (18, 2) and dt_night (128, 6); play4 (play3 + a
+  continuation to 91,518) also bf_night (3, 66,000) and os_day (181 rooms, 4 districts, ~76,200): the later chapter.
+  There 64/6 fits three Hulks 100% to 800 (40/2: 62%) and the walks lost no Hulk to the stream (40/2: 19).
+- Memory: Room Heap +3,660 KiB (game heaps 29,534 -> 33,194 KiB); districts 800 KiB of the doubled Stream Heap (peak
+  3,029 -> 3,834 of 7,280); touched memory only grows with the rooms held (~70-97 KiB each).
