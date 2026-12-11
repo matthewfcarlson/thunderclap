@@ -492,6 +492,8 @@ uint32_t hulk_gfx_sink_query_result(uint32_t q, int32_t* pixels) {
 }
 /* the menus' scroll arrows (fe_options.c, wmenu2): the runner draws them over the frame (picture only) */
 uint32_t hulk_wasm_fe_arrows(void);
+/* the front end's current screen, when one is up (fe_options.c, wbars1): the runner's menu bar clip (picture only) */
+uint32_t hulk_wasm_fe_screen(void);
 /* the lens effects' cutscene and camera-shake word (lens.c, wlens1): the runner's lens pass (picture only) */
 uint32_t hulk_wasm_lens_state(void);
 int hulk_wasm_lens_subject(float out[3]);
@@ -513,6 +515,9 @@ void hulk_gfx_sink_present(const void* p) {
     static uint32_t arrows, lens;
     uint32_t a = hulk_wasm_fe_arrows();
     if (a != arrows) gi_quality(0x100u, (int32_t)(arrows = a));     /* (app.cpp: not an rm::Quality row) */
+    static uint32_t screen;
+    uint32_t sc = hulk_wasm_fe_screen();
+    if (sc != screen) gi_quality(0x112u, (int32_t)(screen = sc));    /* (app.cpp: not an rm::Quality row) */
     uint32_t l = hulk_wasm_lens_state();
     if (l != lens) gi_quality(0x101u, (int32_t)(lens = l));         /* (app.cpp: not an rm::Quality row) */
     static uint32_t wloc;

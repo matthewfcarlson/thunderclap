@@ -5323,3 +5323,33 @@ queue shots, the player's settings, TAA, 1280x960):
   coop-sprint:24000:3 (116470), soak bot in play3's mission combat from 36,000 (116478: no DESYNC, 385 tag records,
   partner-decided lines identical on both peers; the harness's "0 hashes compared" is the play3-hosted mode's),
   rolltest:3000:9000 (116471), coop-matrix:9000 all 22 cells ok (116542, 116582).
+
+## 2026-12-11 wbars1: menu bars clipped to the 4:3 frame (remastered)
+
+- The user: on a 16:10 handheld the front end's row bars, green highlight and title / Back frame lines run edge to edge;
+  clip them to the menu panel in remastered. wamenu1 showed it is the game's own look (models authored wider than 4:3,
+  never clipped), so this is a remastered option: Video Options' Clip Menu Bars (`menu_clip`, remastered-only, default
+  On, faithful Off; rm::kMenuClip = 38; strings borrowed from `hdr`, one label added). docs/wasm-port.md "Menu bars".
+- How: picture only, in the runner. rm::Pass gained `clipping()` / `clipX(packet, vw, vh, x0, x1)`; rm asks them before
+  every sink draw on all three paths (submitNow, drawTail at the present size, tailIntoScene) and sets a bgfx scissor
+  (renderer-independent: Metal, Vulkan, GLES). run/app/menuclip.cpp clips to the 4:3 share of the viewport.
+- Which draws (probed with per-draw logs, 116444/116448/116465): the bars, highlight and frames are prim-buffer
+  (non-transient) draws blended srcAlpha/invSrcAlpha; text and glyphs are transient (font), the bubbles transient
+  additive, the backdrop opaque, the title logo additive. Owner and texture ids are load-order ids: not used. The
+  screen word is the FE manager's current screen (*0x004e0a60 +0x175c, active +0xab8; fe_options.c
+  `hulk_wasm_fe_screen`, gfx_quality 0x112 at each present). It is also up during play's pop-ups (play3 ~3,984-4,063,
+  ~6,132-6,209) and the save screens (8,781-8,936), where the world's decals and glass are the same class (116479): in a
+  frame with a world (the last frame had a copy/effect) only draws after this frame's first copy/effect are clipped; the
+  FE has none. Gameplay with the row on at 16:10 (116524, 116527): 61,612 world draws in that class seen, none clipped.
+- Checks: Metal 16:10 shots (Gameplay Options 116483, 116472; Difficulty Selection, gameplay HUD 116524; church and Buy
+  Menu from whang1's save 116526; render_res=0 + hud_res=1, the kept tail at present size, 116533): bars, highlight,
+  frames and their dark fills stop at x 160..1760 of 1920; text, bubbles, backdrop and HUD unchanged. Tutorial pop-up
+  over play (116529 vs HULK_MENUCLIP=0 116534) identical: the pop-up's frames there already end at the 4:3 edge.
+  Against a HEAD control (build 116532, bars edge to edge): 16:9 main menu and Gameplay Options 116563 (clipped to x
+  240..1680 of 1920), Sound Options 16:10 116564 (clipped; the volume sliders untouched), 4:3 remastered 116565
+  (byte-identical: nothing to clip). Faithful 4:3 front end against
+  HEAD (116544 vs build 116532): both shots byte-identical. play3 30,000 (116543, vs HEAD build 116532): records
+  identical (only play3's known camera@5875 / particle@14584 against the reference). Strings 2,298 of 4,096 (remastered).
+- Not checked: Android (Vulkan/GLES) and Linux (Vulkan) builds, the pause menu's own screens at a wide aspect (play3's
+  pause is at 4:3 only; same rule as the church screens), 60/120 fps (interp replays the same packets through rm).
+- gfx_quality word 0x112 and Quality index 38 are taken.

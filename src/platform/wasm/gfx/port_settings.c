@@ -105,6 +105,7 @@ void hulk_wasm_debris_apply(int value);                                 /* debri
 static void apply_debris(int value) { hulk_wasm_debris_apply(value); }            /* (rm_pass.h kDebris = 35) */
 static void apply_foliage_wind(int value) { hulk_wasm_quality_apply(36, value); }   /* (wsway1: run/app/foliage.cpp) */
 static void apply_weather(int value) { hulk_wasm_quality_apply(37, value); }        /* (wrain1: run/app/weather.cpp) */
+static void apply_menu_clip(int value) { hulk_wasm_quality_apply(38, value); }      /* (wbars1: run/app/menuclip.cpp) */
 static void apply_text_spacing(int value) { hulk_wasm_text_spacing_apply(value); }
 static void apply_move_prompts(int value) { hulk_wasm_move_prompts_apply(value); }
 static void apply_tutorial_skip(int value) { hulk_wasm_tutorial_skip_apply(value); }
@@ -143,6 +144,9 @@ static void apply_developer(int value);
  * must share it (the item locks during netplay).
  * HUD frame (wvid1): at an aspect wider than 4:3 the HUD's corner brackets (four fixed models drawn for a 4:3 frame)
  * stay in the middle (0, the original's 16:9) or move out to the picture's edges (1); the game lays out the rest.
+ * Clip Menu Bars (wbars1): at an aspect wider than 4:3 the menus' row bars, highlight bar and title / Back frames (models
+ * authored wider than 4:3, never clipped by the game) run to the picture's edges (0, the original's look) or stop at
+ * the 4:3 frame (1; run/app/menuclip.cpp, a scissor). Output only; nothing at 4:3.
  * Draw distance (wvid1): World::Render's room fade start (0x4c53bc; band 0x4c53c4 scaled with it) while it runs,
  * render-only; 270 is the original's. Fog: 0 the game's, 1 reduced (planes x2.5), 2 off (the runner's packets).
  * Texture pack (wpack1): 0 off, else an installed pack (<app dir>/mods/<pack>/, run/app/texpack.cpp) named by the
@@ -297,6 +301,8 @@ static port_setting k_settings[] = {
      {"4:3 (Original)", "16:9", "16:10", "21:9", "Match Display"}, 43, 0, 1, apply_aspect},
     {"hud_frame", "HUD Frame", PS_SCREEN_VIDEO, PS_CHOICE, 2, {0, 1}, {"Centred (Original)", "Screen Edges"}, 0, 1, 1,
      apply_hud_edge},
+    {"menu_clip", "Clip Menu Bars", PS_SCREEN_VIDEO, PS_CHOICE, 2, {0, 1}, {"Off (Original)", "On"}, 0, 1, 1,
+     apply_menu_clip},
     /* (wcam1; gfx/camera.c, docs/look.md "Field of view and camera shake") the camera the frame is drawn with, in the
      * render function: the field of view widened in play (cutscenes keep theirs), the game camera's shake reduced or
      * taken out of the picture; the game camera, its shakes and the view the update reads stay the game's. The render

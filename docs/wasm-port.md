@@ -1285,6 +1285,14 @@ Gamepad only (the user, 11-22: handhelds with built-in controls, which SDL sees 
   end's Gameplay Options: `HULK_INPUT=300-305:10,500-505:0/2,600-605:4,700-705:0/1,800-805:2,900-905:2,1000-1005:2,
   1100-1105:2,1200-1205:2,1300-1305:0/1` with `HULK_MOVIES=0` (START, B, left and A enter the Options column, five
   downs, A; shown from ~1,450); Sound Options: left, A, two downs, A. Not seen on the emulator or a Linux build.
+  Remastered clips them (wbars1, Video Options' **Clip Menu Bars**, `menu_clip`, rm::kMenuClip = 38, remastered-only,
+  default On): run/app/menuclip.cpp scissors them to the 4:3 frame (rm::Pass `clipping` / `clipX`, applied by rm at
+  all three sink paths: the scene, the kept HUD tail at the present size and its copy into the scene). Which draws: while
+  a front-end screen is up (fe_options.c `hulk_wasm_fe_screen`, gfx_quality 0x112 at each present: front end, church,
+  pause menu, pop-ups over play), non-transient (prim-buffer) draws blended srcAlpha/invSrcAlpha; in a frame with a world
+  (the last frame had a copy or effect) only those after this frame's first copy/effect, so the world's decals and glass
+  under a pop-up keep their width. Text, glyphs, bubbles (transient), the backdrop (opaque) and the title logo (additive)
+  are untouched, and the in-game HUD draws with no screen up. Nothing at 4:3. `HULK_MENUCLIP=0` turns it off for A/B.
 - **Determinism across platforms.** play3 with `HULK_GFX_RENDERER=null` in the APK on the arm64 emulator writes
   checkpoint records byte-identical to the macOS app's from the same hulk.wasm (two modules: 60,243 and 60,244 frames in
   common, 0 differ; the

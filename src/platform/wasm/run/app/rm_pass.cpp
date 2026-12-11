@@ -274,6 +274,7 @@ void forgetIdle(uint16_t g)
         s_mapFrame[g] = 0;
 }
 
+bool s_clipAny;                   // (wbars1) a pass clips game draws this frame (Pass::clipping, asked at its start)
 void beginFrame()
 {
     if (s_frameOpen)
@@ -284,9 +285,11 @@ void beginFrame()
     s_curGame = 0xffff;
     s_remap = false;
     s_holdWant = false;
+    s_clipAny = false;
     for (Pass* q : ordered()) {
         s_remap = s_remap || q->midFrame();
         s_holdWant = s_holdWant || q->holdTail();
+        s_clipAny = s_clipAny || q->clipping();
     }
     s_holdWant = s_holdWant && s_remap;
     s_holding = false;
@@ -461,6 +464,27 @@ bool hudLike(const DrawPacket& p)
 }
 void setPassNow(const SinkPass& pass);
 void submitNow(const DrawPacket& p);
+// wbars1 (Pass::clipX): the scissor of a game draw about to reach the sink, its pass's viewport vx, vy, vw x vh in the
+// target's pixels (bgfx keeps it for the next submit: call right before sinkDraw)
+void clipDraw(const DrawPacket& q, float vx, float vy, float vw, float vh)
+{
+    if (!s_clipAny || vw < 1.0f || vh < 1.0f)
+        return;
+    float a = 0.0f, b = 1.0f;
+    bool any = false;
+    for (Pass* p : ordered()) {
+        float x0 = 0.0f, x1 = 1.0f;
+        if (p->clipping() && p->clipX(q, vw, vh, x0, x1))
+            a = std::max(a, x0), b = std::min(b, x1), any = true;
+    }
+    if (!any || (a <= 0.0f && b >= 1.0f))
+        return;
+    int s0 = (int)lroundf(vx + a * vw), s1 = (int)lroundf(vx + b * vw);
+    if (s1 <= s0)
+        s1 = s0 + 1;                    // (bgfx reads an empty rectangle as no scissor)
+    bgfx::setScissor((uint16_t)std::max(0, s0), (uint16_t)std::max(0.0f, vy), (uint16_t)(s1 - std::max(0, s0)),
+                     (uint16_t)vh);
+}
 // what was kept goes on now, in order, through the usual path (the passes' hooks see it as if it had just come)
 void heldFlush()
 {
@@ -600,6 +624,9 @@ void drawTail(uint16_t& view, uint16_t fb, uint32_t w, uint32_t h, float sx, flo
             halfPixelRescale(q, hpBuf, sx, sy, q.viewMode == 2 ? sceneW : (float)curPass->w,
                              q.viewMode == 2 ? sceneH : (float)curPass->h);
         tailBind(q);                    // (wvk1: no draw hook saw the kept draw)
+        if (curPass)
+            clipDraw(q, (float)(uint32_t)(curPass->x * sx + 0.5f), (float)(uint32_t)(curPass->y * sy + 0.5f),
+                     curPass->w * sx, curPass->h * sy);
         sinkDraw(q, "the HUD tail (drawTail)");
     }
 }
@@ -637,6 +664,7 @@ void submitNow(const DrawPacket& p)
     {
         uint64_t t0 = gs_enabled() ? gs_now() : 0;
         uint64_t p0 = profOn() ? profTicks() : 0;
+        clipDraw(q, s_curSink.x, s_curSink.y, s_curSink.w, s_curSink.h);
         sinkDraw(q, "a game");
         if (t0)
             gs_extra(kGxSubmit, t0);
@@ -827,6 +855,7 @@ static void tailIntoScene(const SinkPresent& pr)
             continue;
         q.pass = cont;
         tailBind(q);
+        clipDraw(q, pend->x, pend->y, pend->w, pend->h);
         sinkDraw(q, "the HUD tail (into the scene)");
     }
     s_inFlush = false;

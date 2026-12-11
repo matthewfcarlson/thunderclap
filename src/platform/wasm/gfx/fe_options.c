@@ -136,6 +136,7 @@ static const struct { const char* key; const char* from; } k_borrow[] = {
     {"motion_blur", "hdr"},             /* Off (Original) / On (wblur1) */
     {"debris", "hdr"},                  /* Off (Original) / On (wdebris1) */
     {"foliage_wind", "hdr"},            /* Off (Original) / On (wsway1) */
+    {"menu_clip", "hdr"},               /* Off (Original) / On (wbars1) */
     {"shake", "fog"},                   /* On (Original) / Reduced / Off (wcam1) */
     {"dev_quick", "dev_charge"},        /* Off / I / II (wcharge1) */
     {"dev_weapon", "hdr"},              /* Off (Original) / On (wcharge1) */
@@ -530,6 +531,14 @@ uint32_t hulk_wasm_fe_arrows(void) {
         return (uint32_t)up | (uint32_t)down << 1 | x << 2 | yu << 12 | yd << 21;
     }
     return 0;
+}
+
+/* The front end's current screen while it is up (wbars1): its address, else 0. The runner clips the menus' bars to the
+ * 4:3 frame only while a screen is up (run/app/menuclip.cpp), so the game's HUD is never clipped. Read at each present
+ * (gfx.c), picture only. */
+uint32_t hulk_wasm_fe_screen(void) {
+    uint32_t mgr = rd32(FE_MGR), cur = rd32(mgr + FE_MGR_CUR);
+    return cur && *(uint8_t*)PTR(cur + 0xab8) ? cur : 0;
 }
 
 /* ------------------------------------------------------------------------------------------- the string table */

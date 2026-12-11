@@ -49,6 +49,7 @@ enum Quality : uint32_t {
     kDebris,                              // wdebris1 (debris.cpp, docs/destruction.md): 0 off, 1 chunks and dust at smashes
     kFoliageWind,                         // wsway1 (foliage.cpp, docs/foliage.md): 0 still, 1 trees and bushes sway
     kWeather,                             // wrain1 (weather.cpp, docs/weather.md): 0 off, 1 occasional rain, 2 always
+    kMenuClip,                            // wbars1 (menuclip.cpp): 0 the menus' bars as drawn, 1 clipped to the 4:3 frame
     kQualityCount
 };
 struct Settings {
@@ -115,6 +116,17 @@ class Pass {
     // (rm::drawTail) and draw it into the scene target only after the post views; asked at the frame's first sink call,
     // honoured only with renumbering (midFrame)
     virtual bool holdTail() const { return false; }
+    // wbars1: a game draw's horizontal clip (picture only): true, with the part of its pass's viewport (vw x vh
+    // pixels) to keep as fractions of the viewport's width (0..1). rm scissors the draw's sink submit to it wherever
+    // the draw goes: the scene (after the draw hooks), the kept tail at the present size (drawTail) and its copy into
+    // the scene. Asked only while clipping() is true; a pure question of the packet and the pass's own state, since the
+    // kept tail asks again with no draw hook (the packet's `pass` is then a runner view)
+    virtual bool clipping() const { return false; }
+    virtual bool clipX(const hulk::pddi::DrawPacket&, float vw, float vh, float& x0, float& x1)
+    {
+        (void)vw, (void)vh, (void)x0, (void)x1;
+        return false;
+    }
 };
 
 struct Registrar {

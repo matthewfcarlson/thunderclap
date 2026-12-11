@@ -774,6 +774,7 @@ void rm_set_fog(int value);
 void w2c_hulk_gfx_fog(struct w2c_hulk*, u32 value) { rm_set_fog((int)value); }
 // the runner's picture options (wr2: port_settings.c rows that are rm passes; rm_pass.h Quality)
 extern "C" void hulk_app_menu_arrows(uint32_t state);     // run/app/menuarrows.cpp
+extern "C" void hulk_app_menu_screen(uint32_t screen);    // run/app/menuclip.cpp (wbars1)
 extern "C" void hulk_app_lens_state(uint32_t state);      // run/app/lens.cpp
 extern "C" void hulk_app_lens_subject(uint32_t axis, uint32_t bits);
 extern "C" void hulk_app_debris_word(uint32_t i, uint32_t word);   // run/app/debris.cpp
@@ -787,6 +788,8 @@ void w2c_hulk_gfx_quality(struct w2c_hulk*, u32 what, u32 value)
 {
     if (what == 0x100)                      // (fe_options.c, wmenu2: the menus' scroll arrows, not a settings row)
         return hulk_app_menu_arrows(value);
+    if (what == 0x112)                      // (fe_options.c, wbars1: the front end's screen is up, not a settings row)
+        return hulk_app_menu_screen(value);
     if (what == 0x101)                      // (lens.c, wlens1: cutscene and camera shake, not a settings row)
         return hulk_app_lens_state(value);
     if (what >= 0x102 && what <= 0x104)     // (lens.c: the cutscene's subject, float bits)
