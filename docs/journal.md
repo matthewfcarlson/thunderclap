@@ -5292,3 +5292,34 @@ queue shots, the player's settings, TAA, 1280x960):
   There 64/6 fits three Hulks 100% to 800 (40/2: 62%) and the walks lost no Hulk to the stream (40/2: 19).
 - Memory: Room Heap +3,660 KiB (game heaps 29,534 -> 33,194 KiB); districts 800 KiB of the doubled Stream Heap (peak
   3,029 -> 3,834 of 7,280); touched memory only grows with the rooms held (~70-97 KiB each).
+
+## 2026-12-11 wtrig1: mission triggers, either Hulk counts (co-op meaning in the bindings)
+
+- Goal (user): in co-op either Hulk counts for mission triggers. The `am_*` / `tvm_*` bindings resolve "the Hulk" by
+  name to the main actor, so a guest in a volume, at a locator or carrying a prop did nothing. Built option (a) of
+  docs/multiplayer.md 9.2 with entry hooks only (coop.c, tools/wasm_port.py GFX_APP_HOOKS; no tree edit): when a
+  binding's name argument resolves to the main actor, the original runs again with each living partner's actor name
+  (`coop_p1` / `coop_p2`) and the answers combine: in a trigger volume (any), locator / actor distance (least),
+  carried prop (any; the host's first), `am_SetTarget(x, "hulk")` and `am_UpdateKnownPlayerPos` (the living Hulk
+  nearest that actor). The encounter generator's area test (0x001f9040, called for the main actor only) passes for
+  any living Hulk. Remastered co-op only (`hulk_remastered()`, the session's shared settings); `HULK_COOP_TRIG=0` off,
+  `HULK_COOP_TRIG_LOG=1` logs each partner-decided answer. docs/multiplayer.md 32.
+- Found: `am_GetEnemyCount` / `am_GetEnemyName` walk every actor but the main actor, so a guest's Hulk was an enemy
+  (a "none left" count never reached 0 with a guest in the world; enemy 0 could name him): they skip the partners now.
+  `am_KillEnemy` already skips Hulks.
+- Consequence: "any" and "nearest" also let a guest trip checks the host avoids, and "out" / "far" checks need every
+  Hulk (aggregate sizes in 32). Not changed: `am_GetActorPosition("hulk")` and distances scripts compute from it,
+  health, button presses, actions on the Hulk.
+- Testing limits: a guest far from the host is held back (stream.c residency, the soft leash from 320 units), so
+  targeted tests keep the host within about 150 units; forcing a mission's script state from a test does not arm its
+  event-driven rules (c01m02's last objective stayed open with the host himself in the volume, 116517); play3 with the
+  developer's second Hulk leaves the recording once the guest is in the world, and from boot with the doubled heaps at
+  25,879 (c01m02 never starts).
+- Tests: build 116572 (a90f23191 + this), control 116449: play3:30000 vs control ok, records identical (116572);
+  rebased onto af0ed2807 (wslots2): build 116584, control 116583, play3:30000 ok (116585), coop:12000:2 ok (116586),
+  soak 116587 (no DESYNC, partner-decided lines identical; the "0 hashes" mark again), rolltest 116588, sprint 116589. Bindings probed with the second Hulk in play3's tutorial (116579; TRIG=0 116580): the nearer Hulk's
+  distances and target, the enemy count without the guest. A volume check answered by the guest advanced the tutorial's
+  script state (116540; TRIG=0 116541, not a frame-exact control). Online: coop:12000:2 MISPREDICT=5 (116468, 116581),
+  coop-sprint:24000:3 (116470), soak bot in play3's mission combat from 36,000 (116478: no DESYNC, 385 tag records,
+  partner-decided lines identical on both peers; the harness's "0 hashes compared" is the play3-hosted mode's),
+  rolltest:3000:9000 (116471), coop-matrix:9000 all 22 cells ok (116542, 116582).

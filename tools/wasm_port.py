@@ -859,6 +859,16 @@ GFX_APP_HOOKS = {0x000df9e0: "ffh_hulk_app_fe_callback", 0x000f8e70: "ffh_hulk_a
                  # (wdesync3) World::Render's culled branch (a Render::Object out of the picture: its fade jumps to
                  # its target), put off in a session and applied by the game camera's frustum after the drawing
                  0x001c4b20: "ffh_hulk_app_coop_cull",
+                 # (wtrig1) mission triggers: either Hulk counts. The bindings that resolve "the Hulk" by name (a volume's
+                 # test, locator and actor distances, the carried prop, a target, an enemy's known player place; bound to
+                 # Lua: called through ff_dispatch) and an encounter area's test of the main actor (from 0x001fa7d0's TU)
+                 0x001fcc00: "ffh_hulk_app_coop_tvm_in", 0x0002b4f0: "ffh_hulk_app_coop_loc_dist",
+                 0x0002b450: "ffh_hulk_app_coop_act_dist", 0x0002a250: "ffh_hulk_app_coop_prop_is",
+                 0x0002a1a0: "ffh_hulk_app_coop_prop_uid", 0x0002a200: "ffh_hulk_app_coop_prop_name",
+                 0x0002a2b0: "ffh_hulk_app_coop_prop_type", 0x00029500: "ffh_hulk_app_coop_set_target",
+                 0x000290a0: "ffh_hulk_app_coop_known", 0x000290f0: "ffh_hulk_app_coop_known_na",
+                 0x001f9040: "ffh_hulk_app_coop_area",
+                 0x00024800: "ffh_hulk_app_coop_enemy_n", 0x000248e0: "ffh_hulk_app_coop_enemy_name",
                  # (wdesync3) the multi-Hulk rules: the view's visibility test (seen by any Hulk's camera), the vehicle /
                  # cow / pedestrian spawners (the Hulks in turn), a prop throw (the thrower's own camera)
                  0x001c4010: "ffh_hulk_app_coop_vis", 0x0007e680: "ffh_hulk_app_coop_spawn_cars",

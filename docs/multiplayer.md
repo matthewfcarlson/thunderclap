@@ -598,12 +598,14 @@ diffs or patches derived from them, and this document does not describe their lo
 About 15 bindings take a co-op meaning when their argument names the Hulk, plus about 10 about control, rumble and the
 main actor. Most `am_*` bindings resolve actors by name (0x2672f0 hash → 0x24280), so "is this the main actor's name?"
 can be intercepted in one place, the binding layer (the registrar `equivalent/0x00031310.cpp` and its thunks).
+What is built (wtrig1) and what still means the host (positions, health, actions on the Hulk) is section 32; the table
+is the plan.
 
 ### 9.2 Options, in order of preference
 
 | Option | How | For |
 |---|---|---|
-| **(a) Co-op meaning in the C++ bindings** | In `HULK_COOP` builds, wrap the bindings of 9.1 (per-binding link wrappers or a hook in the script call dispatcher `FUN_001d22a0`) to apply the co-op meaning when the actor is the main actor | every mission and free roam, by default |
+| **(a) Co-op meaning in the C++ bindings** | In `HULK_COOP` builds, wrap the bindings of 9.1 (per-binding link wrappers or a hook in the script call dispatcher `FUN_001d22a0`) to apply the co-op meaning when the actor is the main actor (built for the volume, distance, prop, target and known-place bindings by entry hooks on their C++: section 32) | every mission and free roam, by default |
 | **(b) Engine events** | Our C++ at fixed points: session start (spawn P1 near P0), mission start and checkpoint (gather both players), NIS start and end, player downed and respawned (8), all-down, mission fail and success (`CScenarioManager` 0x1cc620), objective changes (0x1ccfc0) | respawn, leash, gathering |
 | **(c) Our own Lua add-ons (last resort)** | Original files written from scratch, loaded beside the game's from `mods/`; they use only the API and react to (b)'s events; never copy game script text | missions where (a) gives the wrong result |
 
@@ -2167,7 +2169,9 @@ requests and mask in game state (now cleared); `hulk_wasm_coop_pose_skin` read l
   health and rage gauge is each peer's own, section 27; score, combo and mission text are shared by design.)
 - **Medium.** Scripts and AI conditions that read the main actor directly (about 76 functions, section 6.1: attack tokens,
   `am_UpdateKnownPlayerPos`, position and distance queries, "the Hulk is in the zone" triggers, `am_SetActorPosition`
-  teleports) mean the host only. A trigger only the guest can reach does not fire; a scripted warp moves the host and the guest
+  teleports) mean the host only. (Since wchal1 (31) a scripted move takes the partners along; since wtrig1 (32) the
+  volume, distance, carried-prop, target and known-place bindings answer for either Hulk in remastered co-op; what is
+  left is listed there.) A trigger only the guest can reach does not fire; a scripted warp moves the host and the guest
   stays until the 300-unit leash puts him back; a cutscene takes the guest's control (slot -1) and leaves him standing
   where he was, outside the shot. The leash and the fall rule bound it; a mission that needs both Hulks at one place needs
   section 9.2 (a)/(c) per mission.
@@ -3019,7 +3023,7 @@ reloads bring the main actor's object back at the same address.
 | Class | Challenges | Co-op |
 |---|---|---|
 | Kills / destruction counted by the victim's event | 02 House of Cars, 03 Point Defense, 04 Desert Dogfight, 05 Puny Humans, 11/12 Hulk Smash, 13 Downtown Dogfight, 14 Hulk's Rooftop, 17 Soldier Seeker, 19 Lights Out, 25 Unfriendly Fire, 28 Long Bomb, 29 Air Supremacy, 31 Smashing Spree, 42 S.W.A.T.; 35 Hulk Soccer probably | shared: the guest's kills and wrecks count, nothing to add |
-| The host's place or carried prop decides (races, rooftops, deliveries, surfing) | 06-10, 21, 22 Fast Mover; 15/16 Rooftop Jumping; 20 To The Rescue; 23/34 Surf; 26 My Car!; 30 Fare Play | the host plays it, the guest tags along: the scripts measure only the main actor, so his checkpoints do not count and, by the same reading, cannot spoil the host's (not played through with a guest driving) |
+| The host's place or carried prop decides (races, rooftops, deliveries, surfing) | 06-10, 21, 22 Fast Mover; 15/16 Rooftop Jumping; 20 To The Rescue; 23/34 Surf; 26 My Car!; 30 Fare Play | the host plays it, the guest tags along: the scripts measure only the main actor, so his checkpoints do not count and, by the same reading, cannot spoil the host's (not played through with a guest driving). Since wtrig1 (32) the volume, distance and carried-prop checks answer for either Hulk, so where a challenge uses them the guest's place counts too, for and against the host (not played through) |
 | Solo: a second Hulk breaks the rules | 01 Casualty (carry the ambulance undamaged), 24/27 Hulk Float (one jump into the flares), 32/40 golf, 37 Hulk Juggle, 38 Kick the Can, 39/45 Wide Right / Field Goal (`am_SetActorPosition("hulk")` back to the tee each kick), 41 Batter Up | the guest watches the host |
 
 **Found** (HEAD, local developer co-op): at a challenge's start the guest was made beside the host (a level load, as
@@ -3044,6 +3048,8 @@ c10m05 the knock-backs walked an idle host about the arena (11 in 1,700 frames).
 - Races (Fast Mover) and the other host-only challenges stay shared, though a race looks like a solo game: their
   checkpoints and goals test only the main actor (`am_GetActorLocatorDistance("hulk", ...)`, `tvm_...("hulk")`), so a
   guest running along cannot take one for the host or stop his from counting, and he is set beside the host at each start and retry.
+  (Since wtrig1 (32) those checks answer for either Hulk in remastered co-op: where a race uses them, a guest's place
+  counts too, for and against the host; no race was played through with a guest.)
   Removing him would cost him the whole run for no gain to the host.
 - A partner's hit has no reaction either: combat.c's hook on 0x000437a0 returns "not landed" for it (as the juggle
   breaker does for an armoured Hulk). This applies to all co-op play, not only challenges, and `HULK_COOP_CHAL=0`
@@ -3065,9 +3071,111 @@ the same update (116356; CHAL=0: left 60 units behind, 116357). Online and gates
 **Left.**
 - Checks that name "the Hulk" (trigger volumes, locator distance, attached props) still mean the main actor (9.1): a
   guest cannot start a challenge from its marker, reach a race's checkpoint or deliver the cab. That is 9.2 (a), the
-  binding layer, for all missions; not done here.
+  binding layer, for all missions; not done here. **Since wtrig1 (32) they answer for either Hulk** in remastered co-op:
+  a guest in a marker's volume counts as the Hulk there (untested; the press is still the host's pad), and a challenge
+  that measures "the Hulk" with those checks counts the guest too (no challenge was played through with a guest).
 - A guest's punch combo locks onto the nearest character, which is often the host (the hits do nothing now, but the
   guest wastes them): the target choice could skip partners.
 - No notice tells a solo challenge's watcher why his Hulk went (the status overlay is netplay.cpp's).
 - Solo by list: a challenge the list misses plays as shared. The kicks of 39/45, golf's swings and the juggle were not
   played through (the scripted pad cannot aim them).
+
+## 32. Mission triggers: either Hulk counts (wtrig1, 2026-12-11)
+
+The user's goal: in co-op, either Hulk counts for a mission's triggers. The scripts ask about "the Hulk" by name, and
+every `am_*` / `tvm_*` binding resolves that name to one actor, the main actor (the host's Hulk), so a guest standing
+in a volume, at a locator or carrying a prop did nothing. Option (a) of 9.2 is built: coop.c's entry hooks on the
+bindings' C++ (no tree edit) ask one question, "does this name resolve to the main actor?", and when it does answer
+for the party. A partner is asked by his own actor name (`coop_p1` / `coop_p2`): the original runs again with that
+name, so each answer is the game's own code's. Counts below are aggregate scans of the disc's script listings (local
+only): calls whose argument is the literal "hulk", of all calls of the binding.
+
+| Binding (C++) | Calls on "hulk" | Co-op meaning | Seen in a test |
+|---|---|---|---|
+| `tvm_IsActorInTriggerVolume` 0x001fcc00 | 524 of 560 (32 scripts) | any living Hulk inside | yes |
+| `am_GetActorLocatorDistance` 0x0002b4f0 | 94 of 103 (20) | the nearest living Hulk's distance | yes |
+| `am_GetActorActorDistance` 0x0002b450 | 47 of 47 (either argument) | the same (a partner is not measured against himself) | yes |
+| `am_SetTarget(actor, "hulk")` 0x00029500 | 644 of 746 (17) | the living Hulk nearest that actor | yes |
+| `am_UpdateKnownPlayerPos` / `...NoAttack` 0x000290a0 / 0x000290f0 | (an enemy's name) 555 calls (40) | the enemy learns the nearest living Hulk's place (as `ffh_hulk_app_coop_acquire`: the main actor slot +0x124 holds that Hulk while the original runs) | yes |
+| `am_GetPropAttachedWeaponizableType` 0x0002a2b0 | 16 of 16 | the host's prop, else the first partner's who carries one | yes (soak) |
+| `am_GetPropAttachedUID` 0x0002a1a0, `...NameDangerous` 0x0002a200 | 28 of 28 | the same | built, not exercised |
+| `am_IsPropAttachedName` 0x0002a250 | 3 of 3 | any living Hulk carries it | built, not exercised |
+| `am_GetEnemyCount` 0x00024800, `am_GetEnemyName` 0x000248e0 | 155 calls (all scripts' calls; no name argument) | the partners are not enemies (below) | yes |
+
+**The enemy list.** Both bindings walk every actor of the actor manager and skip only the main actor, so before this a
+guest's Hulk counted as an enemy: with one in the world the count never reached 0 and enemy 0 could be the guest
+(seen: the count was one higher and named `coop_p1`, 116580). They skip the partners now (by actor name, living or
+not). The one engine caller, CTimeManager's 0x00086cb0, calls the count and drops the answer (the hook only reads). `am_GetEnemyCountByTeam` matches a team name (not changed); `am_KillEnemy` skips Hulks already (the guest
+survived `am_KillEnemy(100)` with and without wtrig1; 116579/116580).
+
+**Engine side.** The trigger volumes track every actor: their update 0x001fc6a0 runs each volume's
+`CTriggerVolume::vfunc_12` for every unit, so a guest's entry and exit are recorded (`tvm_IsActorInTriggerVolume
+("coop_p1", ...)` answers truly) and posted as enter / exit events naming him. The scripts register no OnEnter /
+OnExit / OnInside handlers (0 in the listings); whether every scenario condition on those events accepts a guest's
+event was not established (`Event_TriggerVolumeNameCondition` 0x001ab330 matches the volume's name only, but other
+conditions were not read): open. The one main-actor-only test found there is the encounter generator's: 0x001fc6a0
+calls it (0x001fa7d0) for the main actor only, whose area test (Area 0x001f9040) now passes for any living Hulk inside
+the area's radius. The encounter stays keyed to the main actor (its source), so starting and stopping it stay
+consistent; where its spawns go is the generator's own rule. This hook decides often (about 15,500 of 24,000 frames of
+the soak's mission combat: whenever the Hulks are apart); its effect on the number of spawns and the actor caps was
+not measured.
+
+**Not changed, and why.**
+- `am_GetActorPosition("hulk")` (274 calls in 50 scripts; about 62 of them, in 28 scripts, feed a distance computed in
+  the script), `...Orientation` (101) and `...Velocity` (9): there is no point to be nearest to, so they stay the
+  host's; distances the scripts compute from them still mean the host (option (c) per mission).
+- Health and life (`am_GetCharacterHealth` 149 on "hulk", `am_SetCharacterHealth` 131): the host's death still fails a
+  mission (wguest1's revive window first); a party health would change mission fails. 9.1's "party" meaning for health
+  is not built.
+- The controller hand-off (wcoop1), teleports (wchal1 brings the partners along when the main actor moves more than 20
+  units in one update; smaller scripted moves leave them), `am_SetActorInvulnerable` and the like: actions on the main
+  actor stay his.
+- Button presses (`ctrl_IsButtonPressed`) still read the host's pad, so a guest in a challenge marker's volume should
+  bring up the hint but the host presses (not tested).
+- The leash (300 units; 400 with 40 room slots, 800 with the scaled heaps since wslots2) and stream.c's residency rule
+  bound how far from the host a guest can trigger anything.
+
+**Either way: a guest can now also trip the bad checks.** "Any Hulk inside" and "nearest Hulk" apply to every check on
+the Hulk, whatever the script does with the answer, so a wandering guest can now set off what the host avoids (a
+place he must not enter, an actor he must not get near), and a check that wants the Hulk *out* or *far* is true only
+when every Hulk is. Sizes (aggregate, from the listings' comparison after each call): of the volume checks on the
+Hulk, 14 of 540 are negated; of the distance checks, 62 compare "closer than" (27 locator, 35 actor) and 27 "farther
+than" (20 locator, 7 actor), and the rest are used elsewhere. Which of them lead to a fail was not classified. The prop
+rule counts the host's prop first even when the guest holds the mission's (the guest's counts while the host carries
+nothing).
+
+**Gate.** Remastered co-op only: the hooks pass straight through with one Hulk, in a faithful session
+(`hulk_remastered()`: a session's peers run the host's settings, so every peer agrees) and with `HULK_COOP_TRIG=0`
+(A/B). Every answer comes from game state (the Hulks' places, life and actor names), so a rollback replays it alike.
+`HULK_COOP_TRIG_LOG=1` logs each answer a partner decided (`trig: <what>: player k`, through `hulk_coop_logf`: settled
+frames only, so peers' lines can be compared). `HULK_COOP_TEST_PROBE_LUA=TEXT` (tests) replaces the probe's own Lua.
+
+**Tests** (build 116572 = a90f23191 + this, control 116449 = a90f23191; the earlier build 116450 lacked the enemy
+list and the self-pair rule; rebased onto wslots2 af0ed2807: build 116584, control 116583):
+- play3:30000 against the control: ok, records identical (rebased 116585; 116572's own test; earlier 116467 for
+  116450), only play3's known camera@5875 / particle@14584.
+- Bindings, play3's tutorial with the developer's second Hulk from 3,000 (remastered), the guest put 90-150 units from
+  the host, a test Lua printing both Hulks' answers every 100 frames (116579; `HULK_COOP_TRIG=0` 116580): the Hulk's
+  locator distance was the nearer Hulk's (91.9, the guest's, with the host at 180), the actor distance and the target
+  the nearer Hulk's, the enemy count one lower and without the guest; with TRIG=0 each was the host's own.
+- A trigger volume decided by the guest: same setup, the guest standing in a volume of the tutorial while the host is
+  about 145 units off: one check of the Hulk on that volume came while he stood there (frame 6,074, answered by
+  the guest: `trig: in volume: player 1`) and the mission's script state advanced at once (116540). With TRIG=0 the
+  guest stood in it from 4,200 to 7,775 and nothing advanced (116541); the host's path differs from about 4,177 there,
+  so that run is not a frame-for-frame control, and what prompts the script's check (it came about 1,850 frames after
+  the guest arrived) is not known.
+- Online: coop:12000:2 MISPREDICT=5 remastered ok, no DESYNC, partner-decided encounter areas logged alike on both
+  peers (116468; 116581; rebased 116586); coop-sprint:24000:3 MISPREDICT=5 ok (116470); the soak bot in play3's mission
+  combat (`HULK_COOP_PLAY3_AT=36000`, bots on both peers, coop:60000:2, MISPREDICT=5, 116478): no DESYNC, 385 tag
+  records agreed, 1,661 rollbacks; partner-decided answers on both peers identical line for line (3 known places, 70
+  carried prop types; encounter areas from the same frame); the harness marked it failed only for "0 hashes compared"
+  (the play3-hosted mode prints no game hashes). rolltest:3000:9000 with the second Hulk, remastered: ok (116471). The
+  co-op matrix at 9,000 frames, 22 cells: all ok (116542; 116572: 116582). On the rebased build 116584: the soak again
+  (116587: no DESYNC, 382 tag records agreed, 1,758 rollbacks, partner-decided lines identical on both peers: 8 known
+  places, 28 carried prop types, 1 locator distance; failed only for "0 hashes compared"), rolltest:3000:9000 ok
+  (116588), coop-sprint:24000:3 ok (116589); the remastered-on cells log the hooks'
+  answers alike on every peer, the faithful ones (off-off, off-on: the host's settings) none. `tests/net/coop_loop.sh`
+  is the transport without the game module, so it does not reach these hooks (not run).
+- Not done: a story mission played through to its end by the guest alone (scripted pads cannot do a mission's earlier
+  steps, and forcing a mission's script state from a test leaves its event-driven rules unarmed: c01m02's last
+  objective did not complete for the host either, 116517); a race or challenge with a guest.

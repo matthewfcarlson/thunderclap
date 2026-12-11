@@ -49,8 +49,12 @@
  * whatever happens. The main actor's death is the original's (the mission fails as in single player).
  *
  * Enemies: an AI actor choosing a target (AcquireTargetCondition::vfunc_6 0x001245b0) takes the nearest living Hulk
- * instead of the main actor (see ffh_hulk_app_coop_acquire). The rest of the AI's single-player notions (attack tokens,
- * scripts' known-player positions) still mean the main actor.
+ * instead of the main actor (see ffh_hulk_app_coop_acquire); scripts' known-player places and targets set on "the
+ * Hulk" take the nearest living Hulk too (wtrig1, "mission triggers" below). Attack tokens still mean the main actor.
+ *
+ * Mission triggers (wtrig1, docs/multiplayer.md §32): the bindings that ask about "the Hulk" by name (a volume's test,
+ * distances, the carried prop) answer for any living Hulk, an encounter area starts for any of them, and the enemy
+ * list no longer counts a partner.
  *
  * The local view (picture only): from the render function 0x001c3e10's entry (camera.c's hook) to World::Render's end
  * (draw_distance.c's), with the local view on player k > 0, the logic view's matrix is player k's picture camera (his
@@ -1876,6 +1880,260 @@ void ffh_hulk_app_coop_dmg2(uint32_t ecx, uint32_t edx, void* st, void* rb) {   
     if (partner_hit(ecx, ARG(0))) { RET(0); return; }
     ffgo_00043ae0(ecx, edx, st, rb);
 }
+
+/* ---------------------------------------------------------------------------------------------- mission triggers */
+/* (wtrig1, docs/multiplayer.md §32 "Mission triggers") Either Hulk counts. The scripts ask about "the Hulk" by name
+ * (the main actor's); the bindings below resolve that name to the main actor only, so a guest could not reach a place,
+ * stand in a volume or carry a prop for a mission. Entry hooks on the bindings' C++ (option (a) of §9.2: one test,
+ * "does this name resolve to the main actor?", in the binding layer) give them a co-op meaning when it does:
+ *   tvm_IsActorInTriggerVolume 0x001fcc00          any living Hulk inside (the volumes track every actor: 0x001fc6a0)
+ *   am_GetActorLocatorDistance 0x0002b4f0          the nearest living Hulk's distance
+ *   am_GetActorActorDistance 0x0002b450            the same, whichever argument names the Hulk
+ *   am_IsPropAttachedName 0x0002a250               any living Hulk carries it
+ *   am_GetPropAttachedUID 0x0002a1a0, ...NameDangerous 0x0002a200, ...WeaponizableType 0x0002a2b0
+ *                                                  the main actor's prop, else the first partner's who carries one
+ *   am_SetTarget 0x00029500 (actor, "hulk")        the living Hulk nearest that actor
+ *   am_UpdateKnownPlayerPos(NoAttack) 0x000290a0 / 0x000290f0   the living Hulk nearest that enemy (as enemies' own
+ *                                                  choice of target, ffh_hulk_app_coop_acquire: the actor manager's
+ *                                                  main actor slot holds him while the original runs)
+ * and one engine-side check: an encounter area's test of the main actor (Area 0x001f9040, from the trigger volumes'
+ * update 0x001fc6a0 through the encounter generator 0x001fa7d0) passes for any living Hulk inside its radius.
+ * A partner is asked by his own actor name (coop_p1 / coop_p2): the original runs again with that name, so every
+ * answer is the game's own. Teleports of the Hulk (am_SetActorPosition) already take the partners along (wchal1,
+ * TELEPORT). Unchanged: am_GetActorPosition / Orientation / Velocity (no point to be nearest to: the scripts' own
+ * distances from it still mean the main actor), health and life (the host's death still fails a mission, wguest1),
+ * the controller hand-off (wcoop1) and the scripts' OnEnter / OnExit events (posted per actor already, with the
+ * actor's name). Game state only (the Hulks' places, life and names), so every peer answers alike; with one Hulk, a
+ * faithful session or HULK_COOP_TRIG=0 every hook passes straight through. HULK_COOP_TRIG_LOG=1 logs each answer a
+ * partner decided (tests). */
+#define FN_PROP_HELD 0x00035ef0u        /* CCharacter: the attached prop (arg 0), 0 when none */
+int hulk_remastered(void);              /* port_settings.c */
+static int trig_on(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("HULK_COOP_TRIG") ? atoi(getenv("HULK_COOP_TRIG")) != 0 : 1;
+    return on && coop_n() >= 2 && hulk_remastered();
+}
+static int trig_log(void) {
+    static int l = -1;
+    if (l < 0) l = getenv("HULK_COOP_TRIG_LOG") ? atoi(getenv("HULK_COOP_TRIG_LOG")) : 0;
+    return l;
+}
+/* the main actor, when NAME (a script's string) resolves to him; 0 otherwise */
+static uint32_t trig_main(uint32_t name) {
+    uint32_t mainch = hulk_wasm_coop_player(0);
+    return name && mainch && find_actor((const char*)PTR(name)) == mainch ? mainch : 0;
+}
+/* partner k's character while he is in the world and alive (0: not) */
+static uint32_t trig_partner(int k) {
+    uint32_t ch = hulk_wasm_coop_player(k);       /* (his actor by name: a reload frees him before players_update sees it) */
+    return ch && find_actor(name_of(k)) == ch && rd(ch + CH_LIFE) == 0 ? ch : 0;
+}
+static uint32_t trig_nearest(uint32_t self) {    /* the living Hulk nearest SELF (the main actor when he is the one) */
+    uint32_t mainch = hulk_wasm_coop_player(0), best = mainch;
+    float ps[3], q[3], bd = 1e30f;
+    if (!self || !actor_pos(self, ps)) return best;
+    for (int k = 0; k < coop_n(); k++) {
+        uint32_t ch = k ? trig_partner(k) : mainch;
+        if (!ch || ch == self || (k == 0 && (g_co.hd || rd(ch + CH_LIFE) != 0)) || !actor_pos(ch, q)) continue;
+        float dx = q[0] - ps[0], dy = q[1] - ps[1], dz = q[2] - ps[2], d = dx * dx + dy * dy + dz * dz;
+        if (d < bd) bd = d, best = ch;
+    }
+    return best;
+}
+static int trig_index(uint32_t ch) {
+    for (int k = 1; k < MAXP; k++)
+        if (ch && ch == g_co.p[k].ch) return k;
+    return 0;
+}
+static void trig_note(const char* what, int k) {
+    if (trig_log()) hulk_coop_logf("hulk: coop: frame %u: trig: %s: player %d\n", SIM->frame, what, k);
+}
+typedef void (*ffgo_fn)(uint32_t, uint32_t, void*, void*);
+/* ANY: run the original for the main actor, then (while it answers no) for each partner named in argument I */
+static void trig_any(ffgo_fn orig, const char* what, int i, uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    orig(ecx, edx, st, rb);
+    if ((*(uint32_t*)rb & 0xff) || !trig_on() || !trig_main(ARG(i))) return;
+    uint32_t save = ARG(i);
+    for (int k = 1; k < coop_n(); k++) {
+        if (!trig_partner(k)) continue;
+        uint64_t r[2] = {0, 0};
+        ARG(i) = A(name_of(k));
+        orig(ecx, edx, st, r);
+        ARG(i) = save;
+        if (r[0] & 0xff) {
+            memcpy(rb, r, sizeof r);
+            trig_note(what, k);
+            return;
+        }
+    }
+}
+/* NEAREST: a distance (st0; -1 when either is missing): the least of the main actor's and each partner's */
+static void trig_min(ffgo_fn orig, const char* what, uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    orig(ecx, edx, st, rb);
+    if (!trig_on()) return;
+    int i = trig_main(ARG(0)) ? 0 : trig_main(ARG(1)) ? 1 : -1;
+    if (i < 0 || ARG(0) == ARG(1)) return;
+    uint32_t save = ARG(i);
+    double best = ((double*)rb)[1];
+    int who = 0;
+    uint32_t other = ARG(1 - i);
+    for (int k = 1; k < coop_n(); k++) {
+        uint32_t ch = trig_partner(k);
+        if (!ch || (other && find_actor((const char*)PTR(other)) == ch)) continue;   /* the Hulk vs that partner: his own place */
+        double r[2] = {0, 0};
+        ARG(i) = A(name_of(k));
+        orig(ecx, edx, st, r);
+        ARG(i) = save;
+        if (r[1] >= 0 && (best < 0 || r[1] < best)) memcpy(rb, r, sizeof r), best = r[1], who = k;
+    }
+    if (who) trig_note(what, who);
+}
+void ffgo_001fcc00(uint32_t, uint32_t, void*, void*);
+void ffgo_0002b4f0(uint32_t, uint32_t, void*, void*);
+void ffgo_0002b450(uint32_t, uint32_t, void*, void*);
+void ffgo_0002a250(uint32_t, uint32_t, void*, void*);
+void ffgo_0002a1a0(uint32_t, uint32_t, void*, void*);
+void ffgo_0002a200(uint32_t, uint32_t, void*, void*);
+void ffgo_0002a2b0(uint32_t, uint32_t, void*, void*);
+void ffgo_00029500(uint32_t, uint32_t, void*, void*);
+void ffgo_000290a0(uint32_t, uint32_t, void*, void*);
+void ffgo_000290f0(uint32_t, uint32_t, void*, void*);
+void ffgo_001f9040(uint32_t, uint32_t, void*, void*);
+void ffh_hulk_app_coop_tvm_in(uint32_t ecx, uint32_t edx, void* st, void* rb) {      /* 0x001fcc00 (actor, volume) */
+    trig_any(ffgo_001fcc00, "in volume", 0, ecx, edx, st, rb);
+}
+void ffh_hulk_app_coop_loc_dist(uint32_t ecx, uint32_t edx, void* st, void* rb) {    /* 0x0002b4f0 (actor, locator) */
+    trig_min(ffgo_0002b4f0, "locator distance", ecx, edx, st, rb);
+}
+void ffh_hulk_app_coop_act_dist(uint32_t ecx, uint32_t edx, void* st, void* rb) {    /* 0x0002b450 (actor, actor) */
+    trig_min(ffgo_0002b450, "actor distance", ecx, edx, st, rb);
+}
+void ffh_hulk_app_coop_prop_is(uint32_t ecx, uint32_t edx, void* st, void* rb) {     /* 0x0002a250 (actor, prop name) */
+    trig_any(ffgo_0002a250, "carries the prop", 0, ecx, edx, st, rb);
+}
+/* the main actor's attached prop, else the first living partner's who carries one */
+static void trig_prop(ffgo_fn orig, const char* what, uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    uint32_t mainch = trig_on() ? trig_main(ARG(0)) : 0;
+    if (mainch && !ff_call_this(FN_PROP_HELD, mainch, 1, 0u))
+        for (int k = 1; k < coop_n(); k++) {
+            uint32_t ch = trig_partner(k);
+            if (!ch || !ff_call_this(FN_PROP_HELD, ch, 1, 0u)) continue;
+            uint32_t save = ARG(0);
+            ARG(0) = A(name_of(k));
+            orig(ecx, edx, st, rb);
+            ARG(0) = save;
+            trig_note(what, k);
+            return;
+        }
+    orig(ecx, edx, st, rb);
+}
+void ffh_hulk_app_coop_prop_uid(uint32_t ecx, uint32_t edx, void* st, void* rb) {    /* 0x0002a1a0 (actor) */
+    trig_prop(ffgo_0002a1a0, "prop uid", ecx, edx, st, rb);
+}
+void ffh_hulk_app_coop_prop_name(uint32_t ecx, uint32_t edx, void* st, void* rb) {   /* 0x0002a200 (actor) */
+    trig_prop(ffgo_0002a200, "prop name", ecx, edx, st, rb);
+}
+void ffh_hulk_app_coop_prop_type(uint32_t ecx, uint32_t edx, void* st, void* rb) {   /* 0x0002a2b0 (actor) */
+    trig_prop(ffgo_0002a2b0, "prop type", ecx, edx, st, rb);
+}
+/* am_SetTarget(actor, "hulk"): the living Hulk nearest the actor */
+void ffh_hulk_app_coop_set_target(uint32_t ecx, uint32_t edx, void* st, void* rb) {  /* 0x00029500 (actor, target) */
+    uint32_t self = trig_on() && trig_main(ARG(1)) && ARG(0) ? find_actor((const char*)PTR(ARG(0))) : 0;
+    int k = self && !trig_index(self) && self != hulk_wasm_coop_player(0) ? trig_index(trig_nearest(self)) : 0;
+    if (!k) {
+        ffgo_00029500(ecx, edx, st, rb);
+        return;
+    }
+    uint32_t save = ARG(1);
+    ARG(1) = A(name_of(k));
+    ffgo_00029500(ecx, edx, st, rb);
+    ARG(1) = save;
+    trig_note("target", k);
+}
+/* am_UpdateKnownPlayerPos(NoAttack)(enemy): the enemy learns the nearest living Hulk's place */
+static void trig_known(ffgo_fn orig, uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    uint32_t am = actor_mgr(), mainch = am ? rd(am + 0x124) : 0;
+    uint32_t self = trig_on() && mainch && ARG(0) ? find_actor((const char*)PTR(ARG(0))) : 0;
+    uint32_t best = self && self != mainch && !trig_index(self) ? trig_nearest(self) : mainch;
+    if (!best || best == mainch) {
+        orig(ecx, edx, st, rb);
+        return;
+    }
+    *(uint32_t*)PTR(am + 0x124) = best;
+    orig(ecx, edx, st, rb);
+    *(uint32_t*)PTR(am + 0x124) = mainch;
+    trig_note("known place", trig_index(best));
+}
+void ffh_hulk_app_coop_known(uint32_t ecx, uint32_t edx, void* st, void* rb) {       /* 0x000290a0 (enemy) */
+    trig_known(ffgo_000290a0, ecx, edx, st, rb);
+}
+void ffh_hulk_app_coop_known_na(uint32_t ecx, uint32_t edx, void* st, void* rb) {    /* 0x000290f0 (enemy) */
+    trig_known(ffgo_000290f0, ecx, edx, st, rb);
+}
+/* an encounter area's test of a unit (Area 0x001f9040 (unit, target)): for the main actor, any living Hulk */
+void ffh_hulk_app_coop_area(uint32_t ecx, uint32_t edx, void* st, void* rb) {
+    ffgo_001f9040(ecx, edx, st, rb);
+    if ((*(uint32_t*)rb & 0xff) || !trig_on() || !ARG(0) || ARG(0) != hulk_wasm_coop_player(0)) return;
+    uint32_t save = ARG(0);
+    for (int k = 1; k < coop_n(); k++) {
+        uint32_t ch = trig_partner(k);
+        if (!ch) continue;
+        uint64_t r[2] = {0, 0};
+        ARG(0) = ch;
+        ffgo_001f9040(ecx, edx, st, r);
+        ARG(0) = save;
+        if (r[0] & 0xff) {
+            memcpy(rb, r, sizeof r);
+            trig_note("encounter area", k);
+            return;
+        }
+    }
+}
+/* The enemy list. am_GetEnemyCount 0x00024800 and am_GetEnemyName 0x000248e0 walk the actor manager's actors (+0x0c
+ * count, +0x10 ids) and skip only the main actor, so a partner Hulk counted as an enemy: a "no enemies left" check
+ * never came true with a guest in the world, and enemy i could name him. In co-op they skip the partners too (by
+ * actor name; living or not). By team (0x00024840) matches the actors' team name, which a Hulk's never is. */
+void ffgo_00024800(uint32_t, uint32_t, void*, void*);
+void ffgo_000248e0(uint32_t, uint32_t, void*, void*);
+static int trig_is_partner_name(uint32_t s) {
+    if (!s) return 0;
+    for (int k = 1; k < coop_n(); k++)
+        if (!strcmp((const char*)PTR(s), name_of(k))) return 1;
+    return 0;
+}
+static int trig_enemies_on(void) { return trig_on(); }
+void ffh_hulk_app_coop_enemy_n(uint32_t ecx, uint32_t edx, void* st, void* rb) {   /* 0x00024800 () -> int */
+    ffgo_00024800(ecx, edx, st, rb);
+    if (!trig_enemies_on()) return;
+    int n = (int)*(uint32_t*)rb, m = n;
+    uint32_t save = ARG(0);
+    for (int i = 0; i < n; i++) {
+        uint64_t r[2] = {0, 0};
+        ARG(0) = (uint32_t)i;
+        ffgo_000248e0(ecx, edx, st, r);
+        if (trig_is_partner_name((uint32_t)r[0])) m--;
+    }
+    ARG(0) = save;
+    *(uint32_t*)rb = (uint32_t)m;
+}
+void ffh_hulk_app_coop_enemy_name(uint32_t ecx, uint32_t edx, void* st, void* rb) {   /* 0x000248e0 (index) -> name */
+    ffgo_000248e0(ecx, edx, st, rb);
+    if (!trig_enemies_on() || (int)ARG(0) < 0) return;
+    uint64_t n[2] = {0, 0};
+    ffgo_00024800(ecx, edx, st, n);
+    int want = (int)ARG(0), found = 0;
+    uint32_t save = ARG(0);
+    for (int i = 0; i < (int)(uint32_t)n[0]; i++) {
+        uint64_t r[2] = {0, 0};
+        ARG(0) = (uint32_t)i;
+        ffgo_000248e0(ecx, edx, st, r);
+        if (trig_is_partner_name((uint32_t)r[0])) continue;
+        if (found++ == want) { ARG(0) = save; memcpy(rb, r, sizeof r); return; }
+    }
+    ARG(0) = (uint32_t)n[0];             /* past the end: the original's own "none" answer */
+    ffgo_000248e0(ecx, edx, st, rb);
+    ARG(0) = save;
+}
 /* (wchal1) Tests only. HULK_COOP_TEST_PROBE=N: every N updates, a line with the mission, its script state and score
  * (c10.score, the challenges' own) and every Hulk's place and controller slot. It runs Lua (our own read of the
  * challenge's globals) and so moves the script heap: never in a gate run. Reach a challenge with HULK_COMBAT_WARP. */
@@ -1942,7 +2200,11 @@ static void chal_test(void) {
     if (!ev || SIM->frame % ev) return;
     uint32_t sh = rd(SCRIPT_PTR);
     if (!sh || !hulk_wasm_coop_player(0)) return;
-    if (lua) test_lua("local m='c'..tostring(gfm_GetChapter())..'m'..tostring(gfm_GetMission()) "
+    static const char* own = (const char*)1;            /* (wtrig1) HULK_COOP_TEST_PROBE_LUA=TEXT: the probe's own chunk
+                                                         * instead (it sets __PORT_CHAL__) */
+    if (own == (const char*)1) own = getenv("HULK_COOP_TEST_PROBE_LUA");
+    if (lua && own && *own) test_lua(own);
+    else if (lua) test_lua("local m='c'..tostring(gfm_GetChapter())..'m'..tostring(gfm_GetMission()) "
              "local s=game_state_current and game_state_current[m] "
              "local k5=c10m5 and c10m5.enemy and c10m5.enemy.total_killed local d11=c10m11 and c10m11.destroyed_count "
              "local g11=c10m11 and c10m11.damaged_count "
