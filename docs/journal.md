@@ -5405,3 +5405,29 @@ queue shots, the player's settings, TAA, 1280x960):
   The contrasts are partly the game: this session is chapter 6 on the current build, play3/play4 are early chapters.
   Remaster ideas from it: load ahead along the heading while sprinting or dashing, hints for gamma and charged moves,
   a use for the free shoulder buttons.
+
+## 2026-12-12 wcrater1: ground craters (remastered, Gameplay Options > Ground Craters)
+
+- Stage 1 of the terrain plan (docs/destruction.md "Craters"). A Hulk landing after a fall of 15+ units leaves a bowl
+  with a rim, sized by the fall (radius sqrt(fall), 2.5-7; depth 0.13 sqrt(fall)). Several landings in one place grow
+  a crater.
+- Collision goes through wbreak1's room copies instead of a ground-height wrap, so characters, thrown cars and rays all
+  meet the same bowl. The room faces a crater reaches are cut on a 1-unit grid and moved by crater_geom.h's profile;
+  the runner cuts the room draws by the same rule.
+  - Spike (job 116609, play3 with a test crater): the main actor's ground y followed the bowl to within 0.01 unit
+    (-1.05 against -1.06 at the centre, -0.44 against -0.46 at 1.3 units out).
+- Calibration from play3's landings to frame 24,000 (114 landings): median fall 7, 70th percentile 17, 90th 36, largest
+  100. The threshold went from 12 to 15, so ordinary jumps leave nothing and charged leaps do.
+- Rooms with no crater cut left in them are put back. A crater only near a room's bounds no longer keeps its slot.
+- Gates:
+  - faithful play3 60,000 with a control (116612; final build 116626) identical;
+  - Remastered with the row Off, 30,000 (116613; final 116627) identical;
+  - rolltest 20,150..20,400 across a landing crater: identical (116614);
+  - coop:12000:2 with HULK_COOP_MISPREDICT=5 and five test craters (116620), coop-sprint:9000:3 with landings by all
+    three Hulks (116621), and the quick matrix (116622): no desync.
+- Shots: 116624 (on) / 116625 (off), game-20270: the Hulk standing in a bowl in the street, the lane lines bending
+  down into it. 116618 / 116619 game-20230: the landing, with the bowl under the dust.
+- Walk test (116623, six craters along the street):
+  - other characters (5-65 units from the Hulk) queried and stood on the crater faces, one at the bottom of a bowl;
+  - thrown cars queried them;
+  - no ambient car drove through a crater (traffic follows its paths).

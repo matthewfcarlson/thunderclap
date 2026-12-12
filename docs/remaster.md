@@ -563,7 +563,7 @@ the game systems involved.
 | Item | Notes |
 |---|---|
 | Dynamic building slicing (real-time mesh cutting) | Real-time mesh cutting and fracture of building geometry, with structural collapse, replacing the original's fixed break states. Debris is simulated and drawn by the remaster renderer. |
-| The ground is destructible: jumping from a height leaves a crater | Deformable terrain and roads, with crater size scaled by fall height and mass. It needs a modifiable ground representation (height or voxel patches) beside the original collision. |
+| The ground is destructible: jumping from a height leaves a crater | Deformable terrain and roads, with crater size scaled by fall height and mass. It needs a modifiable ground representation (height or voxel patches) beside the original collision. **Stage 1 built (wcrater1, Gameplay Options > Ground Craters, remastered default On):** a Hulk landing from 15+ units leaves a bowl with a rim that is real ground for every body, drawn by the runner, kept for 10 minutes in a 32-crater ring per location ([destruction.md](destruction.md) "Craters"). Rubble, crews and persistence across loads and saves are stage 2. |
 | Wall running and climbing damage buildings | Hulk's traversal leaves cracks, crumbles ledges and can break through weak walls. It ties into the slicing system. |
 | Rubble is somewhat persistent, and cleanup crews and garbage trucks clean it up | A persistent damage and rubble state per block, with clean-up vehicles and crews that clear it over time. |
 | City repair loop: construction crews repair destroyed or damaged buildings | Repair actors rebuild damage in stages (scaffolding, then rebuilt sections). The city recovers, so destruction has consequences and a rhythm. |

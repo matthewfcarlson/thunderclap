@@ -501,6 +501,8 @@ int hulk_wasm_lens_subject(float out[3]);
 void hulk_wasm_debris_flush(void);
 /* the breakable buildings' grids and masks (breakable.c, wbreak1): the runner's cut rooms, inside and rubble */
 void hulk_wasm_break_flush(void);
+/* the craters (craters.c, wcrater1): the runner's cut and moved room draws */
+void hulk_wasm_craters_flush(void);
 /* the location's word for the runner's weather (weather.c, wrain1; picture only) */
 uint32_t hulk_wasm_weather_location(void);
 uint32_t hulk_wasm_weather_clock(void);
@@ -534,6 +536,7 @@ void hulk_gfx_sink_present(const void* p) {
     }
     hulk_wasm_debris_flush();                                       /* (app.cpp 0x105..0x10d: not rm::Quality rows) */
     hulk_wasm_break_flush();                                        /* (app.cpp 0x110: a block's address) */
+    hulk_wasm_craters_flush();                                      /* (app.cpp 0x113: a block's address) */
     hulk_wasm_photo_present();                                      /* (app.cpp 0x130..0x133: not rm::Quality rows) */
     gi_present(p);
 }

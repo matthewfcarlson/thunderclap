@@ -93,6 +93,7 @@ static void apply_hdr_out(int value) { hulk_wasm_quality_apply(33, value); }    
 static void apply_motion_blur(int value) { hulk_wasm_quality_apply(34, value); }    /* (wblur1: run/app/mblur.cpp) */
 void hulk_wasm_break_apply(int value);                                  /* breakable.c (wbreak1) */
 void hulk_wasm_combat_apply(int value);                                 /* combat.c: Missile Defense (wmiss1) */
+void hulk_wasm_craters_apply(int value);                                /* craters.c: Ground Craters (wcrater1) */
 /* (wbreak5) Breakable Buildings: the player's row `breakable` (Off / On) and its developer twin `dev_break` (Off / On /
  * Missions Too) set one value: the developer row when it is not Off (developer mode only; outside it it is Off), else
  * the player's row. The player's row never lets missions break their own buildings. */
@@ -403,6 +404,12 @@ static port_setting k_settings[] = {
      * (cleared at the front end, never saved: the user, 11-29). Choices are the game's On / Off (fe_options.c) */
     {"breakable", "Breakable Buildings (Experimental)", PS_SCREEN_GAMEPLAY, PS_ONOFF, 2, {0, 1}, {"Off", "On"}, 0, 0, 1,
      apply_break},
+    /* (wcrater1; craters.c, run/app/craters.cpp, docs/destruction.md "Craters") a Hulk landing from a height leaves a
+     * crater (radius and depth with the fall) that is real ground: characters, props and cars stand and roll in the
+     * bowl. Changes the game: per session; the craters last the session at most (a location change, the front end or
+     * ten minutes of play clear them). Choices are the game's On / Off (fe_options.c) */
+    {"craters", "Ground Craters", PS_SCREEN_GAMEPLAY, PS_ONOFF, 2, {0, 1}, {"Off", "On"}, 0, 1, 1,
+     hulk_wasm_craters_apply},
     /* (wmiss1, wcombat2; combat.c, docs/combat.md) Combat Assists (the key keeps its wmiss1 name): the Sonic Clap
      * detonates the missiles in its wave, an air recovery gives 1.25 s of the game's own invulnerability, the
      * punch-back (Missile Punchback) window stays open about twice as long with a wider arc; the juggle breaker (a second
@@ -785,7 +792,7 @@ void hulk_settings_load(void) {
 static int changes_game(const port_setting* s) {
     static const char* keys[] = {"aspect", "hud_frame", "draw_distance", "tutorial_skip", "remaster_moves", "developer",
                                  "text_spacing", "comic_skins", "coop_skin", "density", "military", "fov",
-                                 "shake", "breakable", "missile_defense", "buy_hide_owned"};
+                                 "shake", "breakable", "missile_defense", "buy_hide_owned", "craters"};
     for (unsigned k = 0; k < sizeof keys / sizeof keys[0]; k++)
         if (!strcmp(s->key, keys[k])) return 1;
     return is_developer(s);

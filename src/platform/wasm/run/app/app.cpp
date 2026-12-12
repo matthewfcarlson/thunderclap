@@ -783,6 +783,7 @@ extern "C" void hulk_app_weather_location(uint32_t word);  // run/app/weather.cp
 extern "C" void hulk_app_weather_clock(uint32_t ms);
 extern "C" void hulk_app_rumble_word(uint32_t i, uint32_t word);   // run/app/rumble.cpp (wrumble1)
 extern "C" void hulk_app_break_block(const uint32_t* words, uint32_t n);   // run/app/breakable.cpp (wbreak1)
+extern "C" void hulk_app_crater_block(const uint32_t* words, uint32_t n);  // run/app/craters.cpp (wcrater1)
 extern "C" void hulk_app_photo_word(uint32_t i, uint32_t word);   // run/app/photo.cpp
 void w2c_hulk_gfx_quality(struct w2c_hulk*, u32 what, u32 value)
 {
@@ -805,6 +806,10 @@ void w2c_hulk_gfx_quality(struct w2c_hulk*, u32 what, u32 value)
     if (what == 0x110) {                    // (breakable.c, wbreak1: the address of its block of words, break_geom.h)
         const uint32_t* w = (const uint32_t*)M(value);
         return hulk_app_break_block(w, w ? w[0] : 0);
+    }
+    if (what == 0x113) {                    // (craters.c, wcrater1: the address of its block of words, crater_geom.h)
+        const uint32_t* w = (const uint32_t*)M(value);
+        return hulk_app_crater_block(w, w ? w[0] : 0);
     }
     if (what == 0x111)                      // (debris.c, wpol2: the game's time moves, not a settings row)
         return hulk_app_debris_moving(value);

@@ -75,9 +75,14 @@
 #include "break_geom.h"
 #include "break_index.h"
 #include "break_mission.h"
+#include "crater_geom.h"
 
 #define GAME_STATE __attribute__((section("hulk_game_state")))
 void hulk_wasm_quality_apply(int what, int value);     /* gfx.c */
+/* craters.c (wcrater1): the Ground Craters row and its craters; the room copies here carry them too */
+int hulk_wasm_craters_on(void);
+int hulk_wasm_craters_get(const cr_crater** out);
+void hulk_wasm_craters_session_end(void);
 
 #define WORLD_PTR 0x004dd700u
 #define QBUF_PTR 0x00555440u            /* u16* the query buffer */
@@ -184,11 +189,15 @@ typedef struct {                 /* a loaded room mesh with damaged buildings */
     uint16_t dmg[BK_ROOM_DMG];   /* table entries reaching it */
     uint32_t built;              /* the entries' versions it was built for */
     uint32_t drop[MAX_ORIGF / 32];
+    float rlo[3], rhi[3];        /* (wcrater1) the room's bounds (its vertices) */
+    uint32_t cdig;               /* (wcrater1) the craters it was built for (crater_digest) */
+    int32_t ncut;                /* (wcrater1) its faces cut by craters */
     int32_t nrep, ndv;
     float blo[3], bsz[3], pad[3];/* the bins' grid; the largest half extent of our faces */
     uint16_t bin[NBIN + 1];
     uint16_t binf[MAX_REP];
     uint8_t rown[MAX_REP];       /* (the entry, as an index into dmg[], of each of our faces) */
+    uint16_t rsrc[MAX_REP];      /* (wcrater1) the room's own face each of ours was cut from (0xffff: none) */
     uint8_t faces[4 + MAXF * 24];/* the room's faces (after a count word), then ours */
     float verts[MAXV * 3];
 } bk_room;
@@ -219,6 +228,8 @@ static struct {
 
 /* host-only: statistics, the export block */
 static uint32_t s_box_q, s_seg_q, s_dropped, s_added;
+static int s_cr_hit;                     /* (log only: the query just filtered met a crater piece) */
+static uint32_t s_cr_logged;
 
 /* HULK_BREAK_FROM=F (tests): the row takes hold only from present F (a replay keeps the recording's path to a place,
  * then buildings break there) */
@@ -228,6 +239,8 @@ static int from_frame(void) {
     return f;
 }
 static int active(void) { return G.on && (int)SIM->frame >= from_frame(); }
+/* (wcrater1) the room copies are in use: Breakable Buildings, or Ground Craters (craters.c), or both */
+static int rooms_active(void) { return active() || hulk_wasm_craters_on(); }
 /* (wbreak4) the missions' policy: 1 protect (the row's On), 2 missions break theirs too (the row's value 2;
  * HULK_BREAK_MISSIONS=0|1 overrides, tests) */
 static int policy(void) {
@@ -252,6 +265,12 @@ static void blog(const char* fmt, ...) {
 static int log_level(void) {
     static int l = -1;
     if (l < 0) l = getenv("HULK_BREAK_LOG") ? atoi(getenv("HULK_BREAK_LOG")) : 0;
+    return l;
+}
+/* (wcrater1) HULK_CRATER_LOG: the room copies' rebuilds and binds for craters */
+static int hulk_crater_log(void) {
+    static int l = -1;
+    if (l < 0) l = getenv("HULK_CRATER_LOG") ? atoi(getenv("HULK_CRATER_LOG")) : 0;
     return l;
 }
 /* (game memory and the module's own data above the arena: our copies of a room's arrays live there, 1..1.5 GB) */
@@ -350,6 +369,7 @@ static void add_face(bk_room* R, uint32_t a, uint32_t b, uint32_t c, uint16_t fl
     memcpy(f + 0x10, v, 6);
     memcpy(f + 0x16, &flags, 2);
     R->rown[R->nrep] = (uint8_t)own;
+    R->rsrc[R->nrep] = 0xffffu;
     R->nrep++;
 }
 static int add_vert(bk_room* R, const float* p) {
@@ -478,6 +498,83 @@ static void cut_face(bk_room* R, int face, const float* tri, const float* nrm, c
     }
 }
 
+/* ------------------------------------------------------------------------------------- craters (wcrater1) */
+/* the craters reaching the room's bounds (crater_geom.h), oldest first; the count */
+static int room_craters(const bk_room* R, cr_crater* out) {
+    const cr_crater* all;
+    int n = hulk_wasm_craters_get(&all), m = 0;
+    for (int i = 0; i < n && m < CR_MAX; i++)
+        if (cr_touches(&all[i], R->rlo, R->rhi)) out[m++] = all[i];
+    return m;
+}
+static uint32_t crater_digest(const bk_room* R) {
+    cr_crater cs[CR_MAX];
+    int n = room_craters(R, cs);
+    if (!n) return 0;
+    uint32_t h = 2166136261u;
+    for (int i = 0; i < n; i++) {
+        uint32_t w[6];
+        memcpy(w, &cs[i], sizeof w);
+        for (int k = 0; k < 6; k++) h = (h ^ w[k]) * 16777619u;
+    }
+    return h ? h : 1u;
+}
+/* a room face reaching a crater cut by the craters' grids (each piece within one cell of each) and moved by their
+ * offsets (crater_geom.h): the pieces become faces of ours, cut from face `face` (its flags: material, climbing) */
+static void crater_cut(bk_room* R, int face, const float* tri, const cr_crater* cs, int ncs) {
+    enum { MAXP = 1024, MAXN = 12 };
+    static float pa[MAXP][MAXN * 3], pb[MAXP][MAXN * 3];
+    static int na[MAXP], nb[MAXP];
+    float (*cur)[MAXN * 3] = pa, (*nxt)[MAXN * 3] = pb;
+    int *cn = na, *nn = nb, np = 1;
+    memcpy(cur[0], tri, 36), cn[0] = 3;
+    float flo[3], fhi[3];
+    for (int k = 0; k < 3; k++)
+        flo[k] = fminf(tri[k], fminf(tri[3 + k], tri[6 + k])), fhi[k] = fmaxf(tri[k], fmaxf(tri[3 + k], tri[6 + k]));
+    for (int c = 0; c < ncs; c++) {
+        if (!cr_touches(&cs[c], flo, fhi)) continue;
+        int ncell = cr_cells(&cs[c]);
+        for (int axis = 0; axis < 3; axis += 2) {
+            int out = 0;
+            for (int i = 0; i < np; i++) {
+                float rest[MAXN * 3];
+                int rn = cn[i];
+                memcpy(rest, cur[i], 12u * (uint32_t)rn);
+                for (int k = 0; k <= ncell && rn >= 3; k++) {
+                    float lo[MAXN * 3], hi[MAXN * 3];
+                    int nl, nh;
+                    split(rest, rn, axis, cr_line(&cs[c], axis, k), lo, &nl, hi, &nh);
+                    if (nl > MAXN || nh > MAXN) break;
+                    if (nl >= 3 && out < MAXP) memcpy(nxt[out], lo, 12u * (uint32_t)nl), nn[out++] = nl;
+                    memcpy(rest, hi, 12u * (uint32_t)nh), rn = nh;
+                }
+                if (rn >= 3 && out < MAXP) memcpy(nxt[out], rest, 12u * (uint32_t)rn), nn[out++] = rn;
+            }
+            float (*t)[MAXN * 3] = cur;
+            cur = nxt, nxt = t;
+            int* tn = cn;
+            cn = nn, nn = tn;
+            np = out;
+        }
+    }
+    uint16_t flags;
+    memcpy(&flags, R->faces + 4 + 24 * face + 0x16, 2);
+    for (int i = 0; i < np; i++) {
+        if (cn[i] < 3) continue;
+        if (R->ndv + cn[i] > MAXV || R->nrep + cn[i] > MAX_REP) return;
+        uint32_t base = (uint32_t)R->ndv;
+        for (int j = 0; j < cn[i]; j++) {
+            float* v = cur[i] + 3 * j;
+            v[1] += cr_offset(cs, ncs, v);
+            add_vert(R, v);
+        }
+        for (int k = 1; k + 1 < cn[i]; k++) {
+            add_face(R, base, base + (uint32_t)k, base + (uint32_t)k + 1, flags, 0xff);
+            R->rsrc[R->nrep - 1] = (uint16_t)face;
+        }
+    }
+}
+
 /* the room's copy made again: the room's own faces (those of its damaged buildings dropped from queries), then ours */
 static double now_ms(void) {           /* (host time: logs only) */
     struct timespec t;
@@ -486,12 +583,13 @@ static double now_ms(void) {           /* (host time: logs only) */
 }
 static double s_rebuild_ms;
 static uint32_t s_rebuilds;
+static uint32_t built_sum(const bk_room* R);
 static void rebuild(bk_room* R) {
-    const bki_index* x = bki_get(R->loc);
-    if (!x) return;
-    double t0 = log_level() ? now_ms() : 0;
-    int local = R->room - x->room0;
-    const uint16_t* own = local >= 0 && local < x->nrooms ? x->owner[local] : 0;
+    /* (wcrater1: a room bound for craters alone has no catalog room, R->loc -1) */
+    const bki_index* x = R->loc >= 0 ? bki_get(R->loc) : 0;
+    double t0 = log_level() || hulk_crater_log() ? now_ms() : 0;
+    int local = x ? R->room - x->room0 : -1;
+    const uint16_t* own = x && local >= 0 && local < x->nrooms ? x->owner[local] : 0;
     memcpy(R->faces + 4, PTR(R->orig_faces), 24u * (uint32_t)R->nf);
     uint32_t cnt = (uint32_t)R->nf;
     memcpy(R->faces, &cnt, 4);
@@ -503,6 +601,28 @@ static void rebuild(bk_room* R) {
         if (own[i] == BKI_NONE) continue;
         for (int j = 0; j < R->ndmg; j++)
             if (G.dmg[R->dmg[j]].bid == own[i]) bk_set(R->drop, i);
+    }
+    /* (wcrater1) the faces reaching a crater (not already a damaged building's): dropped, cut and moved below */
+    static uint32_t cdrop[MAX_ORIGF / 32];
+    cr_crater cs[CR_MAX];
+    int ncs = room_craters(R, cs);
+    memset(cdrop, 0, sizeof cdrop);
+    R->ncut = 0;
+    for (int i = 0; ncs && i < R->nf && i < MAX_ORIGF; i++) {
+        if (bk_bit(R->drop, i)) continue;
+        const uint8_t* f = R->faces + 4 + 24 * i;
+        float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+        for (int k = 0; k < 3; k++) {
+            uint16_t vi;
+            memcpy(&vi, f + 0x10 + 2 * k, 2);
+            if ((int)vi >= R->nv) continue;
+            for (int a = 0; a < 3; a++) lo[a] = fminf(lo[a], R->verts[3 * vi + a]), hi[a] = fmaxf(hi[a], R->verts[3 * vi + a]);
+        }
+        for (int c = 0; c < ncs; c++)
+            if (cr_touches(&cs[c], lo, hi)) {
+                bk_set(cdrop, i), bk_set(R->drop, i), R->ncut++;
+                break;
+            }
     }
     /* (the decals' flood fill must not walk onto the dropped faces: their edges are cut) */
     for (int i = 0; i < R->nf; i++) {
@@ -516,7 +636,7 @@ static void rebuild(bk_room* R) {
             }
         }
     }
-    for (int j = 0; j < R->ndmg; j++) {
+    for (int j = 0; x && j < R->ndmg; j++) {
         bk_dmg* D = &G.dmg[R->dmg[j]];
         const bki_building* b = D->bid < x->nb ? &x->b[D->bid] : 0;
         if (!b) continue;
@@ -582,6 +702,14 @@ static void rebuild(bk_room* R) {
                 add_quad(R, q, up, j);
             }
     }
+    /* (wcrater1) the craters' pieces of the faces they reach */
+    for (int i = 0; ncs && i < R->nf && i < MAX_ORIGF; i++) {
+        if (!bk_bit(cdrop, i)) continue;
+        uint32_t f = face_at(R->orig_faces, (uint32_t)i);
+        float tri[9];
+        for (int k = 0; k < 3; k++) memcpy(tri + 3 * k, vtx(R->orig_verts, rd16(f + 0x10 + 2u * (uint32_t)k)), 12);
+        crater_cut(R, i, tri, cs, ncs);
+    }
     /* the faces by bin (a grid over the room's bounds; each face in its centroid's bin, the query widened by the
      * largest half extent) */
     float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
@@ -625,9 +753,8 @@ static void rebuild(bk_room* R) {
     static uint16_t fill[NBIN];
     memcpy(fill, R->bin, sizeof fill);
     for (int r = 0; r < R->nrep; r++) R->binf[fill[binof[r]]++] = (uint16_t)r;
-    uint32_t sum = (uint32_t)R->ndmg;
-    for (int j = 0; j < R->ndmg; j++) sum = sum * 31u + G.dmg[R->dmg[j]].version;
-    R->built = sum;
+    R->built = built_sum(R);
+    R->cdig = crater_digest(R);
     /* the mesh takes a new version stamp, as its constructor gives one (0x002f3530: the counter DAT_00555448 plus
      * 0x3d70000), so the objects' query caches (VisCache::FUN_002fa290, keyed by the mesh's +0xd0) ask again instead of
      * reusing face lists from before this build */
@@ -636,18 +763,19 @@ static void rebuild(bk_room* R) {
         *(uint32_t*)PTR(MESH_COUNTER) = id;
         *(uint32_t*)PTR(R->mesh + CM_VERSION) = id;
     }
-    if (log_level()) {
+    if (log_level() || (ncs && hulk_crater_log())) {
         double ms = now_ms() - t0;
         s_rebuild_ms += ms, s_rebuilds++;
-        blog("hulk: break: update %u: room %s (slot %d) rebuilt: %d damaged buildings, %d faces of ours "
-                "(%d vertices) in %.2f ms\n", G.updates, bki_room_at(R->room) ? bki_room_at(R->room)->name : "?",
-                (int)(R - G.room), R->ndmg, R->nrep, R->ndv - R->nv, ms);
+        blog("hulk: break: update %u (present %u): room %s (slot %d) rebuilt: %d damaged buildings, %d craters (%d faces "
+                "cut), %d faces of ours (%d vertices) in %.2f ms\n", G.updates, SIM->frame,
+                bki_room_at(R->room) ? bki_room_at(R->room)->name : "?", (int)(R - G.room), R->ndmg, ncs, R->ncut,
+                R->nrep, R->ndv - R->nv, ms);
     }
 }
 static uint32_t built_sum(const bk_room* R) {
     uint32_t sum = (uint32_t)R->ndmg;
     for (int j = 0; j < R->ndmg; j++) sum = sum * 31u + G.dmg[R->dmg[j]].version;
-    return sum;
+    return sum ^ crater_digest(R) * 0x9e3779b1u;       /* (wcrater1: 0 without craters, so the sum stays wbreak1's) */
 }
 
 /* ---------------------------------------------------------------------------------------------- the queries */
@@ -715,6 +843,7 @@ static uint32_t filter_append(bk_room* R, uint16_t* buf, uint32_t n, uint32_t ca
                     if (m >= cap) return m;
                     buf[m++] = (uint16_t)(R->nf + r);
                     s_added++;
+                    if (R->rsrc[r] != 0xffff) s_cr_hit = 1;
                 }
             }
     return m;
@@ -723,13 +852,14 @@ static uint32_t filter_append(bk_room* R, uint16_t* buf, uint32_t n, uint32_t ca
 /* ------------------------------------------------------------------------------------------------- binding */
 /* point a free slot's room at a copy: the room's arrays, every damaged building it holds */
 static int bind(uint32_t mesh, uint32_t sd, int room) {
-    const bki_room* CR = bki_room_at(room);
-    if (!CR) return -1;
+    const bki_room* CR = room >= 0 ? bki_room_at(room) : 0;
+    if (!CR && room >= 0) return -1;                 /* (wcrater1: room -1, a room bound for craters alone) */
     int s = -1;
     for (int i = 0; i < BK_ROOMS && s < 0; i++)
         if (!G.room[i].used) s = i;
     if (s < 0) {
-        if (log_level()) blog("hulk: break: update %u: no room slot for %s\n", G.updates, CR->name);
+        if (log_level() || hulk_crater_log())
+            blog("hulk: break: update %u: no room slot for %s\n", G.updates, CR ? CR->name : "a room with craters");
         return -1;
     }
     uint32_t nf = rd16(sd + SD_NF), nv = rd16(sd + SD_NV), verts = rd(sd + SD_VERTS), faces = rd(sd + SD_FACES);
@@ -739,20 +869,24 @@ static int bind(uint32_t mesh, uint32_t sd, int room) {
     R->used = R->bound = 1;
     R->mesh = mesh, R->sd = sd, R->key = rd(mesh + CM_KEY);
     R->orig_verts = verts, R->orig_faces = faces;
-    R->nf = (int32_t)nf, R->nv = (int32_t)nv, R->room = room, R->loc = CR->loc;
-    const bki_index* x = bki_get(CR->loc);
+    R->nf = (int32_t)nf, R->nv = (int32_t)nv, R->room = room, R->loc = CR ? CR->loc : -1;
+    const bki_index* x = CR ? bki_get(CR->loc) : 0;
     for (int e = 0; e < BK_TABLE && x; e++) {
         const bk_dmg* D = &G.dmg[e];
         if (!D->used || D->loc != CR->loc || D->bid >= x->nb || !reaches(x, &x->b[D->bid], room)) continue;
         if (R->ndmg < BK_ROOM_DMG) R->dmg[R->ndmg++] = (uint16_t)e;
     }
     memcpy(R->verts, PTR(verts), 12u * nv);
+    for (int k = 0; k < 3; k++) R->rlo[k] = 1e30f, R->rhi[k] = -1e30f;
+    for (uint32_t i = 0; i < nv; i++)
+        for (int k = 0; k < 3; k++)
+            R->rlo[k] = fminf(R->rlo[k], R->verts[3 * i + k]), R->rhi[k] = fmaxf(R->rhi[k], R->verts[3 * i + k]);
     *(uint32_t*)PTR(sd + SD_VERTS) = gaddr(R->verts);
     *(uint32_t*)PTR(sd + SD_FACES) = gaddr(R->faces + 4);
     rebuild(R);
-    if (log_level())
-        blog("hulk: break: update %u: room %s bound to slot %d (%d damaged buildings)\n", G.updates, CR->name,
-                s, R->ndmg);
+    if (log_level() || hulk_crater_log())
+        blog("hulk: break: update %u (present %u): room %s bound to slot %d (%d damaged buildings, %d faces cut by "
+                "craters)\n", G.updates, SIM->frame, CR ? CR->name : "-", s, R->ndmg, R->ncut);
     return s;
 }
 static void unbind(bk_room* R) {
@@ -775,7 +909,27 @@ static void maybe_bind(uint32_t mesh, uint32_t sd) {
         if (G.checked[i] == sd) return;
     G.checked[G.checked_at++ % 32] = sd;
     int any = 0;
-    for (int e = 0; e < BK_TABLE && !any; e++) any = G.dmg[e].used;
+    for (int e = 0; e < BK_TABLE && !any && active(); e++) any = G.dmg[e].used;
+    /* (wcrater1) a room mesh (no transform) whose bounds a crater reaches: bound by the mesh alone, no catalog needed */
+    const cr_crater* cs;
+    int ncs = hulk_wasm_craters_get(&cs);
+    if (ncs && !(rd(mesh + CM_XFORM) & 0xffu)) {
+        uint32_t nv = rd16(sd + SD_NV), verts = rd(sd + SD_VERTS);
+        if (nv && ok(verts) && ok(verts + 12u * nv)) {
+            float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+            for (uint32_t i = 0; i < nv; i++) {
+                const float* v = vtx(verts, i);
+                for (int k = 0; k < 3; k++) lo[k] = fminf(lo[k], v[k]), hi[k] = fmaxf(hi[k], v[k]);
+            }
+            int hit = 0;
+            for (int c = 0; c < ncs && !hit; c++) hit = cr_touches(&cs[c], lo, hi);
+            if (hit) {
+                int room = any ? room_ident(mesh, sd) : -1;
+                bind(mesh, sd, room >= 0 && bki_room_at(room) ? room : -1);
+                return;
+            }
+        }
+    }
     if (!any) return;
     int room = room_ident(mesh, sd);
     const bki_room* CR = bki_room_at(room);
@@ -804,7 +958,7 @@ void ffh_hulk_app_break_box(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     uint32_t desc = ARG(0), mesh = ARG(1);
     ffgo_002fa1f0(ecx, edx, st, rb);
     if (G.on && show_mode() && !active() && ok(mesh) && ok(rd(mesh + CM_SD))) note_seen(mesh, rd(mesh + CM_SD));
-    if (!active() || !ok(mesh)) return;
+    if (!rooms_active() || !ok(mesh)) return;
     uint32_t sd = rd(mesh + CM_SD);
     if (!ok(sd)) return;
     note_seen(mesh, sd);
@@ -819,7 +973,20 @@ void ffh_hulk_app_break_box(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     float box[6];
     for (int k = 0; k < 6; k++) box[k] = rf(desc + 4u * (uint32_t)k);
     uint32_t n = (end - begin) / 2, cap = QMAX - (begin - base) / 2;
+    s_cr_hit = 0;
     uint32_t m = filter_append(R, (uint16_t*)PTR(begin), n, cap, box, 0, 0);
+    if (s_cr_hit && hulk_crater_log() > 1 && s_cr_logged < 3000) {
+        /* (wcrater1 walk test: who asks the crater's ground, told apart by the box's size and place) */
+        uint32_t w0 = rd(WORLD_PTR), am0 = w0 ? rd(w0 + 0x20) : 0, me = am0 ? rd(am0 + 0x124) : 0;
+        uint32_t nd = me ? rd(me + 0x10) : 0, t = nd ? rd(nd + 0x18) : 0, at = t ? t + 0x40 : nd + 4;
+        float mx = nd ? rf(at) : 0, mz = nd ? rf(at + 8) : 0;
+        float cx = 0.5f * (box[0] + box[3]) - mx, cz = 0.5f * (box[2] + box[5]) - mz;
+        if (cx * cx + cz * cz > 16.0f) s_cr_logged++;
+        if (cx * cx + cz * cz > 16.0f) blog("hulk: crater: box query meets crater faces (present %u): box %.2f %.2f %.2f .. %.2f %.2f %.2f (size %.2f x "
+             "%.2f x %.2f), %.1f from the main actor\n", SIM->frame, (double)box[0], (double)box[1], (double)box[2],
+             (double)box[3], (double)box[4], (double)box[5], (double)(box[3] - box[0]), (double)(box[4] - box[1]),
+             (double)(box[5] - box[2]), (double)sqrtf(cx * cx + cz * cz));
+    }
     *(uint32_t*)PTR(ecx + 0xc) = begin + 2 * m;
     uint32_t cp = rd(QCNT_PTR);
     if (ok(cp)) *(uint16_t*)PTR(cp) = (uint16_t)((begin - base) / 2 + m);
@@ -830,7 +997,7 @@ void ffgo_00307240(uint32_t, uint32_t, void*, void*);
 void ffh_hulk_app_break_seg(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     uint32_t q = ARG(0);
     ffgo_00307240(ecx, edx, st, rb);
-    if (!active() || !ok(q)) return;
+    if (!rooms_active() || !ok(q)) return;
     uint32_t iter = rd(q + 0x30), mesh = iter ? rd(iter) : 0, sd = ok(mesh) ? rd(mesh + CM_SD) : 0;
     if (!ok(sd)) return;
     int s = slot_of_sd(sd);
@@ -1025,7 +1192,13 @@ static int hit_entry(uint32_t mesh, uint32_t face, uint32_t type) {
     int s = slot_of_sd(sd);
     if (s >= 0 && (int)face >= G.room[s].nf) {
         int r = (int)face - G.room[s].nf;
-        return r < G.room[s].nrep ? G.room[s].dmg[G.room[s].rown[r]] : -1;
+        if (r >= G.room[s].nrep) return -1;
+        if (G.room[s].rown[r] == 0xff) {             /* (wcrater1) a crater's piece: the room face it was cut from */
+            if (G.room[s].rsrc[r] == 0xffffu) return -1;
+            face = G.room[s].rsrc[r];
+        } else {
+            return G.room[s].dmg[G.room[s].rown[r]];
+        }
     }
     int room = s >= 0 ? G.room[s].room : room_ident(mesh, sd);
     const bki_room* CR = bki_room_at(room);
@@ -1619,7 +1792,22 @@ void hulk_wasm_break_update(int frame, float dt) {
     (void)frame;
     bkm_timeline();                             /* (wbreak4: logs only, the row on or off) */
     if (G.on && !active()) watch();
-    if (!active()) return;
+    if (!active()) {
+        /* (wcrater1) the room copies for Ground Craters alone: made again when their craters change, put back when none
+         * is left in them */
+        for (int s = 0; s < BK_ROOMS; s++) {
+            bk_room* R = &G.room[s];
+            if (!R->used || !R->bound) continue;
+            if (hulk_wasm_craters_on() && R->built != built_sum(R)) rebuild(R);
+            if (!hulk_wasm_craters_on() || (!R->ndmg && (!R->cdig || !R->ncut))) {
+                if (hulk_crater_log())
+                    blog("hulk: break: update %u (present %u): slot %d put back (no crater left in it)\n", G.updates,
+                         SIM->frame, s);
+                unbind(R);
+            }
+        }
+        return;
+    }
     G.updates++;
     bkm_update(game_loc(), policy(), restore_building);   /* (wbreak4: the running mission's sets) */
     test_knob();
@@ -1669,6 +1857,10 @@ void hulk_wasm_break_update(int frame, float dt) {
                 s_rebuilds ? s_rebuild_ms / s_rebuilds : 0.0);
 }
 
+/* (wcrater1) craters.c changed its craters: every room mesh is asked again at its next query (bound rooms are made
+ * again at the update's end, by built_sum) */
+void hulk_wasm_break_rooms_changed(void) { memset(G.checked, 0, sizeof G.checked); }
+
 /* the setting (port_settings.c apply_break: breakable / dev_break; 0 off, 1 on, 2 missions break theirs too): off puts
  * every room's own arrays back and forgets the buildings */
 void hulk_wasm_break_apply(int value) {
@@ -1695,7 +1887,8 @@ void hulk_wasm_break_apply(int value) {
  * rollbacks and co-op peers clear at the same update; with the row off there is nothing to clear. */
 void ffgo_000865d0(uint32_t, uint32_t, void*, void*);
 void ffh_hulk_app_break_frontend(uint32_t ecx, uint32_t edx, void* st, void* rb) {
-    if (G.on) {
+    hulk_wasm_craters_session_end();            /* (wcrater1: the session's craters, likewise) */
+    if (G.on || hulk_wasm_craters_on()) {
         int nd = 0, nr = 0;
         for (int e = 0; e < BK_TABLE; e++) nd += G.dmg[e].used;
         for (int s = 0; s < BK_ROOMS; s++) nr += G.room[s].used;

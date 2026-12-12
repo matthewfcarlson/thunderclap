@@ -409,6 +409,86 @@ props missing from the table), `3` (the face's raw words); `HULK_DEBRIS=count,sp
 **The only run-time change to world collision is flag bits:** `FUN_001b5d20`, from `CSPManager` `FUN_001deda0`,
 clears `propindex` on tagged triangles. Vertices, the kd-tree and the quantisation never change after load.
 
+### Craters (wcrater1, D1, Gameplay Options > Ground Craters)
+
+Stage 1 of the terrain plan (D1, section 7), built on wbreak1's room copies instead of the ground-height wraps section 7
+proposed: those would have left props, cars and rays on the old surface. A Hulk landing from a height leaves a crater
+that is real ground for everything that touches a room mesh.
+
+**Shape** (src/platform/wasm/gfx/crater_geom.h, one header for the module and the runner): a square of half side r
+(the outer radius) about the landing point. Inside r the ground sinks into a paraboloid bowl (depth d at the centre,
+out to 0.72 r) and rises in a low rim (height 0.07 r, `16 t^2 (1-t)^2` over 0.47 r..r); nothing at r and past it. Every
+surface reaching the square (faces or render triangles) is cut by a world-aligned grid of 4-12 cells a side (about a
+unit each) and each piece's corners move up by the sum of the craters' profiles, weighted by the corner's height
+against the crater's ground (full within 0.6 units, none past 2.0). Kerbs and walls crossing a crater therefore follow
+the bowl at their feet and keep their tops; the square's edge lies at the radius where the offset is 0, so the cut
+leaves no seam. Depth is at most 0.24 r, so the steepest slope keeps a normal above 0.8 (walkable: the ground query
+takes normal y > 0.5).
+
+**Landings** (gfx/craters.c, each update after UpdateSimulation through tutorial_skip.c's hook): every Hulk (the main
+actor and co-op Hulks) is followed through his time in the air (motion +0x140 = 3), keeping its highest point. When it
+ends standing or prone, the game's own ground result of that update (FUN_000418f0: hit flag +0x1a39, point +0x1a60,
+normal +0x1a6c) gives the landing point. A fall of at least 15 units onto ground with normal y > 0.8 makes a crater of
+radius clamp(sqrt(fall), 2.5, 7) and depth 0.13 sqrt(fall) (at most 0.24 r). A landing within half a radius of a crater
+deepens and widens it instead. play3's landings (114 to frame 24,000): median fall 7 units, 70th percentile 17, 90th
+36, largest 100 (ordinary jumps 3-10, charged leaps 18-50).
+
+**Collision** (gfx/breakable.c, shared with Breakable Buildings): the room-slot layer now runs when either row is on.
+A room mesh without a transform whose vertex bounds a crater reaches is bound to a slot at its next box query (no
+building catalog needed: `room` -1, so the proving ground and every location work); the rebuild drops each room face
+reaching a crater's square and band, and appends its pieces, cut and moved by crater_geom.h, with the face's own flag
+word (material, climbing). `rsrc` keeps the source face, so a world hit on a piece still finds its building. The slot's
+build sum carries a digest of the craters reaching its bounds, so it is made again at the update's end whenever they
+change, and put back when no crater cuts it any more. Characters within a new crater's reach forget their cached
+ground (FUN_00038660's three slots at +0x1ea8: the query point is moved to 1e30, so the next query misses; the slot and
+its reference stay the game's). Cost: 0.1-0.5 ms a rebuild (13-65 faces cut, 240-1,800 faces of ours a room).
+
+**State**: the ring of 32 craters, the followed Hulks and the row's clock are in hulk_game_state, made from game state
+only (rollbacks, HULK_ROLLTEST and co-op peers agree; `HULK_CRATER_LOG` prints the state hash every 300 updates). A
+crater lasts 600 s of game time (the slot clean-up crews take over in stage 2), all of them go at a location change or
+the front end (session only, never saved). They outlive their rooms: a room loaded again takes the craters in its
+bounds at its first query.
+
+**Picture** (run/app/craters.cpp, picture only): the module hands the craters over at each present (`gfx_quality`
+0x113, the address of a block: crater_geom.h's CR_REC words a crater). A room draw (unlit fixed-function world buffer,
+world-space vertices) whose buffer reaches a crater is drawn from buffers of ours, its triangles cut and moved by the
+same rule (`late()`, order 5), so the game's texture, baked light and fog continue into the bowl and every later pass
+(shadows, reflections, TAA) sees it. Corners are darkened towards the centre (45%: the bowl in its own shade) and the
+rim roughened by a value noise (at most 0.09 units: within a tenth of a unit of the collision).
+
+Measured (wcrater1, journal 2026-12-12): play3 records identical with the row Off and in faithful runs; rolltest across a
+landing identical; co-op (2 peers with mispredictions, a 3-peer far-apart sprint with landings by Hulks 0, 1 and 2, the
+quick matrix) without desync. In the walk test, pedestrians and soldiers 5-65 units from the Hulk stood in the bowls (one at
+y -1.26 over a centre at -1.29) and thrown cars queried the crater faces.
+
+Limits (stage 1):
+- The bowl is shallow (depth at most 0.24 r, so slopes stay walkable). At the landing the game's dust hides it, and
+  it shows best a moment later: the darkening and the bent lane lines.
+- Only static room meshes (no transform) are cut. Building instances and props with transforms keep their faces.
+  Traffic follows its own paths: no ambient car was seen driving through a crater (thrown cars do collide with it).
+- AI paths do not know about craters (the slopes are walkable, so nobody gets stuck). The game's own landing decal is
+  drawn flat over the bowl (the runner skips decals).
+- With Breakable Buildings also on, both passes cut room draws (order 5 then 6). The pair was not tested on a building
+  that is both damaged and cratered.
+- Session only: a location change, the front end or 10 minutes of game time remove a crater. Nothing reaches the
+  save.
+- Runner memory: room vertex buffers are kept while the row is on (play3 downtown: 900-1,150 buffers). Cuts cache
+  per buffer and crater set, about 5-16 cut draws a frame. The module's rebuild takes 0.1-0.7 ms when a crater
+  changes.
+
+Stage 2 (rubble and crews) needs:
+- chunks around the rim as real bodies (D2/D6: props in the CSPManager, or our own bodies in the physics world);
+- a persistence table across saves (D5; craters already outlive room reloads);
+- crews that pick the oldest crater slot and fill it over time (D8; the `life` timer is the hook);
+- craters from thrown cars and from slams through debris.c's world-hit hook (the Crush / PropImpact scales);
+- traffic paths that brake for, or steer around, a crater.
+
+
+Knobs: `HULK_CRATER_LOG=1|2` (craters, rebuilds, state; 2: every landing with its fall and the main actor against the
+bowl), `HULK_CRATER_TEST=F[:X:Y:Z[:R[:D]]],...` (tests; `uF` keys the row's update count, which co-op peers agree on),
+`HULK_CRATER_FROM=F` (landings make craters from present F only), `HULK_CRATER=h0,kr,kd,rmax,life` (tuning; every peer
+must run the same), runner `HULK_CRATER_AB=N`, `HULK_CRATER_LOOK=dark,rough`.
+
 ## 2. What any new system must satisfy
 
 1. **Faithful is untouched.** Every addition is a remastered-only setting whose off state is the original
