@@ -900,11 +900,13 @@ u32 w2c_hulk_plat_create_window(struct w2c_hulk*, u32 title, u32 w, u32 h, u32 h
 void w2c_hulk_plat_pump(struct w2c_hulk*) { hulk_platform_pump(); }
 u32 w2c_hulk_plat_quit_requested(struct w2c_hulk*) { return (u32)hulk_platform_quit_requested(); }
 u32 w2c_hulk_plat_has_focus(struct w2c_hulk*) { return (u32)hulk_platform_has_focus(); }
-// (wperf3: port_settings.c's first-run Quality Preset) 0 macOS, 1 Linux, 2 Android
+// (wperf3: port_settings.c's first-run Quality Preset) 0 macOS, 1 Linux, 2 Android, 3 Windows (wwin1)
 u32 w2c_hulk_plat_kind(struct w2c_hulk*)
 {
 #if defined(__ANDROID__)
     return 2;
+#elif defined(_WIN32)
+    return 3;
 #elif defined(__APPLE__)
     return 0;
 #else

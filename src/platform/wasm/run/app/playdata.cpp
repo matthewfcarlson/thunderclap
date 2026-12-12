@@ -153,7 +153,7 @@ uint8_t platform_id() {
 #elif defined(__linux__)
     return 1;
 #else
-    return 3;
+    return 3;       // (Windows, wwin1; and any other)
 #endif
 }
 uint8_t arch_id() {

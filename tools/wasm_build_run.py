@@ -384,7 +384,7 @@ def exe_env(exe, out, extra):
     env = dict(os.environ, HULK_DATA_DIR=data, HULK_SAVE_DIR=fresh(os.path.join(out, "save")),
                HULK_TDATA_DIR=fresh(os.path.join(out, "tdata")), HULK_UDATA_DIR=fresh(os.path.join(out, "udata")),
                HULK_APP_DIR=fresh(os.path.join(out, "appdir")), HULK_NO_UI="1", SDL_AUDIO_DRIVER="dummy")
-    if os.path.basename(exe) == "hulk-app":
+    if os.path.basename(exe) in ("hulk-app", "hulk-wine"):
         env["HULK_GFX_RENDERER"] = "null"
     # (wskin3) a free run from saves: `--files SAVE/U/...=wbrun/free.seed/U/...` ships them, copied into each run's save
     seed = os.path.join(RUN, "wbrun", "free.seed")
@@ -448,7 +448,7 @@ def test_play3(t, exes, base):
         extra = dict(t.get("env", {}), HULK_APP_DIR=fresh(os.path.join(out, "appdir")), HULK_NO_UI="1")
         if metal:
             extra.update(metal_env(t, out))
-        elif os.path.basename(exe) == "hulk-app" and "HULK_GFX_RENDERER" not in t.get("env", {}):
+        elif os.path.basename(exe) in ("hulk-app", "hulk-wine") and "HULK_GFX_RENDERER" not in t.get("env", {}):
             extra["HULK_GFX_RENDERER"] = "null"
         for k, v in extra.items():
             argv += ["--env", "%s=%s" % (k, v)]
@@ -1170,7 +1170,7 @@ def build(spec, summ, inputs):
     j = str(spec["jobs"])
     sys.path.insert(0, os.path.join(RUN, "tools"))
     import wasm_app
-    if spec["target"] in ("app", "appimage"):
+    if spec["target"] in ("app", "appimage", "windows"):
         env["HULK_WASM_GFX"] = "1"
         stamp = wasm_app.inputs_stamp(env)
         try:
@@ -1209,6 +1209,10 @@ def build(spec, summ, inputs):
     os.makedirs(OUTD, exist_ok=True)
     if spec["target"] == "appimage":
         dst = linux_appimage(spec, summ, env, out, lin)
+        lock.close()
+        return dst
+    if spec["target"] == "windows":
+        dst = windows_app(spec, summ, env, out, lin)
         lock.close()
         return dst
     dst = os.path.join(OUTD, os.path.basename(exe))
@@ -1317,10 +1321,116 @@ def linux_appimage(spec, summ, env, out, lin):
     return dst
 
 
+def windows_app(spec, summ, env, out, lin):
+    """(wwin1; docs/wasm-port.md "The Windows app") the x86-64 Windows app cross-built from the app build's hulk.wasm by
+    llvm-mingw (tools/win_cross.py, cached in WB/windows; tools/wasm_windows.py) and zipped as wb-out/Hulk-windows-x64.zip.
+    SDL and bgfx are kept in the lineage's windows/ while their key holds. With tests: the macOS app of the same build
+    (wb-out/hulk-app) is the control and hulk.exe runs under the host's Wine (wbwin/hulk-wine): returns that wrapper."""
+    tpd = linux_tp(spec, summ)
+    b = os.path.join(RUN, "build", "third_party")
+    inputs_tp = os.path.realpath(b)
+    os.unlink(b)
+    overlay_dirs(b, [tpd, inputs_tp])
+    cache = os.path.join(WB, "windows")
+    run([PY, "tools/win_cross.py", "all", "--cache", cache], env, summ, "win-cross")
+    sys.path.insert(0, os.path.join(RUN, "tools"))
+    import win_cross
+    tc, tools = win_cross.toolchain(cache), win_cross.tools(cache)
+    wout = os.path.join(lin, "windows")
+    wenv = dict(env, HULK_WIN_TOOLCHAIN=tc, HULK_WIN_OUT=wout,
+                PATH=os.path.join(tools, "bin") + os.pathsep + env.get("PATH", ""))
+    for k in ("HULK_FFMPEG_INCLUDE", "CC", "CXX", "AR", "HULK_LINUX_SYSROOT", "HULK_LINUX_OUT"):
+        wenv.pop(k, None)
+    summ["windows"] = {"toolchain": os.path.basename(tc), "tools": os.path.basename(tools), "tp": spec["linux_tp"]}
+    j = str(spec["jobs"])
+    run([PY, "tools/wasm_windows.py", "prep", "--wasm-dir", out], wenv, summ, "win-prep")
+    kb = "%s %s %s" % (spec["linux_tp"], os.path.basename(tc), sha_file(os.path.join(RUN, "tools/wasm_windows.py")))
+    run([PY, "tools/wasm_windows.py", "sdl", "--jobs", j, "--key", hashlib.sha1(("sdl " + kb).encode()).hexdigest()[:16]],
+        wenv, summ, "win-sdl")
+    kg = kb + " " + sha_file(os.path.join(RUN, "tools/wine_gfx.py"))
+    run([PY, "tools/wasm_windows.py", "bgfx", "--jobs", j, "--key", hashlib.sha1(("bgfx " + kg).encode()).hexdigest()[:16]],
+        wenv, summ, "win-bgfx")
+    run([PY, "tools/wasm_windows.py", "build", "--jobs", j], wenv, summ, "win-build")
+    exe = os.path.join(wout, "hulk.exe")
+    dst = os.path.join(OUTD, "Hulk-windows-x64.zip")
+    run([PY, "tools/wasm_windows.py", "zip", "--exe", exe, "--out", dst], wenv, summ, "win-zip")
+    run([PY, "tools/wasm_windows.py", "check", exe, "--json", os.path.join(OUTD, "windows-check.json")], wenv, summ,
+        "win-check")
+    for f in ("sdl-build.log", "build.json", "hulk.pdb"):
+        p = os.path.join(wout, f)
+        if os.path.exists(p):
+            shutil.copy2(p, os.path.join(OUTD, ("windows-" + f) if f != "hulk.pdb" else f))
+    summ["exe_sha1"] = sha_file(exe)
+    summ["zip_sha1"] = sha_file(dst)
+    rep = json.load(open(os.path.join(out, "compile.json")))
+    with open(os.path.join(OUTD, "compile-summary.json"), "w") as f:
+        json.dump({k: rep.get(k) for k in ("tus", "compiled", "functions", "failed")}, f, indent=1)
+    if not spec.get("tests"):
+        return dst
+    # the control: this build's macOS app (the same hulk.wasm)
+    mac = os.path.join(OUTD, "hulk-app")
+    shutil.copy2(os.path.join(out, "hulk-app"), mac)
+    spec.setdefault("exes", {})["ctl"] = os.path.relpath(mac, RUN)
+    return wine_wrapper(exe, summ)
+
+
+def wine_wrapper(exe, summ):
+    """(wwin1) RUN/wbwin/hulk-wine: runs a copy of hulk.exe under the host's Wine (the Wine build's: Whisky's wine64) in
+    a private prefix cloned from the host's template (tools/wine_replay_job.py); paths stay Unix paths (Wine's
+    drive-relative Z:)."""
+    import wine_replay_job
+    import wine_run
+    wine = os.environ.get("WINE") or next((p for p in (os.path.expanduser(q) for q in (
+        "~/Library/Application Support/com.isaacmarovitz.Whisky/Libraries/Wine/bin/wine64",
+        "~/wine-whisky/Wine/bin/wine64")) if os.path.exists(p)), None)
+    if not wine:
+        fail(summ, "no Wine on this host (~/wine-whisky/Wine/bin/wine64): the Windows test needs one", 4)
+    wine_run.WINE = wine
+    d = fresh(os.path.join(RUN, "wbwin"))
+    shutil.copy2(exe, os.path.join(d, "hulk.exe"))
+    tpl = wine_replay_job.ensure_template(wine)
+    prefix = os.path.join(d, "wineprefix")
+    for flags in ("-Rcp", "-Rp"):
+        if subprocess.run(["cp", flags, tpl, prefix], capture_output=True).returncode == 0:
+            break
+    w = os.path.join(d, "hulk-wine")
+    with open(w, "w") as f:
+        f.write(WINE_WRAPPER % {"py": PY, "prefix": prefix, "wine": wine, "exe": os.path.join(d, "hulk.exe")})
+    os.chmod(w, 0o755)
+    summ["wine"] = wine
+    WINE_SERVERS.append((os.path.join(os.path.dirname(wine), "wineserver"), prefix))
+    return w
+
+
+WINE_SERVERS = []
+# the wrapper: the image's paths as Windows sees them on a PC (drive letter, backslashes: Wine's Z: is the Mac's /),
+# so the runner's own path handling runs, the replay source's second colon included
+WINE_WRAPPER = r"""#!%(py)s
+import os, sys
+def w(p):
+    return "Z:" + p.replace("/", "\\") if p.startswith("/") else p
+env = dict(os.environ, WINEPREFIX=%(prefix)r, WINEDEBUG=os.environ.get("HULK_WINEDEBUG", "fixme-all"),
+           WINEDLLOVERRIDES="mscoree,mshtml=")
+for k, v in list(env.items()):
+    if k.startswith("HULK_") and k.endswith(("_DIR", "_FILE", "_XBE")):
+        env[k] = w(v)
+src = env.get("HULK_INPUT_SOURCE", "")
+if src.startswith("replay:"):
+    env["HULK_INPUT_SOURCE"] = "replay:" + w(src[7:])
+os.execve(%(wine)r, [%(wine)r, %(exe)r] + [w(a) for a in sys.argv[1:]], env)
+"""
+
+
+def wine_stop():
+    for ws, prefix in WINE_SERVERS:
+        subprocess.run([ws, "-k"], env=dict(os.environ, WINEPREFIX=prefix), capture_output=True)
+
+
 def on_term(sig, _frame):
     """(wqgpu1) A cancelled or timed-out job gets SIGTERM on its process group, but the images run in sessions of
     their own (free_run, native_replay.py run): kill every process started from this run directory first, or an app
     outlives its job (and keeps the host's GPU; an orphan of a cancelled job ran 17 h on mac2, 11-23)."""
+    wine_stop()
     subprocess.run(["pkill", "-9", "-f", RUN + "/"], capture_output=True)
     log("signal %d: the run's images killed" % sig)
     sys.exit(128 + sig)
@@ -1349,6 +1459,8 @@ def main():
         os.chmod(p, 0o755)
     if spec["target"] != "none":
         exes["cand"] = build(spec, summ, inputs)
+        if spec["target"] == "windows" and spec.get("exes", {}).get("ctl"):      # (wwin1: the same build's macOS app)
+            exes["ctl"] = os.path.join(RUN, spec["exes"]["ctl"])
         summ["build_wall_s"] = round(time.time() - t0, 1)
         for f in WINPUT_LOCKS:
             f.close()
@@ -1360,6 +1472,7 @@ def main():
         except OSError as e:
             log("could not release slots: %s" % e)
         ok = run_tests(spec, exes, summ)
+        wine_stop()
     summ["wall_s"] = round(time.time() - t0, 1)
     summ["result"] = "ok" if ok else "tests failed"
     write_summary(summ)

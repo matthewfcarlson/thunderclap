@@ -34,7 +34,9 @@ void hulk_app_quit(int code);                   /* run/app/start.cpp: the movies
 static const char* cstr(u32 a) { return (const char*)mem(a); }
 static void put32(u32 a, u32 v) { memcpy(mem(a), &v, 4); }
 static void put64(u32 a, u64 v) { memcpy(mem(a), &v, 8); }
-extern char** environ;
+#if !defined(_WIN32)
+extern char** environ;      /* (mingw: a macro of <stdlib.h>) */
+#endif
 
 /* the module sees only the HULK_* variables, sorted (as under node.mjs: the C library's heap holds the same bytes
  * under every runner, and host pointers can reach the game's stacks as dead bytes the state hash covers) */
@@ -194,8 +196,8 @@ void W(proc_exit)(wasi* w, u32 code) {
     fflush(stdout);
 #ifdef HULK_APP
     hulk_app_quit((int)code);
-#if defined(__linux__) && !defined(__ANDROID__)
-    /* (the Linux app: glibc's exit runs the static destructors, and destroying a std::condition_variable that the
+#if (defined(__linux__) && !defined(__ANDROID__)) || defined(_WIN32)
+    /* (the Linux and Windows apps: glibc's exit runs the static destructors, and destroying a std::condition_variable that the
        runner's worker threads still wait on (grass.cpp, texpack.cpp) blocks forever: the window closed but the process
        never ended, so Steam's Game Mode showed black until the game was stopped; wlinux2) */
     fflush(NULL);

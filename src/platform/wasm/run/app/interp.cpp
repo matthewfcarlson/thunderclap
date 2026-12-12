@@ -18,6 +18,7 @@
 #include <SDL3/SDL.h>
 #include <bgfx/bgfx.h>
 
+#include <algorithm>
 #include <string>
 #include <unordered_set>
 #include <vector>

@@ -5,12 +5,14 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#if !defined(_WIN32)
 #include <netdb.h>
+#include <sys/socket.h>
+#endif
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <time.h>
@@ -21,6 +23,13 @@
 #if defined(__ANDROID__)
 #include <jni.h>
 #include <SDL3/SDL_system.h>
+#endif
+#if defined(_WIN32)
+// (wwin1) Windows: every request, http and https, goes through WinHTTP (the system's; no libcurl there)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <winhttp.h>
 #endif
 
 namespace coopnet {
@@ -56,6 +65,7 @@ bool parse_url(const std::string& u, Url& out) {
     return !out.host.empty();
 }
 
+#if !defined(_WIN32)
 HttpReply plain(const char* method, const Url& u, const std::string& body, const std::string& bearer, int timeout_ms,
                 const std::vector<std::string>& extra) {
     HttpReply r;
@@ -207,6 +217,65 @@ HttpReply curl(const char* method, const std::string& url, const std::string& bo
     g_curl.cleanup(c);
     return r;
 }
+#else
+// (wwin1) WinHTTP for http and https (the system's TLS and proxy settings); the same answer as curl()'s
+std::wstring wide(const std::string& s) {
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
+    std::wstring w(n > 0 ? (size_t)n : 1, L'\0');
+    if (n > 0) MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, &w[0], n);
+    w.resize(wcslen(w.c_str()));
+    return w;
+}
+HttpReply winhttp(const char* method, const Url& u, const std::string& body, const std::string& bearer, int timeout_ms,
+                  const std::vector<std::string>& extra) {
+    HttpReply r;
+    char why[96];
+    HINTERNET ses = WinHttpOpen(L"HulkUD", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+                                WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!ses)   // (before Windows 8.1 there is no automatic proxy type)
+        ses = WinHttpOpen(L"HulkUD", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!ses) {
+        r.err = "WinHttpOpen failed";
+        return r;
+    }
+    WinHttpSetTimeouts(ses, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
+    HINTERNET con = WinHttpConnect(ses, wide(u.host).c_str(), (INTERNET_PORT)atoi(u.port.c_str()), 0);
+    HINTERNET req = con ? WinHttpOpenRequest(con, wide(method).c_str(), wide(u.path).c_str(), nullptr, WINHTTP_NO_REFERER,
+                                             WINHTTP_DEFAULT_ACCEPT_TYPES, u.tls ? WINHTTP_FLAG_SECURE : 0) : nullptr;
+    std::string hdr = "Content-Type: application/json\r\n";
+    if (!bearer.empty()) hdr += "Authorization: Bearer " + bearer + "\r\n";
+    for (auto& h : extra) hdr += h + "\r\n";
+    std::wstring wh = wide(hdr);
+    bool ok = req && WinHttpSendRequest(req, wh.c_str(), (DWORD)-1L, body.empty() ? WINHTTP_NO_REQUEST_DATA : (LPVOID)body.data(),
+                                        (DWORD)body.size(), (DWORD)body.size(), 0) &&
+              WinHttpReceiveResponse(req, nullptr);
+    if (ok) {
+        DWORD status = 0, len = sizeof status;
+        WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
+                            &status, &len, WINHTTP_NO_HEADER_INDEX);
+        r.status = (int)status;
+        for (;;) {
+            DWORD avail = 0, got = 0;
+            if (!WinHttpQueryDataAvailable(req, &avail) || !avail) break;
+            size_t at = r.body.size();
+            r.body.resize(at + avail);
+            if (!WinHttpReadData(req, &r.body[at], avail, &got)) {
+                r.body.resize(at);
+                break;
+            }
+            r.body.resize(at + got);
+            if (r.body.size() > (1u << 20)) break;
+        }
+    } else {
+        snprintf(why, sizeof why, "WinHTTP error %lu talking to %s", (unsigned long)GetLastError(), u.host.c_str());
+        r.err = why;
+    }
+    if (req) WinHttpCloseHandle(req);
+    if (con) WinHttpCloseHandle(con);
+    WinHttpCloseHandle(ses);
+    return r;
+}
+#endif
 }  // namespace
 
 #if defined(__ANDROID__)
@@ -275,7 +344,11 @@ HttpReply http(const char* method, const std::string& url, const std::string& bo
         r.err = "not an http(s) URL: " + url;
         return r;
     }
+#if defined(_WIN32)
+    return winhttp(method, u, body, bearer, timeout_ms, extra);
+#else
     return u.tls ? curl(method, url, body, bearer, timeout_ms, extra) : plain(method, u, body, bearer, timeout_ms, extra);
+#endif
 }
 
 // ------------------------------------------------------------------------------------------------ hashes (libjuice's)
@@ -547,6 +620,8 @@ std::string temp_root() {
 #if defined(__ANDROID__)
     const char* c = SDL_GetAndroidCachePath();
     if (c && *c) return c;
+#elif defined(_WIN32)
+    return hulk_win_tmpdir();       // (%TEMP%; wwin1)
 #endif
     t = getenv("TMPDIR");
     std::string s = t && *t ? t : "/tmp";

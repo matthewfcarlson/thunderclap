@@ -46,8 +46,15 @@
 #include "pddi/bgfx_bridge.h"
 #include "interp.h"
 #include "../disc.h"
-#if !defined(__APPLE__)
-#define st_mtimespec st_mtim     // (Linux / Android name of the same timespec: wand1)
+#if defined(_WIN32)
+#define MTIME_SEC(st) ((st).st_mtime)       // (Windows: whole seconds only; wwin1)
+#define MTIME_NSEC(st) 0L
+#elif !defined(__APPLE__)
+#define MTIME_SEC(st) ((st).st_mtim.tv_sec)     // (Linux / Android name of the same timespec: wand1)
+#define MTIME_NSEC(st) ((st).st_mtim.tv_nsec)
+#else
+#define MTIME_SEC(st) ((st).st_mtimespec.tv_sec)
+#define MTIME_NSEC(st) ((st).st_mtimespec.tv_nsec)
 #endif
 
 #define STB_IMAGE_IMPLEMENTATION
@@ -859,7 +866,7 @@ static void diskPrune(int64_t target)
             struct stat st;
             if (stat(path.c_str(), &st))
                 continue;
-            files.push_back(F{path, (int64_t)st.st_size, st.st_mtimespec.tv_sec + st.st_mtimespec.tv_nsec / 1e9});
+            files.push_back(F{path, (int64_t)st.st_size, MTIME_SEC(st) + MTIME_NSEC(st) / 1e9});
             total += st.st_size;
         }
         closedir(d);
@@ -915,7 +922,7 @@ static std::string diskPath(uint64_t key, const std::string& path, uint32_t form
     bool raw = getenv("HULK_TEXPACK_RAW") && *getenv("HULK_TEXPACK_RAW") == '1';
     char meta[64];
     int n = snprintf(meta, sizeof meta, "|%lld|%lld|%09ld|%u|%u|%d|%d|%u", (long long)st.st_size,
-                     (long long)st.st_mtimespec.tv_sec, (long)st.st_mtimespec.tv_nsec, format, (unsigned)am, maxDim,
+                     (long long)MTIME_SEC(st), (long)MTIME_NSEC(st), format, (unsigned)am, maxDim,
                      raw ? 1 : 0, (unsigned)kDiskVersion);
     std::string id = path + std::string(meta, (size_t)n);
     char fn[64];

@@ -382,6 +382,7 @@ id=$($J $W test --name ME --exe JOB|PATH [--control JOB|PATH] --test play3:60000
      --test input:8000:10 [--test-env HULK_SETTINGS=...])    # tests only: a candidate and its control on one host
 $J $W setup [--host H]            # toolchain and inputs onto the wasm hosts (prep does it at dispatch too)
 id=$($J $W submit --name ME --target appimage [--workspace DIR])   # the x86-64 Linux app as Hulk-x86_64.AppImage
+id=$($J $W submit --name ME --target windows [--test play3:N])    # the x86-64 Windows app as Hulk-windows-x64.zip
 $J $W hosts                       # what each wasm host holds
 ```
 
@@ -389,6 +390,11 @@ $J $W hosts                       # what each wasm host holds
   cross-compiles the Linux app (tools/linux_cross.py's Debian trixie sysroot and build-host tools, cached in
   `~/hulk-jobs/wasm/linux/` on each wasm host) and returns wb-out/Hulk-x86_64.AppImage with linux-check.json (needed
   libraries, GLIBC versions, sonames, the image's listing). No tests, `--bundle` or `--keep-wasm` with it.
+- **Windows** (wwin1, docs/wasm-port.md "The Windows app"): `--target windows` builds the app's module, then
+  cross-compiles the Windows app with llvm-mingw (tools/win_cross.py, cached in `~/hulk-jobs/wasm/windows/`) and returns
+  wb-out/Hulk-windows-x64.zip, windows-check.json (PE machine, subsystem, imports) and hulk.pdb. `--test play3:N` runs
+  hulk.exe under the host's Wine (mac2 and studio have it) against the same job's macOS app (control) with the null
+  renderer; no other tests, `--control`, `--bundle` or `--keep-wasm`.
 - **Sources.** The base is `git archive HEAD`; by default nothing else travels (the build is HEAD's). `--workspace DIR`
   ships what a private workspace changes against HEAD (and deletes what it lacks), `--dirty` this checkout's modified
   and untracked files (other lanes' too), `--files` named paths (on top of either). Host code and tools come from

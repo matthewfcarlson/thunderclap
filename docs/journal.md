@@ -5353,3 +5353,28 @@ queue shots, the player's settings, TAA, 1280x960):
 - Not checked: Android (Vulkan/GLES) and Linux (Vulkan) builds, the pause menu's own screens at a wide aspect (play3's
   pause is at 4:3 only; same rule as the church screens), 60/120 fps (interp replays the same packets through rm).
 - gfx_quality word 0x112 and Quality index 38 are taken.
+
+## 2026-12-12 wwin1: the Windows app (x86-64, cross-built on the queue Macs)
+
+- User request (2026-12-12; target device ROG Ally X): `wasm_build_job.py submit --target windows` returns
+  Hulk-windows-x64.zip (hulk.exe, README, licences); docs/wasm-port.md "The Windows app". Toolchain llvm-mingw 20261202
+  (UCRT; tools/win_cross.py, pinned SHA-256); no Microsoft SDK / CRT. hulk.exe is static (SDL3, bgfx, libc++,
+  winpthreads) and imports only Windows DLLs and api-ms-win-crt-*; the game is never inside (chooser, or game.hulkdisc
+  beside it).
+- Portability: wasm2c runs with explicit bounds checks (no guard pages / VEH); the runner's POSIX pieces are
+  run/win/compat.c + a force-included header (pread/pwrite, setenv, realpath, mkdir, rename, dlopen, UTF-8 wide paths,
+  a 1 ms timer period for the pacer); netplay HTTP is WinHTTP; `<app dir>` %APPDATA%\HulkUD with stdio to hulk.log.
+- Renderer Vulkan: bgfx D3D11 needs DXBC, which no Mac tool here makes (shaderc uses d3dcompiler_47 on Windows; Wine
+  7.7's d3dcompiler fails on bgfx's HLSL). Options in the doc (DXBC compiled once on a PC and shipped as an input; newer
+  Wine with vkd3d-shader; vkd3d-shader on the Mac).
+- A single exe with the disc inside (PE overlay + trailer, disc.c reading an image at an offset) was prototyped and
+  booted the game under Wine, then the user deferred it (2026-12-12): removed before landing.
+- Determinism: job 116600 (mac2) ran hulk.exe under Wine on play3 to 56,550 (null renderer): records byte-identical to
+  the same build's macOS app (same known divergences from the Xbox reference). Zip 15 MB (hulk.exe 43 MB); imports only
+  Windows DLLs + UCRT sets (windows-check.json). AppImage of the same sources: 116601 ok.
+- Not run anywhere yet: Vulkan presentation on Windows, WinHTTP, Winsock / libjuice, %APPDATA% default, the manifest,
+  XInput on the Ally X, movies through FFmpeg DLLs, co-op with other platforms (interop by construction: same module,
+  protocol and settings line). docs/wasm-port.md lists the device checks.
+- Fixed on the way: wasm_build_job.py's appimage submit reassigned `tgz` (the wasm inputs tarball) to the Linux
+  third-party tarball, so a submit with ready wasm inputs would have shipped the wrong file as wbrun/wasm-in.tgz (and
+  taken the shorter time limit); now separate names.

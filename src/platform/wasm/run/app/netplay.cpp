@@ -1940,6 +1940,8 @@ const char* platform_name() {
     return "macos";
 #elif defined(__linux__)
     return "linux";
+#elif defined(_WIN32)
+    return "windows";
 #else
     return "other";
 #endif

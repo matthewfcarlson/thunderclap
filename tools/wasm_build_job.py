@@ -6,7 +6,9 @@ builds"; docs/wasm-port.md "Build the app on the queue").
   build/venv/bin/python tools/wasm_build_job.py submit --name ME --target app|aot [--bundle]
         [--inputs auto|make|JOB|FILE.tgz|DIR] [--workspace DIR | --dirty | --files PATH ...] [--env HULK_WASM_X=V ...]
         [--host mac2|studio] [--lineage L] [--slots 8] [--limit S] [--prio N] [--keep-wasm] [--rm-shaders DIR]
-        # prints the job id; --target appimage: the x86-64 Linux app as wb-out/Hulk-x86_64.AppImage (wappimg1)
+        # prints the job id; --target appimage: the x86-64 Linux app as wb-out/Hulk-x86_64.AppImage (wappimg1);
+        # --target windows: the x86-64 Windows app as wb-out/Hulk-windows-x64.zip (wwin1; its --test play3:N runs
+        # hulk.exe under the host's Wine against the same build's macOS app, records compared)
   build/venv/bin/python tools/wasm_build_job.py test --name ME --exe JOB|PATH [--control JOB|PATH] --test KIND:... \
         [--test-env HULK_X=V ...] [--workspace DIR | --files P ...] [--host H]   # tests only (play3, rolltest, input,
         metal, metal-input, metal-ab); the overlay ships a harness change
@@ -83,8 +85,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import jobq  # noqa: E402
 
 WB = "~/hulk-jobs/wasm"
-TARGETS = ("app", "aot", "appimage")
-APP_TARGETS = ("app", "appimage")       # (the macOS app's module build: appimage builds it, then the Linux app; wappimg1)
+TARGETS = ("app", "aot", "appimage", "windows")
+APP_TARGETS = ("app", "appimage", "windows")    # (the macOS app's module build: appimage / windows build it, then the
+                                                # Linux / Windows app; wappimg1, wwin1)
 LINUX_TP = os.path.join(jobq.JOBS, "wb-linux-tp")       # (wappimg1) the Linux build's third-party sources, by key
 KEEP_LINUX_TP = 2
 # overlay paths a build from shipped inputs would not see: what the wasm inputs are made from (INPUT_PATHS, below) and
@@ -890,6 +893,10 @@ def cmd_submit(a):
     names = {i[0] for i in input_items()}
     if a.target == "appimage" and (a.test or a.bundle or a.keep_wasm):
         sys.exit("--target appimage builds Hulk-x86_64.AppImage only (no --test, --bundle or --keep-wasm)")
+    if a.target == "windows" and (a.bundle or a.keep_wasm or a.control or
+                                  any(not re.match(r"^([A-Za-z0-9_.-]+=)?play3:\d+$", t) for t in a.test or [])):
+        sys.exit("--target windows builds Hulk-windows-x64.zip; its tests are play3:N only (hulk.exe under Wine, the "
+                 "same build's macOS app its control; no --control, --bundle or --keep-wasm)")
     if a.target in APP_TARGETS:
         for need in ("third_party/out/sdl-video", "third_party/out/host/lib", "third_party/out/shaders/metal"):
             if need not in names:
@@ -901,7 +908,7 @@ def cmd_submit(a):
             "ffmpeg_libdir": os.path.join(ffmpeg_prefix() or "/opt/homebrew/opt/ffmpeg", "lib"), "overlay": len(files)}
     ov = dict(files)
     if a.target in APP_TARGETS:
-        profiles = ("metal", "spirv") if a.target == "appimage" else ("metal",)
+        profiles = ("metal", "spirv") if a.target in ("appimage", "windows") else ("metal",)
         rmd, rm_note = job_rm_shaders(a, commit, files, dele, profiles)
         spec["rm_shaders_note"] = rm_note
         if rmd:
@@ -912,11 +919,11 @@ def cmd_submit(a):
                     if f.endswith(".bin") or f == ".rm-key.json":
                         ov["wbrun/rm-shaders/%s/%s" % (prof, f)] = os.path.join(md, f)
         note += "; runner shaders " + rm_note
-    if a.target == "appimage":
-        tgz, tp_key = linux_tp()
-        ov["wbrun/linux-tp.tgz"] = tgz
+    if a.target in ("appimage", "windows"):
+        ltgz, tp_key = linux_tp()     # (wwin1: the Windows build reads the same SDL / bgfx sources and SPIR-V shaders)
+        ov["wbrun/linux-tp.tgz"] = ltgz
         spec["linux_tp"] = tp_key
-        note += "; Linux third-party sources %s" % tp_key
+        note += "; third-party sources %s" % tp_key
     if tgz:
         ov["wbrun/wasm-in.tgz"] = tgz
     np = netplay_ship(a)
@@ -926,8 +933,8 @@ def cmd_submit(a):
     if cr:
         ov["wbrun/credits.json"] = cr
     a.exe = None
-    limit = a.limit or (5400 if tgz is None else 3600) + (len(a.test or []) * (2 if a.control else 1) * a.test_timeout) + \
-        (1800 if a.target == "appimage" else 0)
+    limit = a.limit or (5400 if tgz is None else 3600) + (len(a.test or []) * (2 if a.control or a.target == "windows" else 1) * a.test_timeout) + \
+        (1800 if a.target in ("appimage", "windows") else 0)
     return submit_job(a, spec, ov, a.slots, limit, "wasm %s build at %s: %d overlay files, %d deletions, inputs %s, "
                       "lineage %s, %d slots" % (a.target, commit[:12], len(files), len(dele), note, lineage, a.slots))
 
@@ -1051,6 +1058,9 @@ def cmd_fetch(a):
     if summ["target"] == "appimage":
         print("the AppImage: %s (docs/wasm-port.md \"The AppImage\"; game content: never published)"
               % os.path.relpath(os.path.join(dest, "Hulk-x86_64.AppImage"), ROOT))
+    elif summ["target"] == "windows":
+        print("the Windows app: %s (docs/wasm-port.md \"The Windows app\"; game content: never published)"
+              % os.path.relpath(os.path.join(dest, "Hulk-windows-x64.zip"), ROOT))
     elif summ["target"] in TARGETS:
         exe = "hulk-app" if summ["target"] == "app" else "hulk-aot"
         print("run: build/venv/bin/python tools/native_replay.py run --exe %s ... -- $PWD/isos/extracted/default.xbe"

@@ -16,7 +16,8 @@
 // remembered (`open Hulk.app --args --choose-game`). <app dir> is HULK_APP_DIR, default
 // ~/Library/Application Support/HulkUD (Linux: $XDG_DATA_HOME/HulkUD, else ~/.local/share/HulkUD; wlinux1); saves go
 // to <app dir>/save unless HULK_SAVE_DIR says otherwise. On Linux the bundled game of step 2 is <the executable's
-// folder>/resources/game.hulkdisc (tools/wasm_linux.py bundle).
+// folder>/resources/game.hulkdisc (tools/wasm_linux.py bundle). On Windows (wwin1) <app dir> is %APPDATA%\HulkUD, step 2
+// is game.hulkdisc (or game.iso) beside hulk.exe.
 // Runs that must not prompt (HULK_NO_UI=1, or a scripted run: HULK_INPUT / HULK_KEY_SCRIPT /
 // HULK_INPUT_SOURCE / HULK_CKPT) exit with
 // the reason instead of showing the chooser.
@@ -84,14 +85,22 @@ static const char* endsWith(const char* s, const char* suf)
 }
 
 // The player's default app folder (empty without HOME): macOS ~/Library/Application Support/HulkUD; Linux (wlinux1)
-// $XDG_DATA_HOME/HulkUD, else ~/.local/share/HulkUD. HULK_APP_DIR, when set, is used instead by the callers.
+// $XDG_DATA_HOME/HulkUD, else ~/.local/share/HulkUD; Windows (wwin1) %APPDATA%\HulkUD ('/' separators). HULK_APP_DIR,
+// when set, is used instead by the callers.
 extern "C" const char* hulk_app_default_dir(void)
 {
     static char dir[1100];
     static int done;
     if (done++) return dir;
     const char* home = getenv("HOME");
-#if defined(__linux__) && !defined(__ANDROID__)
+#if defined(_WIN32)
+    const char* ad = getenv("APPDATA");
+    (void)home;
+    if (ad && *ad) {
+        snprintf(dir, sizeof dir, "%s/HulkUD", ad);
+        hulk_win_slashes(dir);
+    }
+#elif defined(__linux__) && !defined(__ANDROID__)
     const char* xdg = getenv("XDG_DATA_HOME");
     if (xdg && *xdg == '/')
         snprintf(dir, sizeof dir, "%s/HulkUD", xdg);
@@ -105,13 +114,17 @@ extern "C" const char* hulk_app_default_dir(void)
 }
 
 // The app bundle's Contents/Resources (macOS: the executable's ../Resources; Linux: the executable's resources/
-// folder, tools/wasm_linux.py bundle), or null outside a bundle
+// folder, tools/wasm_linux.py bundle; Windows: the executable's own folder, where game.hulkdisc may lie beside
+// hulk.exe, wwin1), or null outside a bundle
 extern "C" const char* hulk_app_resources_dir(void)
 {
     static char dir[PATH_MAX];
     static int done;
     if (done++) return dir[0] ? dir : nullptr;
-#if defined(__APPLE__)
+#if defined(_WIN32)
+    snprintf(dir, sizeof dir, "%s", hulk_win_exe_dir());
+    if (dir[0]) return dir;
+#elif defined(__APPLE__)
     char exe[PATH_MAX], real[PATH_MAX];
     uint32_t n = sizeof exe;
     if (_NSGetExecutablePath(exe, &n) == 0 && realpath(exe, real)) {
@@ -223,6 +236,9 @@ static void remember(const char* file, const char* dir)
 
 static bool optionHeld()
 {
+#if defined(_WIN32)
+    return false;       // (no Option key; --choose-game asks again; wwin1)
+#endif
     // CoreGraphics' CGEventSourceFlagsState (combined session state, the Option mask), loaded with AppKit
     typedef uint64_t (*FlagsState)(int32_t);
     FlagsState fn = (FlagsState)dlsym(RTLD_DEFAULT, "CGEventSourceFlagsState");
@@ -246,6 +262,9 @@ static void SDLCALL onPicked(void* ud, const char* const* files, int)
     p->path[0] = 0;
     p->failed = !files;             // (NULL: the dialog failed; an empty list: cancelled)
     if (files && files[0]) snprintf(p->path, sizeof p->path, "%s", files[0]);
+#if defined(_WIN32)
+    hulk_win_slashes(p->path);      // (the module and run/disc.c split paths at '/'; Windows takes either; wwin1)
+#endif
 }
 
 // The chooser: true with `dir` set to a checked disc folder, false when the player quits.
@@ -376,6 +395,45 @@ extern "C" void hulk_app_quit(int code)
     fflush(stderr);
 }
 
+#if defined(_WIN32)
+#ifndef HULK_WIN_DEFAULT_RENDERER
+#define HULK_WIN_DEFAULT_RENDERER "d3d11"
+#endif
+// (wwin1) Windows paths reach the module and run/disc.c with '/' separators (both split at '/'; Windows takes
+// either): the game on the command line and the folders the environment names. A launch from Explorer has no
+// console: stdout and stderr go to <app dir>/hulk.log (the last run's kept as hulk.log.prev), as the Linux launcher
+// does, unless they are already redirected (a test or a terminal).
+static void win_paths(int* argc, char** argv)
+{
+    static char a1[1200];
+    if (*argc > 1 && argv[1][0] != '-') {
+        snprintf(a1, sizeof a1, "%s", argv[1]);
+        argv[1] = hulk_win_slashes(a1);
+    }
+    static const char* const kPathVars[] = {"HULK_XBE", "HULK_DATA_DIR", "HULK_SAVE_DIR", "HULK_APP_DIR"};
+    for (const char* k : kPathVars) {
+        const char* v = getenv(k);
+        if (v && *v && strchr(v, '\\')) {
+            char t[1200];
+            snprintf(t, sizeof t, "%s", v);
+            setenv(k, hulk_win_slashes(t), 1);
+        }
+    }
+    if (hulk_win_stdio_redirected()) return;
+    const char* ad = getenv("HULK_APP_DIR");
+    char app[1100], log[1200], prev[1200];
+    snprintf(app, sizeof app, "%s", ad && *ad ? ad : hulk_app_default_dir());
+    snprintf(log, sizeof log, "NUL");
+    if (app[0]) {
+        mkdir(app, 0755);
+        snprintf(log, sizeof log, "%s/hulk.log", app);
+        snprintf(prev, sizeof prev, "%s/hulk.log.prev", app);
+        rename(log, prev);
+    }
+    hulk_win_stdio_to(log);
+}
+#endif
+
 // HULK_GFX_RENDERER: metal (the macOS app's default; vulkan on Linux) | noop | null (the game's own d3d layer on the null device: the
 // headless build's run, for the replay check). Then the game, as above. Consumes `--choose-game` from argv.
 extern "C" void hulk_app_start(int* argc, char** argv)
@@ -384,6 +442,9 @@ extern "C" void hulk_app_start(int* argc, char** argv)
     fflush(stdout);
 #if defined(__APPLE__)
     setenv("HULK_GFX_RENDERER", "metal", 0);
+#elif defined(_WIN32)
+    setenv("HULK_GFX_RENDERER", HULK_WIN_DEFAULT_RENDERER, 0);     // (Windows: d3d11, or vulkan; wwin1)
+    win_paths(argc, argv);
 #else
     setenv("HULK_GFX_RENDERER", "vulkan", 0);    // (Linux: bgfx's Vulkan; wlinux1)
 #endif
@@ -412,7 +473,11 @@ extern "C" void hulk_app_start(int* argc, char** argv)
     // goes on live: it can host co-op (`--host`: the room is made then). The same as HULK_RECORD_BASE=FILE +
     // HULK_PLAY3_LIVE_AT=N. It saves nowhere near the player's folder: a scratch save folder unless HULK_SAVE_DIR is set.
     if (getenv("HULK_PLAY3_LIVE_AT") && !(getenv("HULK_SAVE_DIR") && *getenv("HULK_SAVE_DIR"))) {
+#if defined(_WIN32)
+        const char* t = hulk_win_tmpdir();
+#else
         const char* t = getenv("TMPDIR");
+#endif
         char d[1024];
         snprintf(d, sizeof d, "%s/hulk-play3-save-%d", t && *t ? t : "/tmp", (int)getpid());
         mkdir(d, 0755);

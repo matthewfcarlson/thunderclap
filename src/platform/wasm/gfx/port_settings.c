@@ -41,7 +41,7 @@ void hulk_wasm_rumble_apply(int value);                                  /* rumb
 void hulk_wasm_rumble_strength_apply(int value);
 void hulk_wasm_spatial_apply(int value);                                /* gfx/audio.c: Spatial Audio (waudio1) */
 void hulk_wasm_move_prompts_apply(int value);                           /* hud_prompt.c: the HUD's move prompt (wprompt1) */
-uint32_t hulk_wasm_plat_kind(void);                                     /* gfx.c: 0 macOS, 1 Linux, 2 Android (wperf3) */
+uint32_t hulk_wasm_plat_kind(void);                                     /* gfx.c: 0 macOS, 1 Linux, 2 Android, 3 Windows (wperf3, wwin1) */
 
 static void apply_remastered(int value);
 static void apply_frame_rate(int value) { hulk_wasm_frame_rate_apply(value); }
@@ -739,14 +739,15 @@ void hulk_settings_load(void) {
         if (f < 0) {
             /* (wperf3) the first run (no file yet): a handheld platform starts from its preset (Linux Handheld Quality: the
              * ROG Xbox Ally X runs even Desktop at 60 in play3's night city, D256); macOS from Desktop, the remastered defaults. A file, however old, is the player's and is never overridden. */
-            const char* pk = getenv("HULK_PLAT_KIND");     /* (tests: 0 macOS, 1 Linux, 2 Android) */
+            const char* pk = getenv("HULK_PLAT_KIND");     /* (tests: 0 macOS, 1 Linux, 2 Android, 3 Windows) */
             uint32_t kind = pk && *pk ? (uint32_t)atoi(pk) : hulk_wasm_plat_kind();
-            int pi = preset_index(), d = kind == 1 ? PRESET_QUALITY : kind == 2 ? PRESET_BATTERY : PRESET_DESKTOP;
+            /* (wwin1: Windows takes Linux's Handheld Quality: its target is the ROG Ally X, D256's measurement device) */
+            int pi = preset_index(), d = kind == 1 || kind == 3 ? PRESET_QUALITY : kind == 2 ? PRESET_BATTERY : PRESET_DESKTOP;
             if (pi >= 0) {
                 g_user[pi] = d;
                 preset_set(d);
                 fprintf(stderr, "hulk: settings: first run on %s: Quality Preset %s\n",
-                        kind == 1 ? "Linux" : kind == 2 ? "Android" : "macOS", k_settings[pi].names[d]);
+                        kind == 1 ? "Linux" : kind == 2 ? "Android" : kind == 3 ? "Windows" : "macOS", k_settings[pi].names[d]);
             }
         }
         if (f >= 0) {

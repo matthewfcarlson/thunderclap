@@ -1461,6 +1461,81 @@ build/venv/bin/python tools/wasm_build_job.py fetch ID --dest build/ME/appimage 
   `tools/native_replay.py run --exe squashfs-root/usr/bin/hulk-app --data <pack> --rec play3.hrp --env
   HULK_GFX_RENDERER=null` against the macOS app's records.
 
+## The Windows app (wwin1)
+
+The same app for x86-64 Windows 10 / 11 (user, 2026-12-12; the target device is an ASUS ROG Ally X), cross-built on
+the queue's Macs by llvm-mingw: no Windows machine, Microsoft SDK or MSVC involved. The module is the macOS app's
+hulk.wasm, so faithful runs, replays and co-op are the other apps' (same protocol, same settings line).
+
+```sh
+build/venv/bin/python tools/wasm_build_job.py submit --name ME --target windows [--workspace DIR] [--test play3:N]
+build/venv/bin/python tools/wasm_build_job.py wait ID
+build/venv/bin/python tools/wasm_build_job.py fetch ID --dest build/ME/windows   # Hulk-windows-x64.zip, windows-check.json, hulk.pdb
+```
+
+- **What the job does.** The macOS app's module build (as `--target app`), then `tools/wasm_windows.py prep` (wasm_linux's:
+  wasm2c, SPIR-V shaders, FFmpeg 8's headers), `sdl` (SDL3 static: Win32 video, Vulkan, WASAPI, XInput / RawInput /
+  Windows.Gaming.Input / HIDAPI pads, haptics, the file dialog), `bgfx` (Vulkan only), `build`, `zip` and `check`. It reads
+  the AppImage's third-party tarball (build/jobs/wb-linux-tp) and caches SDL and bgfx in the lineage's windows/ by key.
+  `--test play3:N` (the only test kind here) runs hulk.exe under the host's Wine (`wbwin/hulk-wine`: Whisky's wine64, a
+  private prefix cloned from ~/hulk-jobs/wine-template, the image's paths given as `Z:\...` with backslashes, as a PC
+  would) as the candidate and the same job's macOS hulk-app as its control, both with the null renderer: the verdict is
+  `records_identical` plus the usual gate.
+- **Toolchain** (`tools/win_cross.py`, cached in `~/hulk-jobs/wasm/windows/` on the hosts, `build/win-cross/` locally):
+  llvm-mingw 20261202 (UCRT, macOS universal; clang 23, lld, libc++, mingw-w64 headers and CRT, winpthreads; pinned
+  SHA-256; other targets' sysroots dropped) and linux_cross's cmake / ninja wheels. No xwin, Windows SDK or Microsoft CRT
+  download (licence, and the clean-room rule): mingw-w64's headers and import libraries are a clean-room project.
+- **The executable.** `hulk.exe` (~43 MB, GUI subsystem, 64 MB main-thread stack) links SDL3, bgfx, libc++, libunwind and
+  winpthreads statically: it imports only Windows' own DLLs and the UCRT's api-ms-win-crt-* sets (`check` fails on
+  anything else; Windows 10 has the UCRT built in). Its manifest asks for the UTF-8 code page, per-monitor DPI awareness
+  and long paths; version information and an icon (drawn by the tool, no game art) are in its resources. Symbols are in
+  hulk.pdb beside it (the zip leaves it out). wasm2c's runtime runs with explicit bounds checks
+  (`WASM_RT_MEMCHECK_BOUNDS_CHECK`): no guard pages, vectored exception handler or longjmp out of one; and without its
+  call-depth counter (the big stack instead), as the other apps.
+- **POSIX pieces** (src/platform/wasm/run/win/): `hulk_win_compat.h` is force-included into every runner unit and
+  `compat.c` gives what mingw lacks: pread / pwrite (ReadFile / WriteFile with an offset), setenv, realpath, a
+  one-argument mkdir, a replacing rename, utimes, dlopen / dlsym (LoadLibraryEx, GetProcAddress), UTF-8 paths through the
+  wide APIs, a 1 ms timer period (the pacer sleeps to 1 ms before its deadline), binary stdio and a no-op UCRT
+  invalid-parameter handler. `win/include` holds `<dlfcn.h>` and `<sys/uio.h>` stand-ins. Netplay's HTTP (lobby,
+  reports, play data) is WinHTTP (netplay_util.cpp; curl elsewhere); libjuice uses Winsock as upstream does.
+- **Start-up.** `<app dir>` is `%APPDATA%\HulkUD` (saves, settings, mods, photos, game.txt); a GUI process has no
+  console, so stdout and stderr go to `<app dir>\hulk.log` (the previous run's is hulk.log.prev) unless they are already
+  redirected (a script, Wine). The game is found as on the other apps (start.cpp), with step 2 being `game.hulkdisc` or
+  `game.iso` beside hulk.exe. (A single exe with the player's disc inside, as a PE overlay, was designed and deferred by
+  the user, 2026-12-12: not built.) Paths from the command line
+  and `HULK_XBE` / `HULK_DATA_DIR` / `HULK_SAVE_DIR` / `HULK_APP_DIR` take either slash. First run's quality preset is
+  Quality (`plat_kind` 3, as Linux's handheld default from the D256 Ally X measurement).
+- **Renderer: Vulkan by default.** bgfx's Direct3D 11 renderer needs DXBC shaders, and nothing here compiles them on a
+  Mac: shaderc emits DXBC only through d3dcompiler_47 on Windows, and Wine 7.7's d3dcompiler (the hosts' Whisky) fails on
+  bgfx's HLSL (the Wine build's G1 finding). Vulkan is native on the Ally X's RDNA3 driver and on every current Windows
+  GPU. D3D11 options, when wanted: compile the DXBC once on a Windows PC (shaderc + d3dcompiler_47.dll) and ship the
+  binaries as an input, as the Metal ones are; or a newer Wine (9+, vkd3d-shader's d3dcompiler) on a host; or
+  vkd3d-shader built on the Mac (HLSL -> DXBC, LGPL) as a shaderc back end. The build would then add
+  `BGFX_CONFIG_RENDERER_DIRECT3D11=1`, mingw's d3d11 / dxgi headers and `HULK_WIN_RENDERER=d3d11`.
+- **Movies.** FFmpeg is not in the zip (as on Android, the user's call): the runner loads avutil-60.dll, avcodec-62.dll,
+  avformat-62.dll and swresample-6.dll (any FFmpeg 8.x shared Windows build) from `ffmpeg\` beside hulk.exe, beside
+  hulk.exe, or the DLL search path; without them movies are black and skippable.
+- **The zip.** `HulkUD/hulk.exe`, `README.txt` (CRLF), `licenses/` (SDL, FFmpeg's notices, a list of the other parts).
+  Built from the player's own XBE: derived content, under build/, shared only privately, never committed, published or
+  attached to a release. Unsigned: SmartScreen warns on first launch (More info > Run anyway).
+- **Determinism** (job 116600, mac2): hulk.exe under Wine (Whisky's wine64 7.7, Rosetta) replayed play3 to 56,550 with
+  the null renderer and its checkpoint records are byte-identical to the same job's macOS app's (`records_identical`,
+  no divergence against the control; both show only play3's known camera@5875 / particle@14584 / hulk@34240 /
+  actors@34260 against the Xbox reference). Wine took 125 s, the macOS app 72 s. The save at 8,730 and its later loads
+  went through the Windows paths (`Z:\...`, backslashes). An AppImage build of the same sources still builds (116601).
+- **On the device (ROG Ally X; not yet done).** Unzip anywhere (not Program Files), run hulk.exe, pass SmartScreen,
+  pick the disc (or put game.hulkdisc beside it). Check: Vulkan starts on the Z1 Extreme's driver (hulk.log names the
+  renderer); the built-in controls arrive as an XInput pad (SDL3) and the Armoury Crate / Command Center buttons do
+  nothing harmful (they are Windows-side); the first-run Quality preset and its frame budget at 1920x1080; the 16:9 /
+  16:10 handling with Aspect Ratio = Match Display (the Ally X is 16:9); the 120 Hz panel with Frame Rate 30 / 60 / 120 /
+  Display (the game still updates at its own rate; pacing smooth with the 1 ms timer; VRR on); rumble; movies with the
+  FFmpeg DLLs; saves and settings in %APPDATA%\HulkUD; online co-op with a Mac, Linux or Android peer (lobby over
+  WinHTTP, ICE over Winsock: never run yet); reports and play-data uploads; sleep
+  and resume; alt-tab / fullscreen. None of WinHTTP, Winsock, the %APPDATA% default, the UTF-8 manifest or Vulkan
+  presentation has run on Windows yet (Wine runs only the null renderer). Determinism on the device: `hulk.exe
+  <pack>/default.xbe` with `HULK_INPUT_SOURCE=replay:<play3.hrp>` and `HULK_CKPT=1 HULK_CKREF=1 HULK_GFX_RENDERER=null`
+  (the variables native_replay.py sets), records compared with the macOS app's.
+
 ## Status
 
 - 2026-11-22 (wr2, D236 item 4): **Far Field (experimental)**: a prototype of remaster.md 3.3 (4) as a runner pass

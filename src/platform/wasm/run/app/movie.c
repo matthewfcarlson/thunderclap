@@ -80,7 +80,9 @@ static void* ff_lib(const char* name, int major) {
     const char* dirs[] = {getenv("HULK_FFMPEG_DIR"), HULK_FFMPEG_LIBDIR, "/opt/homebrew/lib", "/usr/local/lib"};
     for (unsigned i = 0; i < sizeof dirs / sizeof dirs[0]; i++) {
         if (!dirs[i] || !*dirs[i]) continue;
-#if defined(__APPLE__)
+#if defined(_WIN32)  /* (FFmpeg's Windows names: avcodec-62.dll; wwin1) */
+        snprintf(path, sizeof path, "%s/%s-%d.dll", dirs[i], name, major);
+#elif defined(__APPLE__)
         snprintf(path, sizeof path, "%s/lib%s.%d.dylib", dirs[i], name, major);
 #elif defined(__ANDROID__)   /* (FFmpeg's android target gives plain sonames; HULK_FFMPEG_DIR from GameActivity: wand1) */
         snprintf(path, sizeof path, "%s/lib%s.so", dirs[i], name);
@@ -91,7 +93,14 @@ static void* ff_lib(const char* name, int major) {
         void* h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
         if (h) return h;
     }
-#if defined(__linux__) && !defined(__ANDROID__)
+#if defined(_WIN32)
+    /* (wwin1) the folder ffmpeg/ beside hulk.exe, then the name alone: the executable's folder, then the system's */
+    snprintf(path, sizeof path, "%s/ffmpeg/%s-%d.dll", hulk_win_exe_dir(), name, major);
+    void* h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (h) return h;
+    snprintf(path, sizeof path, "%s-%d.dll", name, major);
+    return dlopen(path, RTLD_NOW | RTLD_LOCAL);
+#elif defined(__linux__) && !defined(__ANDROID__)
     /* (wlinux1) the soname alone: the runner's RUNPATH ($ORIGIN/lib, a bundle's own copies), then the system's
        libraries (a distribution's FFmpeg of the same major versions) */
     snprintf(path, sizeof path, "lib%s.so.%d", name, major);
