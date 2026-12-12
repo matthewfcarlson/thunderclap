@@ -1,7 +1,7 @@
 # CLAUDE.md
 
 Decompilation of The Incredible Hulk: Ultimate Destruction (Xbox, 2005) aimed at a port to the supported targets (x86-64
-SteamOS, arm64 macOS, arm64 Android handhelds; Windows is not a target), shipped as the wasm32 module AOT-compiled through
+SteamOS, arm64 macOS, arm64 Android handhelds, x86-64 Windows 10/11 (user, 2026-12-12; ROG Ally X)), shipped as the wasm32 module AOT-compiled through
 wasm2c. Every game function has verified source in the merged tree: byte-matched or proven equivalent; 254 headers are
 `not yet verified` (mostly 5-11 B jmp slots, thunks and EH funclets with no source; see the jmp-slot rule in "Source rules
 for all builds"). Current work is the wasm32 port, its apps (macOS, Linux/SteamOS, Android; wasm2c) and the remaster
@@ -1415,7 +1415,7 @@ Wasm builds and their tests go through `tools/wasm_build_job.py` (`--needs wasm`
 docs/compute.md "Wasm builds and tests"): `submit --name ME --target app|aot [--bundle] [--workspace DIR|--files P...]
 [--test play3:N|rolltest:A:B|input:N[:E]] [--control JOB|PATH]` (also metal*, coop:..., REC:FRAMES;
 `tools/wasm_build_job.py --help`), `wait`, `fetch ID --dest build/ME/...`; `test --exe JOB
---control JOB --test ...` runs a candidate and its control on one host. The Linux app also builds there as an AppImage (`--target appimage`, cross-compiled against a pinned Debian sysroot by
+--control JOB --test ...` runs a candidate and its control on one host. The Windows app builds there too (`--target windows [--test play3:N]`, wwin1, docs/wasm-port.md "The Windows app"): hulk.exe cross-built with llvm-mingw (tools/win_cross.py, tools/wasm_windows.py; never xwin or the Microsoft SDK/CRT), static, Vulkan (no DXBC compiler on a Mac), `<app dir>` %APPDATA%\HulkUD, Windows-only runner code in run/win/ or under `_WIN32`; its play3 records under the hosts' Wine equal the macOS app's (116600). The Linux app also builds there as an AppImage (`--target appimage`, cross-compiled against a pinned Debian sysroot by
 tools/linux_cross.py; wappimg1); the game is never inside it. A cold app build is ~100 s there against ~24 min
 on the laptop: local `wasm_port.py compile` / `wasm_app.py build` only for a single quick debug build. Tree edits need
 `--inputs make`; pddi shader edits are compiled locally first (`--shaders-ok`;
