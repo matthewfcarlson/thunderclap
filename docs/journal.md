@@ -5378,3 +5378,30 @@ queue shots, the player's settings, TAA, 1280x960):
 - Fixed on the way: wasm_build_job.py's appimage submit reassigned `tgz` (the wasm inputs tarball) to the Linux
   third-party tarball, so a submit with ready wasm inputs would have shipped the wrong file as wbrun/wasm-in.tgz (and
   taken the shorter time limit); now separate names.
+
+## 2026-12-12 wpdata1: the first real play-data session; the co-op guess not retrained; how the player plays
+
+- One Share Play Data session (Linux app, about 22 minutes in play, chapter 6) was ingested as a third session beside
+  play3/play4 and scored with 30.8's blocked cross-validation, folds dealt within each session
+  (docs/multiplayer.md 30.9).
+  - The shipped tables never saw this session, yet they cut the remote Hulk's place error against `last` by 18% at
+    2 s and 30% at 5 s (-2.31 [-2.95, -1.64] and -9.17 [-11.43, -6.83] units).
+  - Refitting with the session adds nothing on the session (new - shipped +0.03 [-0.03, +0.09] at 2 s) and is worse
+    on play3/play4. The linear stick model is saturated; the Hulk's state remains the lever.
+  - A later stick onset helps play3/play4 and costs a little on the session; onset 16 is the most even variant.
+    Refitting the button tables gains on the session, but only on a proxy.
+  - Nothing ships.
+- `coop_predict.py cv --data pd-...` used to fall back silently to the old poll-mapped play4 pads; it now loads
+  `pd-` sessions.
+- How the player plays (aggregate; the report is local, build/wpdata1/report/):
+  - almost never standing (4% of play) and fast (18% above sprint speed);
+  - about 52 X presses a minute, 61% of them in the air; Y rare;
+  - target lock held a third of the time;
+  - in play, the shoulder buttons (black/white), the right stick click and the d-pad are never pressed, in this session
+    or in play3/play4;
+  - fights last a median 12 s at about 9 units;
+  - 5.5 hits a minute and no deaths, with one close call (1% health in c06m01).
+
+  The contrasts are partly the game: this session is chapter 6 on the current build, play3/play4 are early chapters.
+  Remaster ideas from it: load ahead along the heading while sprinting or dashing, hints for gamma and charged moves,
+  a use for the free shoulder buttons.

@@ -81,16 +81,21 @@ def quantise_stream(pads):
         out.append(bytes(b))
     return out
 
+def logged(name):
+    """(wpdata1) ingested sessions with a state log: HULK_STATELOG replays (`...log`) and play-data sessions (`pd-...`,
+    tools/play_data.py ingest); a name of neither kind is the old poll-mapped play4 / play3"""
+    return all(n.endswith("log") or n.startswith("pd-") for n in name.split(","))
+
 def load(name):
     """(frames, 18) uint8: the quantised pads, cached under build/coop_predict"""
     os.makedirs(CACHE, exist_ok=True)
     c = os.path.join(CACHE, name + ".npy")
     if os.path.exists(c):
         return np.load(c)
-    if name.endswith("log") and "," in name:          # (sessions joined: a 300-frame neutral seam, never in play)
+    if logged(name) and "," in name:                 # (sessions joined: a 300-frame neutral seam, never in play)
         parts = [load(n) for n in name.split(",")]
         return np.concatenate(sum([[x, np.zeros((300, 18), np.uint8)] for x in parts], [])[:-1])
-    if name.endswith("log"):
+    if logged(name):
         raise SystemExit("no %s: run `coop_predict.py ingest STATELOG --name %s` first (a replay with HULK_STATELOG)" % (c, name))
     if name == "play4":
         p = frames_of(os.path.join(ROOT, "build/playthrough/play4/play4.hrp"), 1231391, 1304773, 91518 - 56564)
@@ -660,7 +665,7 @@ def cmd_cv(a):
     if a.state:
         P, S = load_logged(a.state)
         print("== the state log's own pads: %d frames from game frame %d" % (len(P), int(S["frame"][0])))
-    elif a.data.endswith("log"):
+    elif logged(a.data):
         P, S = load(a.data), load_state_cache(a.data)
         print("== %s (ingested): %d frames" % (a.data, len(P)))
     else:
@@ -816,6 +821,8 @@ def cmd_fit(a):
         train, (lo, hi) = masks(N, a.hold_out)
         desc = "%s but frames %d-%d (+-160, held out)" % (a.data, lo, hi)
     rel, C = fit_rel(P, train), fit_stick(P, train)
+    # (wpdata1) a play-data session's name carries its install / session ids: never into the tracked header
+    desc = re.sub(r"pd-[0-9a-f]+-[0-9a-f]+", "a play-data session", desc)
     def age(x): return 0 if x >= NEVER else int(x)
     if a.tables_out:            # (HULK_COOP_PREDICT_TABLES: the same numbers for a test run, read at start)
         with open(a.tables_out, "w") as f:
@@ -931,7 +938,6 @@ def main():
     c.add_argument("--state", help="a HULK_STATELOG stdout of a play4 replay (bot.c)")
     c.add_argument("--folds", type=int, default=5)
     c.add_argument("--data", default="play4log,play3log", help="ingested sessions, comma-joined")
-    c.add_argument("--train", help="fit only on these frames' session (cross-session: e.g. play4log of play4log,play3log)")
     c.add_argument("--models", help="comma-separated names of MODELS (default all)")
     c.add_argument("--lam", type=float, default=1.0)
     c.add_argument("--stride", type=int, default=2)

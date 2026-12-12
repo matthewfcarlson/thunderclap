@@ -3005,6 +3005,84 @@ no DESYNC, and the C plans equal the Python model's (`bench/parity2.py`) on all 
 the script (two were logged a frame off it). In-game sets 1 and 2 ran on 116260 (dc75bc27c with the change, tables from
 files).
 
+### 30.9 The first real session; retraining does not help, the shipped guess carries over (wpdata1, 2026-12-12)
+
+The first Share Play Data session (18.4): 51,341 records, 46,126 in play (40,411 frames in play by the scenario labels'
+rule), about 22 minutes of chapter 6 (c06m00, c06m01 in the dusk outskirts, then c06m02 at the church), on the Linux app
+of 7ab5599. It was ingested with `play_data.py ingest` and is the third session beside play4log and play3log. Its pads
+are what the game read on the player's own device, so it is the first data in the conditions co-op will be played in.
+
+**Method.** The same scoring as 30.8: the Hulk's displacement error in units at 15/30/60/90/150 frames, starts with
+the stick in use, 25-second blocks, 240-frame guards and 95% block-bootstrap intervals. The folds are dealt within each
+session (stratified by scenario), so every fold holds stretches of all three. Arms:
+- `last`;
+- the shipped tables, fixed (fitted on all of play3 and play4: in-sample there, wholly out of sample on the session);
+- `old`: the shipped structure refitted on the training folds of play3 and play4 only (the fair stand-in for shipped);
+- `new`: refitted on the training folds of all three sessions;
+- the session alone; the session counted twice; the state model of 30.8 (not shippable);
+- the stick's onset moved from 8 to 16 / 24 / 32 frames. The age buckets below the onset get identity rows (the
+  guess is `s0` re-quantised, exactly `last`), so a later onset needs only new tables and no runner change.
+(Scratch scripts are local in build/wpdata1/. `cv --data` now accepts `pd-` sessions, below.)
+
+| held-out starts | arm | 15 | 30 | 60 | 90 | 150 | vs last at 60 | at 150 |
+|---|---|---|---|---|---|---|---|---|
+| session (36,234; 61 blocks) | last | 1.87 | 5.27 | 12.77 | 19.35 | 30.27 | | |
+| | shipped | 1.84 | 4.91 | 10.46 | 14.69 | 21.10 | -2.31 [-2.95, -1.64] | -9.17 [-11.43, -6.83] |
+| | new | 1.84 | 4.91 | 10.49 | 14.70 | 21.03 | -2.28 [-2.93, -1.60] | -9.24 [-11.52, -6.95] |
+| | the session alone | 1.87 | 5.03 | 10.71 | 14.96 | 21.30 | -2.05 | -8.97 |
+| | state (reference) | 1.83 | 4.88 | 10.32 | 14.33 | 20.34 | -2.45 | -9.93 |
+| play3 + play4 (51,930; 119 blocks) | last | 1.52 | 4.27 | 10.17 | 15.58 | 24.89 | | |
+| | old | 1.54 | 4.25 | 9.43 | 13.70 | 20.83 | -0.74 [-1.06, -0.40] | -4.06 [-5.20, -2.88] |
+| | new | 1.57 | 4.36 | 9.70 | 14.09 | 21.45 | -0.47 [-0.84, -0.08] | -3.44 [-4.73, -2.15] |
+
+Paired differences:
+- **new - shipped on the session**: -0.00 [-0.01, +0.01], +0.01 [-0.02, +0.03], +0.03 [-0.03, +0.09],
+  +0.01 [-0.09, +0.11] and -0.07 [-0.24, +0.11] at the five horizons. Nothing.
+- **new - old on play3 + play4**: +0.03 to +0.62, every interval above 0. The pooled fit is worse on the older play.
+- The session alone is worse than shipped even on the session (+0.25 [+0.07, +0.45] at 60 frames), and counting the
+  session twice does not help either.
+- **The shipped guess carries over.** It never saw this player's device, this chapter or this session, and it cuts
+  the 2 s error by 18% and the 5 s error by 30% against `last`, more than on the play it was fitted on (7% and 16%).
+  Per scenario at 60 frames on the session, shipped - last: move -0.71 [-2.40, +0.55], sprint -2.49, air -3.07,
+  climb -2.72, combat -2.86, every interval but move's below 0. No scenario is significantly worse at any horizon from 30 frames on.
+- The proxy holds less well on the session (R^2 at 60 frames: sprint 0.65 against 0.82-0.84 on play3/4, air 0.37
+  against 0.56-0.60, combat 0.12 against 0.28). The session's numbers are therefore the less certain ones in
+  sprint, air and combat.
+- **Stick onset** (the known weak point: the guess leaves `last` at age 8). A later onset helps on play3/4 and hurts
+  slightly on the session:
+  - fair refit, onset 24 - 8, on play3 + play4: -0.02 / -0.16 / -0.21 / -0.18 / -0.16, every interval below 0;
+  - the same on the session: +0.05 [+0.01, +0.08] at 15 frames, then +0.05 / +0.07 / +0.11 / +0.16 [+0.05, +0.28];
+  - onset 16 on the session: +0.04 [-0.00, +0.07] at 15 frames, -0.04 [-0.08, -0.01] at 30 frames, then about 0;
+    over all three sessions it is -0.00 / -0.09 / -0.07 / -0.05 / -0.03 against shipped (in-sample on play3/4).
+
+  The cost of onset 8 shows on starts where the real stick holds for 12 frames (4,028 of the session's 36,234; 7,680 of
+  play3/4's 51,930). On those, the shipped guess leaves `last` within 12 frames on every start, and every later onset on
+  none. That is the earlier, deeper rollback that 30.8's short gaps measured.
+
+  This player's early stick guesses (ages 8-15) are worth keeping, and those in the older sessions are not. Onset 16
+  is the most even of the variants but no clear win on the session. A tables-only `HULK_COOP_PREDICT_TABLES` A/B with
+  short-gap runs (30.8's `bench/shortgap.py`) would decide it.
+- **Buttons** (`kPmRel`). Held-wrongly frames of each button held at the start, at gaps of 15-150 frames:
+  - shipped against `last` on the session: -0.07 / -1.12 / -5.80 / -12.25 / -26.01;
+  - refitted on all three against the fair `old`: session -0.18 / -0.37 / -0.45 / -1.13 / -1.73, every interval below 0;
+    play3 + play4 +0.05 [+0.00, +0.09] / +0.08 / +0.13 / -0.08 / -0.73.
+
+  The session holds the left trigger far longer (33% of play against 1% in play3 and 21% in play4). Against the
+  shipped tables on the session the refit is -0.18 / -0.33 at 15 / 30 frames and within noise from 60. The gain is small,
+  measured on a proxy that showed no in-game effect in wpredict1, and comes from one session.
+
+**Verdict: nothing ships.** The rule, fixed before scoring, was that a new model ships only if its paired difference
+against shipped is below 0 on the session's held-out blocks at 60 frames and beyond, with no scenario or short horizon
+significantly worse. No arm meets it. The linear stick model is saturated: more of the same pads do not move it.
+The step that does move it is still the Hulk's state (30.8: -0.17 [-0.23, -0.10] at 60 frames and -0.69 at 150 on the
+session against `new`), which needs each remote Hulk's state at the newest known frame in the runner. Retrain
+again (`play_data.py fetch-all`, `ingest`, `coop_predict.py cv --data pd-...,play4log,play3log`) when several more
+sessions of other chapters, players or devices are in.
+
+**Tool.** `coop_predict.py` took only names ending in `log` as ingested sessions: `cv --data <a pd- session>` (what
+`play_data.py ingest` prints) silently fell back to wpredict1's poll-mapped play4 pads with no state. `pd-` names are
+now ingested sessions too (`logged()`). The unused `cv --train` option is gone.
+
 ## 31. Challenges (wchal1, 2026-12-08)
 
 The question was whether the guest comes with the host into the chapter 10 challenges ("minigames"). Read from the
