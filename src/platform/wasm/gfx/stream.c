@@ -625,12 +625,42 @@ int hulk_wasm_stream_put_back(int k) {
     return 1;
 }
 
+/* (wuaf1) the props' placement table (CSPManager, the World's +0x0c): 0x800 items of 0x28 at +0x608 (+0x16 the room,
+ * 0: free), the free-item cursor +0x1e608 and the count +0x1e614. The original's 20 rooms never fill it; co-op streaming
+ * with 40+ rooms can, and then a room's props are dropped (0x001dd330 / 0x001e5f10 refuse the add). Before
+ * CSPManager.cpp's 0x001e5bc0 fix a release left the cursor on a used item and the next add gave one item two nodes
+ * (a prop outliving its room's pool: an indirect call through a freed object, 116489). Log-only: a full table once per
+ * episode, a used cursor below 0x800 (the bug's state) every time, and the peak with HULK_STREAM_LOG */
+#define SPM_WORLD 0x004dd700u            /* the World (+0x0c the CSPManager) */
+#define SPM_ITEMS 0x608u
+#define SPM_CURSOR 0x1e608u
+#define SPM_COUNT 0x1e614u
+static void placement_check(void) {
+    static int full, peak;
+    uint32_t w = rd(SPM_WORLD), spm = w ? rd(w + 0x0c) : 0;
+    if (!spm) return;
+    int32_t c = (int32_t)rd(spm + SPM_COUNT), cur = (int32_t)rd(spm + SPM_CURSOR);
+    if (c > peak) {
+        if (log_level() >= 1 && c / 128 != peak / 128) hulk_coop_logf("stream: placements peak %d of 2048\n", c);
+        peak = c;
+    }
+    if (c >= 0x800 && !full) {
+        full = 1;
+        hulk_coop_logf("stream: WARNING placement table full (2048): props of newly loaded rooms are dropped\n");
+    } else if (c < 0x780)
+        full = 0;
+    if (c < 0x800 && cur >= 0 && cur < 0x800 && rs(spm + SPM_ITEMS + 0x28u * (uint32_t)cur + 0x16) != 0)
+        hulk_coop_logf("stream: WARNING placement cursor %d is in use (count %d): the next add would share an item\n",
+                       cur, c);
+}
+
 /* the pump 0x002089f0 (UpdateSimulation's world update): the union first */
 void ffgo_002089f0(uint32_t, uint32_t, void*, void*);
 void ffh_hulk_app_stream_pump(uint32_t ecx, uint32_t edx, void* st, void* rb) {
     heap_log();
     if (ecx) stream_apply(ecx, 0, 0);
     ffgo_002089f0(ecx, edx, st, rb);
+    placement_check();
 }
 
 /* (wstream3) a room load (0x00207580, from the pump's 0x00207850): while co-op Hulks stream, an asynchronous load of a

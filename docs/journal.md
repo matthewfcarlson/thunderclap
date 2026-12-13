@@ -5431,3 +5431,66 @@ queue shots, the player's settings, TAA, 1280x960):
   - other characters (5-65 units from the Hulk) queried and stood on the crater faces, one at the bottom of a bowl;
   - thrown cars queried them;
   - no ambient car drove through a crater (traffic follows its paths).
+
+## 2026-12-12 wuaf1: the indirect call through a freed object was the props' placement table filling (co-op streaming)
+
+- What failed: wslots2's report of job 116489. Three Hulks walking apart (2.0:600 from 13,000, leash off) on wslots1's
+  app (40 room slots) made an indirect call through a freed object at ~15,835. HEAD's app of then (116445) did it every
+  time in the same setup (116604, 116605). Locally, under lldb, a checker of the table's invariants on every add and
+  release (build/wuaf1, now deleted) found the chain:
+  - CSPManager's placement table (0x800 items and 0x800 nodes, the World's +0x0c) reached 2048 placements at 15,289.
+  - 0x001dbe60 found no free item, so the free-item cursor (+0x1e608) stayed on item 1748, which was in use.
+  - A watchpoint on the cursor and the count showed who adds: CSPManager::vfunc_1 0x001e5f10 (223 adds) and 0x001dd330
+    (2). Both fill `items[cursor]` without checking it is free; they refuse only at a count of 0x800.
+  - At 15,320 room releases (0x001e5bc0) took the count below 2048, and the next vfunc_1 add re-initialised item 1748.
+    Nodes 1134 (instanced) and 2011 then both pointed at it.
+  - Room 366's unload at 15,618 (0x001e73b0 -> 0x001e5bc0) followed the item's node index to the node that was not
+    instanced. It released the item without deinstancing prop 0x015bade8.
+  - The prop's animation data was in room 366's pool (slot 39). Room 187 took slot 39 at 15,839 and the prop's next
+    update called through the overwritten data.
+- The fix: CSPManager.cpp 0x001e5bc0, under `HULK_PORT_ABI`. After releasing an item, if the cursor sits on a used item,
+  the cursor is pointed at the item just freed. All the item-freeing paths go through 0x001e5bc0 (0x001dbba0's other
+  callers re-initialise an item an add is about to fill).
+  - The 32-bit code is unchanged: `tree_tu.py check --relocs` of the TU (116628) shows every block as before, with
+    0x001e5bc0's MSVC and Wine hashes unchanged and every matches block MATCH with relocations ok. So it needed no
+    unproven-accept.
+  - Faithful runs never fill the table, so the cursor is always free at that point. play3's peak is 1,420 of 2,048,
+    remastered play3 too.
+- The guard: gfx/stream.c's pump hook reads the table after each world update. Through `hulk_coop_logf` (so co-op reports
+  carry it) it logs:
+  - `stream: WARNING placement table full (2048)` once per episode;
+  - `stream: WARNING placement cursor N is in use` whenever the bad state is back and outlasts the update;
+  - with `HULK_STREAM_LOG=1`, the peak count at every new multiple of 128.
+- How often current main hits it:
+  - Built with the guard only (116645), current main fills the table 20-45 times by 32,000 in the walks from 13,000.
+  - The 3.0:300 walk reached the bad state at ~15,000 ("cursor 1539 is in use (count 2047)", 116648); the 2.0:600 walk
+    showed none (116647). The guard reads the table only at the end of an update, so it misses a release and an add in
+    the same update (15,320's case): no warning does not mean the table stayed consistent. A shared item crashes only
+    when the uninstanced node's room unloads first and its pool is reused while the prop lives, so 116603's clean
+    30,000 says little.
+  - From 38,000 the table stays below full.
+- Tests:
+  - Old commit plus the fix (a90f23191 + the CSPManager hunk, build 116632), the crashing setup and two neighbours:
+    2.0:600 (116634), 2.2:600 (116635), 1.8:700 (116636), all to 32,000 with no trap.
+  - HEAD plus the fix (116629): 2.0:600 / 3.0:300 / 2.5:800 from 13,000 to 32,000 (116637-116639) and 2.0:600 from
+    38,000 to 52,000 (116640). No cursor warning and no trap.
+  - The lldb table checker (no item on two nodes, every node's item back-linked and in use, the cursor free whenever
+    the count is below 0x800), run at every add from 14,800 to 16,500 on the laptop: the fixed old build (2.0:600, the
+    table full from 15,289 as before) and 116646 (3.0:300, full five times in the window), both with no violation in
+    ~8,000 and ~16,000 adds.
+  - Co-op gates on 116629:
+    - coop:12000:2 with HULK_COOP_MISPREDICT=5 (116641) and coop-sprint:24000:3 (116642): no desync;
+    - rolltest:3000:9000 (116643): ok;
+    - coop-matrix:9000, all 22 cells ok (116644).
+  - Final build 116646 (only the peak log's bucket changed from 116629), control 116630 (HEAD):
+    - play3:60000 records identical, reference gate ok (116649);
+    - remastered play3:30000 identical (116650);
+    - walks 2.0:600 / 3.0:300 / 2.5:800 / 1.7:800 with the leash off, and 2.0:600 with the real leash 800, all to 34,000
+      (116651-116655). 19-27 full episodes each, no cursor warning, no trap.
+- Not covered:
+  - While the table is full, rooms that load get no props, because the adds are refused. The real leash 800 fills it
+    too (116655, 23 times by 34,000), so this is ordinary three-Hulk co-op, not only leash-off tests: players may see
+    missing props near a far Hulk, possibly mission props.
+  - The guard's once-per-episode latch is host state: in a rollback session the line can be lost.
+  - Growing the table means changing every block that hard-codes 0x800 and the layout's offsets. That is its own task.
+- docs/multiplayer.md §19 has the details.

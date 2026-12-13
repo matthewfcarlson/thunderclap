@@ -1544,14 +1544,33 @@ warnings; a Hulk placed in a room that is not resident is held until it streams 
 (sampled: 0x00207150 -> 0x00204c10; 116488 two Hulks 2.0:600 at 29,591, 116516 three Hulks 1.7:800 at 28,600): both
 district slots held by wanted rooms and none unwanted, so it can neither free a district nor unload a room. It also
 once made an indirect call through a freed object (`this` 0x02415850, vftable 0x02415d98 in the arena; 116489's control,
-three Hulks 2.0:600, ~15,835, right after the second Hulk fell into a resident room and the rooms ahead were loaded for
-him; not investigated further). Neither was seen with the 400 leash, nor in 50+ runs of the 64/6 build. Beyond the
+three Hulks 2.0:600, ~15,835; found and fixed by wuaf1, below). Neither was seen with the 400 leash, nor in 50+ runs of the 64/6 build. Beyond the
 threshold rule above, stream.c's load hook makes a district load wait (as wstream3's room loads) when 0x00207150 could
 free no district slot (`district_room`). With 64 rooms and 2 districts (`HULK_HEAP_SCALE=140`: the Stream Heap below
 150%) the two-Hulk walk reached that state at the very update HEAD hung in (29,591): the load waited one update, the
 run went on to 30,000 (116573; three Hulks 116574). Unscaled sessions (20 / 2, `HULK_HEAP_SCALE=100`, the same walks)
 run as HEAD's, room-bound, and finish (116568/116569). Synchronous loads (a script's, 0x00207580 with its second
 argument set) pass the hook as before.
+
+**The props' placement table fills (wuaf1, 2026-12-12).** CSPManager (the World's +0x0c) keeps every room's smart-prop
+placements in one table of 0x800 items (0x28 bytes at +0x608; +0x16 the room, 0 free; +0x22 its node) and 0x800 nodes
+(0x14 at +0x14608; +0x10 bit 0 instanced, +0x12 the item), with a free-item cursor at +0x1e608 and the count at +0x1e614.
+The original's 20 rooms never fill it; three Hulks far apart with 40 or 64 room slots do (HEAD's walks from 13,000 fill
+it from ~15,000 on, 20-45 times by 32,000, with the real leash 800 too; from 38,000 it stays below). The adders (0x001dd330 and CSPManager::vfunc_1
+0x001e5f10) refuse only when the count is 0x800, and fill `items[cursor]` without looking; the cursor moves only after
+an add (0x001dbe60 looks for the next free item and leaves the cursor where it was when none is). So once the table was
+full the cursor sat on a used item, and the first add after a release re-initialised it: two nodes for one item. A
+room's unload (0x001e73b0 -> 0x001e5bc0) followed the item to the node that was not instanced and released it without
+deinstancing the live prop of the other, which then outlived its room's pool; the pool's next room overwrote the prop's
+animation data and the game called through it (116489; reproduced locally on HEAD's app of then, 116445, with an lldb
+table checker: full at 15,289, item 1748 shared at 15,320, room 366's unload at 15,618, its slot 39 reused at 15,839).
+The fix (CSPManager.cpp 0x001e5bc0, `HULK_PORT_ABI`): a release that finds the cursor on a used item points it at the
+item just freed. The 32-bit code is unchanged (MSVC and Wine hashes as before), and in faithful runs the cursor is
+always free there. gfx/stream.c's pump hook reads the table after each world update and logs (`hulk_coop_logf`, so co-op
+reports carry it) `stream: WARNING placement table full (2048)` once per episode and `stream: WARNING placement cursor N
+is in use` whenever the bad state is back at an update's end (a release and an add within one update pass unseen); `HULK_STREAM_LOG=1` adds the peak count per 128. Still
+open: with the table full, rooms that load get no props (the adds are refused), which is visible as missing props near
+a far Hulk; growing the table means every block that hard-codes 0x800 and the layout's offsets.
 
 Memory: the Room Heap grows from 6,100 to 9,760 KiB (+3,660 KiB, the game heaps 29,534 -> 33,194 KiB of arena); the
 four district heaps take 800 KiB of the doubled Stream Heap (peak 3,029 -> 3,834 of 7,280 KiB in remastered play3); the

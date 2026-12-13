@@ -11776,6 +11776,16 @@ void CSPManager_1e5bc0::FUN_001e5bc0(int idx)
     if (n->flags2 & 0x20)
         counter--;
     it->FUN_001dbba0();
+#if defined(HULK_PORT_ABI)
+    // (wuaf1) The adders (0x001dd330, CSPManager::vfunc_1 0x001e5f10) fill items[cursor] (+0x1e608) without looking,
+    // and the cursor moves only after an add (0x001dbe60, which leaves it where it was when no item is free). Once the
+    // table holds all 0x800 placements the cursor stays on a used item, and the first add after a release overwrote
+    // it: two nodes for one item, the room's unload released the other one, and its live prop outlived the room's
+    // pool (an indirect call through its freed animation; co-op streaming with more than 20 rooms resident, 116489).
+    // The original never fills the table (its 20 rooms), so the cursor is always free here and nothing changes.
+    if (pad1e608 >= 0 && pad1e608 < 0x800 && items[pad1e608].s16 != 0)
+        pad1e608 = idx;
+#endif
     int last = c - 1;
     int e = ni;
     if (ni != last) {
