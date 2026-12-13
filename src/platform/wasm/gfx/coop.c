@@ -53,8 +53,8 @@
  * Hulk" take the nearest living Hulk too (wtrig1, "mission triggers" below). Attack tokens still mean the main actor.
  *
  * Mission triggers (wtrig1, docs/multiplayer.md §32): the bindings that ask about "the Hulk" by name (a volume's test,
- * distances, the carried prop) answer for any living Hulk, an encounter area starts for any of them, and the enemy
- * list no longer counts a partner.
+ * distances, the carried prop) answer for any living Hulk, an encounter area starts for any of them (remastered
+ * co-op), and the enemy list no longer counts a partner (any co-op session, faithful too: wprop1).
  *
  * The local view (picture only): from the render function 0x001c3e10's entry (camera.c's hook) to World::Render's end
  * (draw_distance.c's), with the local view on player k > 0, the logic view's matrix is player k's picture camera (his
@@ -1897,14 +1897,16 @@ void ffh_hulk_app_coop_dmg2(uint32_t ecx, uint32_t edx, void* st, void* rb) {   
  *                                                  choice of target, ffh_hulk_app_coop_acquire: the actor manager's
  *                                                  main actor slot holds him while the original runs)
  * and one engine-side check: an encounter area's test of the main actor (Area 0x001f9040, from the trigger volumes'
- * update 0x001fc6a0 through the encounter generator 0x001fa7d0) passes for any living Hulk inside its radius.
+ * update 0x001fc6a0 through the encounter generator 0x001fa7d0) passes for any living Hulk inside its radius. These
+ * are remastered co-op only; the enemy list (am_GetEnemyCount / am_GetEnemyName, below) skips the partners in every
+ * co-op session, faithful too (wprop1).
  * A partner is asked by his own actor name (coop_p1 / coop_p2): the original runs again with that name, so every
  * answer is the game's own. Teleports of the Hulk (am_SetActorPosition) already take the partners along (wchal1,
  * TELEPORT). Unchanged: am_GetActorPosition / Orientation / Velocity (no point to be nearest to: the scripts' own
  * distances from it still mean the main actor), health and life (the host's death still fails a mission, wguest1),
  * the controller hand-off (wcoop1) and the scripts' OnEnter / OnExit events (posted per actor already, with the
  * actor's name). Game state only (the Hulks' places, life and names), so every peer answers alike; with one Hulk, a
- * faithful session or HULK_COOP_TRIG=0 every hook passes straight through. HULK_COOP_TRIG_LOG=1 logs each answer a
+ * faithful session (but the enemy list's, wprop1) or HULK_COOP_TRIG=0 every hook passes straight through. HULK_COOP_TRIG_LOG=1 logs each answer a
  * partner decided (tests). */
 #define FN_PROP_HELD 0x00035ef0u        /* CCharacter: the attached prop (arg 0), 0 when none */
 int hulk_remastered(void);              /* port_settings.c */
@@ -2101,7 +2103,13 @@ static int trig_is_partner_name(uint32_t s) {
         if (!strcmp((const char*)PTR(s), name_of(k))) return 1;
     return 0;
 }
-static int trig_enemies_on(void) { return trig_on(); }
+/* (wprop1) unlike the other triggers this one applies in a faithful co-op session too (user, 2026-12-13): a guest's Hulk
+ * is never an enemy of the original game's goals either. HULK_COOP_TRIG=0 still turns it off; one Hulk passes through */
+static int trig_enemies_on(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("HULK_COOP_TRIG") ? atoi(getenv("HULK_COOP_TRIG")) != 0 : 1;
+    return on && coop_n() >= 2;
+}
 void ffh_hulk_app_coop_enemy_n(uint32_t ecx, uint32_t edx, void* st, void* rb) {   /* 0x00024800 () -> int */
     ffgo_00024800(ecx, edx, st, rb);
     if (!trig_enemies_on()) return;

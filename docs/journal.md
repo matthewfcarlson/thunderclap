@@ -5494,3 +5494,41 @@ queue shots, the player's settings, TAA, 1280x960):
   - The guard's once-per-episode latch is host state: in a rollback session the line can be lost.
   - Growing the table means changing every block that hard-codes 0x800 and the layout's offsets. That is its own task.
 - docs/multiplayer.md §19 has the details.
+
+## 2026-12-13 wprop1: the enemy list skips a guest's Hulk in faithful co-op too; the placement table's growth surveyed
+
+- The enemy list (coop.c, am_GetEnemyCount 0x00024800 / am_GetEnemyName 0x000248e0, wtrig1) now skips the partner Hulks
+  in every session with two or more Hulks, faithful co-op too (user, 2026-12-13). `trig_enemies_on()` no longer asks
+  `hulk_remastered()`; HULK_COOP_TRIG=0 still turns it off, and one Hulk passes straight through. The other wtrig1
+  hooks stay remastered-only.
+  - Faithful probe (play3's tutorial, `HULK_SETTINGS=remastered=0,developer=1,dev_coop_local=2`, HULK_COOP_FROM=3000, a
+    probe Lua printing the count and names every 200 frames). In the control (116659, HEAD) the count was one higher
+    and named `coop_p1` from 3,200 on (frame 4,000: 8 with coop_p1, the candidate 7 without). TRIG=0 on the candidate
+    matched the control (116662). Candidate vs control records were identical through 7,357 (116661): the tutorial's
+    scripts did not act on the count in that window.
+  - Build 116660, control 116659: play3:30000 records identical (116660).
+  - Online, on 116660: coop:12000:2 MISPREDICT=5 faithful (116663) and remastered (116664), coop-sprint:24000:3 (116665),
+    rolltest:3000:9000 (116666), coop-matrix:9000 (116667, all 22 cells): all ok, no DESYNC.
+- Task B (grow the props' placement table past 2048 in remastered): surveyed, not built. It is bigger than the brief
+  allowed for landing in one go, so it went back as a plan.
+  - The layout is baked in. A scan of the XBE's code for the table's displacements and bounds (items 0x28 at +0x608,
+    nodes 0x14 at +0x14608, 0x800 bounds, the tail fields +0x1e608..+0x1e840; sizeof 0x1eee8 = 126,696, allocated by
+    0x00088670) finds 66 game blocks that index the items or nodes or bound by 0x800: 24 matches and 42 equivalent.
+    58 are in src/game/global/CSPManager.cpp; the others are in CSPManager_2.cpp, CSPManager.GS.cpp,
+    CSPManager.iso_001dca00.cpp, CSPManager.new_plain.cpp and four in src/game/om/Stream.cpp (the constructor and
+    friends). Another 20 read only the tail fields, which would matter only if the layout moved.
+  - The plan, wslots2's pattern (wsm_rooms.h's `hulk_wsm_room`): keep the inline layout byte for byte. Items and nodes
+    at index >= 0x800 live in module game-state arrays (`hulk_spm_items[N-2048]`, `hulk_spm_nodes[N-2048]`, GAME_STATE).
+    Every indexing site reaches entry i through an accessor under HULK_PORT_ABI, and every 0x800 bound and the cursor
+    wrap read `hulk_spm_n()`. That is 2048 unless the constructor 0x001e7470 / Stream.cpp's ctor sets it from
+    remastered (or dev co-op), as hulk_wsm_rooms is set. The tail fields do not move, so the host readers (stream.c,
+    coop.c, breakable.c) keep their offsets; stream.c's guard reads the count against `hulk_spm_n()`. Indexes stored
+    as 16-bit values (item +0x22 the node, node +0x12 the item, +0x16 the room) hold up to 32,767, so 8192 fits; whether
+    anything outside the manager keeps an item or node index still needs checking.
+  - Cost: 60 bytes per placement, so 4096 is +120 KiB and 8192 is +360 KiB of game state. That is fine for memory,
+    but every rollback snapshot carries it.
+  - Size: play3 peaks at 1,420 with 20 rooms (about 71 per room at peak). 64 rooms at that density is about 4,500,
+    so 8192 would be safe and 4096 marginal. True demand should be measured first with a host-only counter of refused
+    adds (0x001dd330 / 0x001e5f10 returning -1 at count 0x800) in the leash-800 three-Hulk walk.
+  - Work: 24 matches blocks to keep MATCH (port code only under HULK_PORT_ABI), 42 equivalent blocks to unproven-accept
+    under D187, play3 faithful and remastered single player, and the walks and online co-op tests with forced rollbacks.

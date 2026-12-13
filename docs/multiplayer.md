@@ -1570,7 +1570,11 @@ always free there. gfx/stream.c's pump hook reads the table after each world upd
 reports carry it) `stream: WARNING placement table full (2048)` once per episode and `stream: WARNING placement cursor N
 is in use` whenever the bad state is back at an update's end (a release and an add within one update pass unseen); `HULK_STREAM_LOG=1` adds the peak count per 128. Still
 open: with the table full, rooms that load get no props (the adds are refused), which is visible as missing props near
-a far Hulk; growing the table means every block that hard-codes 0x800 and the layout's offsets.
+a far Hulk; growing the table means every block that hard-codes 0x800 and the layout's offsets. wprop1 (2026-12-13)
+surveyed that: 66 blocks index the items or nodes or bound by 0x800 (24 matches, 42 equivalent; 58 in CSPManager.cpp,
+4 in om/Stream.cpp), and 20 more read only the tail fields. The plan keeps the inline layout and puts entries 0x800.. in
+game-state arrays reached through an accessor (wslots2's `hulk_wsm_room` pattern), with a run-time capacity of 2048
+unless remastered. Not built yet; docs/journal.md 2026-12-13 wprop1 has the plan and the size estimate.
 
 Memory: the Room Heap grows from 6,100 to 9,760 KiB (+3,660 KiB, the game heaps 29,534 -> 33,194 KiB of arena); the
 four district heaps take 800 KiB of the doubled Stream Heap (peak 3,029 -> 3,834 of 7,280 KiB in remastered play3); the
@@ -3197,7 +3201,7 @@ only): calls whose argument is the literal "hulk", of all calls of the binding.
 | `am_GetPropAttachedWeaponizableType` 0x0002a2b0 | 16 of 16 | the host's prop, else the first partner's who carries one | yes (soak) |
 | `am_GetPropAttachedUID` 0x0002a1a0, `...NameDangerous` 0x0002a200 | 28 of 28 | the same | built, not exercised |
 | `am_IsPropAttachedName` 0x0002a250 | 3 of 3 | any living Hulk carries it | built, not exercised |
-| `am_GetEnemyCount` 0x00024800, `am_GetEnemyName` 0x000248e0 | 155 calls (all scripts' calls; no name argument) | the partners are not enemies (below) | yes |
+| `am_GetEnemyCount` 0x00024800, `am_GetEnemyName` 0x000248e0 | 155 calls (all scripts' calls; no name argument) | the partners are not enemies (below; in faithful co-op too, wprop1) | yes |
 
 **The enemy list.** Both bindings walk every actor of the actor manager and skip only the main actor, so before this a
 guest's Hulk counted as an enemy: with one in the world the count never reached 0 and enemy 0 could be the guest
@@ -3243,7 +3247,9 @@ nothing).
 
 **Gate.** Remastered co-op only: the hooks pass straight through with one Hulk, in a faithful session
 (`hulk_remastered()`: a session's peers run the host's settings, so every peer agrees) and with `HULK_COOP_TRIG=0`
-(A/B). Every answer comes from game state (the Hulks' places, life and actor names), so a rollback replays it alike.
+(A/B). The enemy list is the exception (wprop1, user 2026-12-13): it skips the partners in every session with two or
+more Hulks, faithful (the original game's) co-op too, because a guest's Hulk is never one of a goal's enemies; one Hulk
+and `HULK_COOP_TRIG=0` still pass straight through. Every answer comes from game state (the Hulks' places, life and actor names), so a rollback replays it alike.
 `HULK_COOP_TRIG_LOG=1` logs each answer a partner decided (`trig: <what>: player k`, through `hulk_coop_logf`: settled
 frames only, so peers' lines can be compared). `HULK_COOP_TEST_PROBE_LUA=TEXT` (tests) replaces the probe's own Lua.
 
@@ -3271,8 +3277,15 @@ list and the self-pair rule; rebased onto wslots2 af0ed2807: build 116584, contr
   (116587: no DESYNC, 382 tag records agreed, 1,758 rollbacks, partner-decided lines identical on both peers: 8 known
   places, 28 carried prop types, 1 locator distance; failed only for "0 hashes compared"), rolltest:3000:9000 ok
   (116588), coop-sprint:24000:3 ok (116589); the remastered-on cells log the hooks'
-  answers alike on every peer, the faithful ones (off-off, off-on: the host's settings) none. `tests/net/coop_loop.sh`
+  answers alike on every peer, the faithful ones (off-off, off-on: the host's settings) none (before wprop1; the enemy
+  list now answers there too, see below). `tests/net/coop_loop.sh`
   is the transport without the game module, so it does not reach these hooks (not run).
+- wprop1 (the enemy list in faithful co-op; build 116660, control 116659 = 322e64bc3): play3:30000 records identical
+  (116660). Faithful bindings probe (`HULK_SETTINGS=remastered=0,developer=1,dev_coop_local=2`, `HULK_COOP_FROM=3000`,
+  a probe Lua printing the count and names): the control counted `coop_p1` from 3,200 on, the candidate one fewer and
+  without him, records identical to the control through 7,357 (116661); `HULK_COOP_TRIG=0` as the control (116662).
+  coop:12000:2 MISPREDICT=5 faithful (116663) and remastered (116664), coop-sprint:24000:3 (116665),
+  rolltest:3000:9000 (116666): ok, no DESYNC; coop-matrix:9000 all 22 cells ok (116667).
 - Not done: a story mission played through to its end by the guest alone (scripted pads cannot do a mission's earlier
   steps, and forcing a mission's script state from a test leaves its event-driven rules unarmed: c01m02's last
   objective did not complete for the host either, 116517); a race or challenge with a guest.
