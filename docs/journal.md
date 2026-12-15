@@ -5532,3 +5532,50 @@ queue shots, the player's settings, TAA, 1280x960):
     adds (0x001dd330 / 0x001e5f10 returning -1 at count 0x800) in the leash-800 three-Hulk walk.
   - Work: 24 matches blocks to keep MATCH (port code only under HULK_PORT_ABI), 42 equivalent blocks to unproven-accept
     under D187, play3 faithful and remastered single player, and the walks and online co-op tests with forced rollbacks.
+
+## 2026-12-15 wprop2: the props' placement table grows past 2048 (to 8192) where more than 20 rooms stream
+
+- Measured first (116668: HEAD plus a host-side counter at both refusals; play3 to 34,000 with
+  `HULK_SETTINGS=remastered=1,developer=1,dev_coop_local=3 HULK_COOP_FROM=13000 HULK_COOP_WALK=2.0:600`, the real
+  leash 800). The table first filled at ~15,290 (frame numbers of the app's log lines here; records frames run ~110
+  lower). By 34,000 the adds had refused 7,226 placements (0x001dd330 /
+  0x001e5f10 at count 0x800), and the guard warned "table full" 24 times. That matches wuaf1's 116655.
+- Built (include/game/spm_table.h; docs/multiplayer.md §19 "The placement table grows"). The inline layout stays exactly
+  as it was. Entries 0x800..8191 are tree globals (`hulk_spm_items` / `hulk_spm_nodes`, CSPManager.cpp; game state).
+  Under `HULK_PORT_ABI` every indexing site goes through `HULK_SPM_I` / `HULK_SPM_ND` and every 0x800 bound through
+  `HULK_SPM_N`. The capacity starts at 0x800 and grows by 0x800 at the add that finds it full. The ceiling is 8192
+  while `hulk_wsm_rooms` > 20, else 0x800, and the reset 0x001dec10 and the constructor put it back to 0x800.
+  Sessions that never hold more than 2048 placements run the original's table (faithful, and single-player
+  remastered: play3 peaks at 1,420).
+  - The streaming walk 0x001e6390 sorts a node range that crosses 0x800 in a contiguous copy.
+  - 0x001dbe60's and 0x001e73b0's pointer walks step by index through per-block macros, so the for-line stays one.
+  - wprop1's survey listed 66 blocks over six TUs. A scan of 69 found four that need no change (0x001dbcb0, whose
+    name destructors do nothing; 0x001dd1e0, 0x001de4f0 and 0x001df010, false positives). Every block of the six TUs
+    keeps its MSVC and Wine code hashes, and every matches block still MATCHes with relocations ok: 366 blocks,
+    `tree_tu.py check --relocs` job 116689. No unproven-accept was needed.
+  - Nothing outside the manager keeps an item or node index in a narrow type. The prop's +0x254 (0x001d6c80 /
+    0x001d6c70) is an int, and so is FireBeamAction's copy. The host readers (coop.c, breakable.c) read only the tail.
+  - First try: the constructor 0x001e7470 read the Room Heap's size from the heap table to choose the ceiling. The
+    reported ceiling then went from 8192 back to 2048 later in the run (116673). The cause was not traced, though only
+    the constructor wrote it. The ceiling is now decided at the add, from the room slots.
+- Tests (build 116679; control 116670 = a4112ac46):
+  - play3:34000, faithful: records identical (116679).
+  - play3:34000 with `remastered=1`: records identical (116680).
+  - The leash-800 three-Hulk walk to 34,000: no "table full", no crash (116681). The table grew once, to 4096, at
+    ~15,290 (log frames). The peak was between 2,571 and 2,687 placements (the guard logs it per 128); this is the
+    leash-800 walk only, and no leash-off walk was run. The records leave the control's at 15,198 (records frames),
+    as expected: the props are now loaded there.
+  - HULK_ROLLDEEP 12-frame rollbacks across the growth, every frame of 15,150-15,590 and 15,620-15,990: 812 identical,
+    0 different (116691). The capacity rewinds with the ring.
+  - The same window over 15,150-15,700 has one difference at 15,601 on the candidate (116687) and on the control
+    alike (116690). That is the end of the walk test knob at 15,600, not this change.
+  - Online (116679): coop:12000:2 MISPREDICT=5 remastered (116682) and faithful (116683), coop-sprint:24000:3
+    (116684), rolltest:3000:9000 (116685) and coop-matrix:9000 (116686, all cells): all ok, no DESYNC. None of these
+    grew the table: peaks 220-268. Not verified: online mispredicted rollbacks and a guest's join with the
+    extension in use. The rollbacks across the growth are covered only by the single-instance ROLLDEEP run above.
+- Cost:
+  - Memory: +368,640 bytes of module game state (6,144 x 0x28 items + 6,144 x 0x14 nodes). The 160 KiB scratch sort
+    copy in Stream.cpp is a tree global too, so it is also game state and in snapshots.
+  - Rollback ring (HULK_RINGSTAT to 16,400 on the walk, 116688, candidate vs control on one host): ring peak 115.4 vs
+    115.1 MB. Module-section pages changed a frame 2.7 vs 2.2. Save mean 3.504 vs 3.508 ms.
+  - The join package carries the extension pages too. Their size after compression was not measured.

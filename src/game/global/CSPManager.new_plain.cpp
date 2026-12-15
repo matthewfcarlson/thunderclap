@@ -9,6 +9,7 @@
 #define TREE_LOCAL_pure3d
 namespace fn_f6cc61e0 {} using namespace fn_f6cc61e0;
 #include "game/global.h"
+#include "game/spm_table.h"   // (wprop2) the placement table past 0x800 (port builds)
 
 // ---- declarations shared by the functions below
 inline void *operator new(size_t, void *p) { return p; }
@@ -92,16 +93,16 @@ struct Inventory_1e3410 {
 int Inventory_1e3410::FUN_001e3410(Key_1e3410 *key)
 {
     int i;
-    for (i = 0; i < 0x800; i++) {
-        if (entries[i].key.lo == key->lo && entries[i].key.hi == key->hi)
+    for (i = 0; i < HULK_SPM_N; i++) {
+        if (HULK_SPM_I(entries, i).key.lo == key->lo && HULK_SPM_I(entries, i).key.hi == key->hi)
             break;
     }
-    if (i >= 0x800)
+    if (i >= HULK_SPM_N)
         return 0;
-    Entry_1e3410 *e = &entries[i];
+    Entry_1e3410 *e = &HULK_SPM_I(entries, i);
 
     // per-slot flag array, 0x14 bytes per slot, starting at the top of this object
-    Slot_1e3410 *slot = (Slot_1e3410 *)((char *)this + (e->slotIndex + 0x104e) * sizeof(Slot_1e3410));
+    Slot_1e3410 *slot = (Slot_1e3410 *)HULK_SPM_PORT(hulk_spm_np(this, e->slotIndex) + 0x10, ((char *)this + (e->slotIndex + 0x104e) * sizeof(Slot_1e3410)));
     if ((slot->flags & 1) && e->prop != 0) {
         Prop_1e3410 *prop = e->prop;
         int total = 0;

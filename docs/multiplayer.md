@@ -1574,7 +1574,24 @@ a far Hulk; growing the table means every block that hard-codes 0x800 and the la
 surveyed that: 66 blocks index the items or nodes or bound by 0x800 (24 matches, 42 equivalent; 58 in CSPManager.cpp,
 4 in om/Stream.cpp), and 20 more read only the tail fields. The plan keeps the inline layout and puts entries 0x800.. in
 game-state arrays reached through an accessor (wslots2's `hulk_wsm_room` pattern), with a run-time capacity of 2048
-unless remastered. Not built yet; docs/journal.md 2026-12-13 wprop1 has the plan and the size estimate.
+unless remastered.
+
+**The placement table grows (wprop2, 2026-12-15).** include/game/spm_table.h: under `HULK_PORT_ABI` items and nodes
+0x800.. live in the tree's `hulk_spm_items` / `hulk_spm_nodes` (CSPManager.cpp; module game state, so in snapshots and
+the rollback ring), every indexing site reaches entry i through `HULK_SPM_I` / `HULK_SPM_ND` (or `hulk_spm_ip` /
+`hulk_spm_np` for raw offsets), and every 0x800 bound reads `HULK_SPM_N` (`hulk_spm_n()`, the capacity `hulk_spm_cap`).
+The capacity starts at 0x800 and grows only when an add finds it full: the adders (0x001dd330, CSPManager::vfunc_1
+0x001e5f10) call `hulk_spm_grow(&cursor)`, which adds 0x800 entries up to the ceiling and puts the free-item cursor on
+the first new item, or refuses (counting in `hulk_spm_refused`) at the ceiling. The ceiling is 8192 while more than the
+original's 20 room slots stream (`hulk_wsm_rooms`, wslots1: remastered or the developer's co-op Hulks), else 0x800; it
+is decided at the add, not in the constructor (a ceiling chosen in the constructor 0x001e7470 from the Room Heap's size
+went from 8192 back to 0x800 later in a run, 116673; not traced). The constructor sets entries 0x800.. up like the inline ones; it and the reset
+0x001dec10 put the capacity back to 0x800.
+So faithful and single-player sessions never leave the original's 2048 (play3 peaks at 1,420) and their code paths take
+the inline entries only. The streaming walk 0x001e6390 sorts a range that crosses from the inline nodes to the extension
+in a contiguous copy. MSVC 7.1 and the Wine build see the original's source (the macros expand to it). gfx/stream.c's
+guard now reports the capacity: `placement table now N of 8192` (HULK_STREAM_LOG) at a growth and `placement table full
+(8192, K adds refused so far)` at the ceiling. Measurements and tests: docs/journal.md 2026-12-15 wprop2.
 
 Memory: the Room Heap grows from 6,100 to 9,760 KiB (+3,660 KiB, the game heaps 29,534 -> 33,194 KiB of arena); the
 four district heaps take 800 KiB of the doubled Stream Heap (peak 3,029 -> 3,834 of 7,280 KiB in remastered play3); the

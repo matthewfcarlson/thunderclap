@@ -630,26 +630,41 @@ int hulk_wasm_stream_put_back(int k) {
  * with 40+ rooms can, and then a room's props are dropped (0x001dd330 / 0x001e5f10 refuse the add). Before
  * CSPManager.cpp's 0x001e5bc0 fix a release left the cursor on a used item and the next add gave one item two nodes
  * (a prop outliving its room's pool: an indirect call through a freed object, 116489). Log-only: a full table once per
- * episode, a used cursor below 0x800 (the bug's state) every time, and the peak with HULK_STREAM_LOG */
+ * episode, a used cursor below the capacity (the bug's state) every time, and the peak with HULK_STREAM_LOG.
+ * (wprop2) The table grows past 0x800 where the heaps are scaled (game/spm_table.h: entries 0x800.. are the tree's
+ * hulk_spm_items / hulk_spm_nodes, game state; the capacity hulk_spm_cap grows by 0x800 when an add finds it full, up to
+ * 8192 when more than 20 room slots stream): "full" now means at the ceiling, where the adds are refused (hulk_spm_refused counts them). With
+ * HULK_STREAM_LOG the peak and each growth are logged too */
 #define SPM_WORLD 0x004dd700u            /* the World (+0x0c the CSPManager) */
 #define SPM_ITEMS 0x608u
 #define SPM_CURSOR 0x1e608u
 #define SPM_COUNT 0x1e614u
+extern int32_t hulk_spm_cap, hulk_spm_refused;   /* CSPManager.cpp (wprop2) */
+extern uint8_t hulk_spm_items[];
+static int32_t spm_n(int32_t v) { return v > 0x800 && v <= 8192 ? v : 0x800; }
 static void placement_check(void) {
-    static int full, peak;
+    static int full, peak, cap_seen;
     uint32_t w = rd(SPM_WORLD), spm = w ? rd(w + 0x0c) : 0;
     if (!spm) return;
     int32_t c = (int32_t)rd(spm + SPM_COUNT), cur = (int32_t)rd(spm + SPM_CURSOR);
+    int32_t n = spm_n(hulk_spm_cap), top = room_slots() > 20 ? 8192 : 0x800;   /* hulk_spm_grow's ceiling */
     if (c > peak) {
-        if (log_level() >= 1 && c / 128 != peak / 128) hulk_coop_logf("stream: placements peak %d of 2048\n", c);
+        if (log_level() >= 1 && c / 128 != peak / 128) hulk_coop_logf("stream: placements peak %d of %d\n", c, top);
         peak = c;
     }
-    if (c >= 0x800 && !full) {
+    if (n != cap_seen) {
+        if (log_level() >= 1 && cap_seen) hulk_coop_logf("stream: placement table now %d of %d\n", n, top);
+        cap_seen = n;
+    }
+    if (c >= top && !full) {
         full = 1;
-        hulk_coop_logf("stream: WARNING placement table full (2048): props of newly loaded rooms are dropped\n");
-    } else if (c < 0x780)
+        hulk_coop_logf("stream: WARNING placement table full (%d, %d adds refused so far): props of newly loaded rooms "
+                       "are dropped\n", top, (int)hulk_spm_refused);
+    } else if (c < top - 0x80)
         full = 0;
-    if (c < 0x800 && cur >= 0 && cur < 0x800 && rs(spm + SPM_ITEMS + 0x28u * (uint32_t)cur + 0x16) != 0)
+    if (c < n && cur >= 0 && cur < n &&
+        (cur < 0x800 ? rs(spm + SPM_ITEMS + 0x28u * (uint32_t)cur + 0x16)
+                     : *(int16_t*)(hulk_spm_items + 0x28u * (uint32_t)(cur - 0x800) + 0x16)) != 0)
         hulk_coop_logf("stream: WARNING placement cursor %d is in use (count %d): the next add would share an item\n",
                        cur, c);
 }

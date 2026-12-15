@@ -12,6 +12,7 @@
 #define TREE_LOCAL_pure3d
 namespace fn_f743a03c {} using namespace fn_f743a03c;
 #include "game/global.h"
+#include "game/spm_table.h"   // (wprop2) the placement table past 0x800 (port builds)
 
 // ---- declarations shared by the functions below
 namespace fn_f743a03c {
@@ -213,10 +214,10 @@ Part_1e47e0 *CSPManager_1e47e0::FUN_001e47e0(Owner_1e47e0 *owner, Attach_1e47e0 
 
         int k = FUN_001dc070(owner->id);
         if (k >= 0) {
-            int s = slots[k].idx;
-            if (flagTab[s].flags & 2) {
+            int s = HULK_SPM_I(slots, k).idx;
+            if (HULK_SPM_ND(flagTab, s).flags & 2) {
                 if (FUN_001dc070(part->id) >= 0)
-                    flagTab[s].flags |= 2;
+                    HULK_SPM_ND(flagTab, s).flags |= 2;
             }
         }
     }

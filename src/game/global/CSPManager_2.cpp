@@ -8,6 +8,7 @@
 #define TREE_LOCAL_pure3d
 namespace fn_f4e36ece {} using namespace fn_f4e36ece;
 #include "game/global.h"
+#include "game/spm_table.h"   // (wprop2) the placement table past 0x800 (port builds)
 
 // ---- declarations shared by the functions below
 namespace fn_f4e36ece {
@@ -122,7 +123,7 @@ public:
 // CSPManager::vfunc_1 @ 0x001e5f10
 bool CSPManager::vfunc_1(Element_1e5f10 *e)
 {
-    if (linkCount >= 0x800)
+    if (HULK_SPM_PORT(linkCount >= HULK_SPM_N && !hulk_spm_grow(&entryCount), linkCount >= 0x800))
         return false;
     Frame_1e5f10 f;
     f.unlockable = -1;
@@ -170,28 +171,28 @@ bool CSPManager::vfunc_1(Element_1e5f10 *e)
     f.rz = f.rz * 0.01745329238474369f;
     f.tz = -f.tz;
     f.q.FUN_0022b220(f.rx, f.ry, f.rz);
-    entries[entryCount].FUN_001dbba0();
-    SPLink *l = &links[linkCount];
+    HULK_SPM_I(entries, entryCount).FUN_001dbba0();
+    SPLink *l = &HULK_SPM_ND(links, linkCount);
     l->x = 0;
     l->y = 0;
     l->z = 0;
     l->w = 3.4028235e+38f;
     l->s10 = 0;
     l->s12 = -1;
-    entries[entryCount].s22 = (short)linkCount;
-    links[linkCount].s12 = (short)entryCount;
-    entries[entryCount].name.FUN_0027b040(name);
-    entries[entryCount].id.FUN_0027af60(key);
-    entries[entryCount].initial = (char)f.initialState;
-    entries[entryCount].i1c = 0;
-    entries[entryCount].q.FUN_001db780(&f.q);
-    entries[entryCount].s20 = (short)0xfde8;
-    entries[entryCount].rooms = (short)f.rooms;
-    l = &links[linkCount];
+    HULK_SPM_I(entries, entryCount).s22 = (short)linkCount;
+    HULK_SPM_ND(links, linkCount).s12 = (short)entryCount;
+    HULK_SPM_I(entries, entryCount).name.FUN_0027b040(name);
+    HULK_SPM_I(entries, entryCount).id.FUN_0027af60(key);
+    HULK_SPM_I(entries, entryCount).initial = (char)f.initialState;
+    HULK_SPM_I(entries, entryCount).i1c = 0;
+    HULK_SPM_I(entries, entryCount).q.FUN_001db780(&f.q);
+    HULK_SPM_I(entries, entryCount).s20 = (short)0xfde8;
+    HULK_SPM_I(entries, entryCount).rooms = (short)f.rooms;
+    l = &HULK_SPM_ND(links, linkCount);
     l->x = f.tx;
     l->y = f.ty;
     l->z = f.tz;
-    unsigned char *flags = (unsigned char *)&links[linkCount].s10;
+    unsigned char *flags = (unsigned char *)&HULK_SPM_ND(links, linkCount).s10;
     if (f.persistent)
         flags[0] |= 8;
     if (f.collision != 0) {

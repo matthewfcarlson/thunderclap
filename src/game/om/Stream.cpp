@@ -9,6 +9,7 @@
 #include "decls/data/records.h"
 #include "decls/data/script.h"
 #include "gen/owners.h"
+#include "game/spm_table.h"   // (wprop2) the placement table past 0x800 (port builds)
 #define TREE_TU_BEGIN namespace fn_fb8261dc {
 #define TREE_TU_END }
 #define TREE_LOCAL_CSPHulkProp
@@ -276,6 +277,16 @@ class NonCopyable : public IRefCount {
 // sym: ?FUN_001e6390@Mgr_1e6390@fn_fb8261dc@@QAEXXZ @37e7ee768352 @w4ce5ead81e52
 // STATUS: equivalent (tools/equiv.py level 3: 426 inputs, branch coverage 178/180, incomplete)
 // FUN_001e6390 @ 0x001e6390
+// (wprop2) the port builds reach node i through HULK_SPM_ND (game/spm_table.h): the walks step by index, and a
+// sort range that crosses from the inline nodes to hulk_spm_nodes is sorted in a contiguous copy
+#if defined(HULK_PORT_ABI)
+#define SPM_NEXT_E_1e6390 e = &HULK_SPM_ND(entries, i)
+#define SPM_NEXT_EE_1e6390 ee = &HULK_SPM_ND(entries, cnt - f.cntB)
+static Entry_1e6390 hulk_spm_sort_1e6390[HULK_SPM_MAX];
+#else
+#define SPM_NEXT_E_1e6390 e++
+#define SPM_NEXT_EE_1e6390 ee++
+#endif
 void Mgr_1e6390::FUN_001e6390()
 {
     Frame_1e6390 f;
@@ -285,7 +296,7 @@ void Mgr_1e6390::FUN_001e6390()
         do {
             Obj_1e6390 *o = *po;
             int sid = ((owners::C_1d6c70 *)o)->FUN_001d6c70();
-            Entry_1e6390 *e = &entries[slots[sid].s22];
+            Entry_1e6390 *e = &HULK_SPM_ND(entries, HULK_SPM_I(slots, sid).s22);
             V3_1e6390 *pos = o->FUN_001d6b40();
             e->pos.x = pos->x;
             e->pos.y = pos->y;
@@ -303,8 +314,8 @@ void Mgr_1e6390::FUN_001e6390()
     f.L.y = lp->y;
     f.L.z = lp->z;
     f.cntB = count;
-    Entry_1e6390 *e = &entries[0];
-    for (int i = 0; i < f.cntB; i++, e++) {
+    Entry_1e6390 *e = &HULK_SPM_ND(entries, 0);
+    for (int i = 0; i < f.cntB; i++, SPM_NEXT_E_1e6390) {
         unsigned short fl = e->flags;
         if ((fl & 2) || (fl & 0x8000)) {
             int l = lo;
@@ -312,36 +323,36 @@ void Mgr_1e6390::FUN_001e6390()
                 int h = hi;
                 if (i > h) {
                     if (i != h + 1) {
-                        Entry_1e6390 t = entries[h + 1];
-                        entries[h + 1] = *e;
+                        Entry_1e6390 t = HULK_SPM_ND(entries, h + 1);
+                        HULK_SPM_ND(entries, h + 1) = *e;
                         *e = t;
                     }
                     int hh = hi + 1;
                     hi = hh;
                     if (lo < 0) {
                         if (hh != 0) {
-                            Entry_1e6390 t = entries[0];
-                            entries[0] = entries[hh];
-                            entries[hh] = t;
+                            Entry_1e6390 t = HULK_SPM_ND(entries, 0);
+                            HULK_SPM_ND(entries, 0) = HULK_SPM_ND(entries, hh);
+                            HULK_SPM_ND(entries, hh) = t;
                         }
                         lo = 1;
                     } else {
-                        Entry_1e6390 t = entries[lo];
-                        entries[lo] = entries[hh];
-                        entries[hi] = t;
+                        Entry_1e6390 t = HULK_SPM_ND(entries, lo);
+                        HULK_SPM_ND(entries, lo) = HULK_SPM_ND(entries, hh);
+                        HULK_SPM_ND(entries, hi) = t;
                         lo = lo + 1;
                     }
                 } else {
                     if (lo < 0) {
                         if (i != 0) {
-                            Entry_1e6390 t = entries[0];
-                            entries[0] = *e;
+                            Entry_1e6390 t = HULK_SPM_ND(entries, 0);
+                            HULK_SPM_ND(entries, 0) = *e;
                             *e = t;
                         }
                         lo = 1;
                     } else {
-                        Entry_1e6390 t = entries[lo];
-                        entries[lo] = *e;
+                        Entry_1e6390 t = HULK_SPM_ND(entries, lo);
+                        HULK_SPM_ND(entries, lo) = *e;
                         *e = t;
                         lo = lo + 1;
                     }
@@ -365,15 +376,15 @@ void Mgr_1e6390::FUN_001e6390()
                     int cnt = count;
                     if (hi >= cnt - 1) {
                         if (i != cnt - 1) {
-                            Entry_1e6390 t = entries[cnt - 1];
-                            entries[cnt - 1] = *e;
+                            Entry_1e6390 t = HULK_SPM_ND(entries, cnt - 1);
+                            HULK_SPM_ND(entries, cnt - 1) = *e;
                             *e = t;
                         }
                         hi = count - 2;
                     } else {
                         if (hi != i) {
-                            Entry_1e6390 t = entries[hi];
-                            entries[hi] = *e;
+                            Entry_1e6390 t = HULK_SPM_ND(entries, hi);
+                            HULK_SPM_ND(entries, hi) = *e;
                             *e = t;
                         }
                         hi = hi - 1;
@@ -385,16 +396,16 @@ void Mgr_1e6390::FUN_001e6390()
                 if (i > hi) {
                     if (hi < 0) {
                         if (i != 0) {
-                            Entry_1e6390 t = entries[0];
-                            entries[0] = *e;
+                            Entry_1e6390 t = HULK_SPM_ND(entries, 0);
+                            HULK_SPM_ND(entries, 0) = *e;
                             *e = t;
                         }
                         hi = 0;
                     } else if (i == hi + 1) {
                         hi = hi + 1;
                     } else {
-                        Entry_1e6390 t = entries[hi + 1];
-                        entries[hi + 1] = *e;
+                        Entry_1e6390 t = HULK_SPM_ND(entries, hi + 1);
+                        HULK_SPM_ND(entries, hi + 1) = *e;
                         *e = t;
                         hi = hi + 1;
                     }
@@ -404,8 +415,8 @@ void Mgr_1e6390::FUN_001e6390()
             }
             int lw = lo;
             if (i < lw - 1) {
-                Entry_1e6390 t = entries[lw - 1];
-                entries[lw - 1] = *e;
+                Entry_1e6390 t = HULK_SPM_ND(entries, lw - 1);
+                HULK_SPM_ND(entries, lw - 1) = *e;
                 *e = t;
                 lo = lo - 1;
             } else if (i == lw - 1) {
@@ -417,12 +428,27 @@ void Mgr_1e6390::FUN_001e6390()
         int h1 = hi + 1;
         if (h1 >= count)
             h1 = count;
+#if defined(HULK_PORT_ABI)
+        if (h1 > 0x800 && lo < 0x800) {
+            int k;
+            for (k = lo; k < h1; k++)
+                hulk_spm_sort_1e6390[k - lo] = HULK_SPM_ND(entries, k);
+            FUN_001e55f0(hulk_spm_sort_1e6390, hulk_spm_sort_1e6390 + (h1 - lo), h1 - lo);
+            for (k = lo; k < h1; k++)
+                HULK_SPM_ND(entries, k) = hulk_spm_sort_1e6390[k - lo];
+        } else {
+            Entry_1e6390 *first = h1 <= 0x800 ? &entries[lo] : &HULK_SPM_ND(entries, lo);
+            Entry_1e6390 *last = h1 <= 0x800 ? &entries[h1] : &HULK_SPM_ND(entries, lo) + (h1 - lo);
+            FUN_001e55f0(first, last, last - first);
+        }
+#else
         Entry_1e6390 *first = &entries[lo];
         Entry_1e6390 *last = &entries[h1];
         FUN_001e55f0(first, last, last - first);
+#endif
     }
     for (int i = 0; i < count; i++)
-        slots[entries[i].slot].s22 = (short)i;
+        HULK_SPM_I(slots, HULK_SPM_ND(entries, i).slot).s22 = (short)i;
 
     f.u20.cur = 0;
     {
@@ -441,8 +467,8 @@ void Mgr_1e6390::FUN_001e6390()
     int n2 = 0;
     int cnt = count;
     if (cnt > 0) {
-        Entry_1e6390 *ee = &entries[0];
-        for (f.cntB = cnt; f.cntB != 0; f.cntB--, ee++) {
+        Entry_1e6390 *ee = &HULK_SPM_ND(entries, 0);
+        for (f.cntB = cnt; f.cntB != 0; f.cntB--, SPM_NEXT_EE_1e6390) {
             int L = limit;
             unsigned short fl = ee->flags;
             if (idx >= L - 5) {
@@ -458,14 +484,14 @@ void Mgr_1e6390::FUN_001e6390()
                 }
                 if (fl & 0x4000) {
                     int s = ee->slot;
-                    if ((*(float*)&DAT_00421894) == slots[s].f18->f11c->f80) {
+                    if ((*(float*)&DAT_00421894) == HULK_SPM_I(slots, s).f18->f11c->f80) {
                         if (ebp < L) {
                             f.list2[ebp++] = s;
                             idx--;
                         }
                     }
                 } else {
-                    Slot_1e6390 *sl = &slots[ee->slot];
+                    Slot_1e6390 *sl = &HULK_SPM_I(slots, ee->slot);
                     if (sl->f18 != f.u20.cur) {
                         Inner_1e6390 *in = ((Inner_1e6390 *)((owners::C_1d72e0 *)(sl->f18))->FUN_001d72e0());
                         if (in != 0 && in->f6c != 0 && in->f70 != 0 && !in->f70->v11())
@@ -497,24 +523,24 @@ void Mgr_1e6390::FUN_001e6390()
                 idx++;
                 if (flagA || (alv && !bl)) {
                     if (ee->flags & 0x4000) {
-                        ((owners::Blend_1c5080 *)(slots[ee->slot].f18->f11c))->FUN_001c5080((*(float*)&DAT_00421898), (*(float*)&DAT_0042189c));
+                        ((owners::Blend_1c5080 *)(HULK_SPM_I(slots, ee->slot).f18->f11c))->FUN_001c5080((*(float*)&DAT_00421898), (*(float*)&DAT_0042189c));
                         ee->flags = ee->flags & 0xbfff;
                     }
                 } else if (alv) {
                     if (ee->flags & 0x4000) {
                         int s = ee->slot;
-                        if ((*(float*)&DAT_00421894) == slots[s].f18->f11c->f80) {
+                        if ((*(float*)&DAT_00421894) == HULK_SPM_I(slots, s).f18->f11c->f80) {
                             if (ebp < L) {
                                 f.list2[ebp++] = s;
                                 idx--;
                             }
                         }
                     } else {
-                        ((owners::Blend_1c5080 *)(slots[ee->slot].f18->f11c))->FUN_001c5080((*(float*)&DAT_00421894), (*(float*)&DAT_0042189c));
+                        ((owners::Blend_1c5080 *)(HULK_SPM_I(slots, ee->slot).f18->f11c))->FUN_001c5080((*(float*)&DAT_00421894), (*(float*)&DAT_0042189c));
                         ee->flags = ee->flags | 0x4000;
                     }
                 } else {
-                    Slot_1e6390 *sl = &slots[ee->slot];
+                    Slot_1e6390 *sl = &HULK_SPM_I(slots, ee->slot);
                     if (sl->f18 != f.u20.cur) {
                         Inner_1e6390 *in = ((Inner_1e6390 *)((owners::C_1d72e0 *)(sl->f18))->FUN_001d72e0());
                         if (in != 0 && in->f6c != 0 && in->f70 != 0 && !in->f70->v11())
@@ -546,7 +572,7 @@ void Mgr_1e6390::FUN_001e6390()
             nb = ebp;
     }
     for (int i = 0; i < nb; i++) {
-        Slot_1e6390 *sl = &slots[f.list2[i]];
+        Slot_1e6390 *sl = &HULK_SPM_I(slots, f.list2[i]);
         if (sl->f18 != 0)
             FUN_001e5980(sl->s22);
     }
@@ -561,11 +587,13 @@ void Mgr_1e6390::FUN_001e6390()
     if (nc >= limit - nObjs)
         nc = limit - nObjs;
     for (int i = 0; i < nc; i++) {
-        Slot_1e6390 *sl = &slots[f.list3[i]];
+        Slot_1e6390 *sl = &HULK_SPM_I(slots, f.list3[i]);
         if (sl->f18 == 0)
             FUN_001e2940(sl->s22);
     }
 }
+#undef SPM_NEXT_E_1e6390
+#undef SPM_NEXT_EE_1e6390
 
 } // namespace fn_fb8261dc
 
@@ -760,11 +788,11 @@ public:
 
 void World::FUN_001e7290(Probe *probe, bool mustBeReady)
 {
-    for (int i = 0; i < 0x800; i++) {
-        Slot_1e7290 *slot = &slots[i];
+    for (int i = 0; i < HULK_SPM_N; i++) {
+        Slot_1e7290 *slot = &HULK_SPM_I(slots, i);
         if (slot->used == 0)
             continue;
-        Entry_1e7290 *e = entryAt(slot->index);
+        Entry_1e7290 *e = HULK_SPM_PORT((Entry_1e7290 *)hulk_spm_np(this, slot->index), entryAt(slot->index));
         Vec3_1e7290 pos = e->pos;
         char ready;
         if ((e->flags & 1) && slot->prop) {
@@ -792,13 +820,19 @@ namespace fn_fb8261dc {
 // STATUS: equivalent (tools/equiv.py level 3: 252 inputs, branch coverage 12/12)
 // FUN_001e73b0 @ 0x001e73b0
 // Walk the 0x800 slots and release the record of every slot that carries the given id.
+// (wprop2) the port builds walk hulk_spm_n() items, item i through hulk_spm_ip (game/spm_table.h)
+#if defined(HULK_PORT_ABI)
+#define SPM_NEXT_1e73b0 slotId = (short*)(hulk_spm_ip(this, HULK_SPM_N - n + 1) + 0x16); slot = (Slot_1e73b0*)(hulk_spm_ip(this, HULK_SPM_N - n + 1) + 0x18)
+#else
+#define SPM_NEXT_1e73b0 slotId = &slot->nextId; ++slot
+#endif
 void Pool_1e73b0::FUN_001e73b0(int id)
 {
     short* slotId = &firstId;
     Slot_1e73b0* slot = slots;
     Rec_1e73b0* recs = tbl.recs;
-    for (int n = 0x800; n != 0; --n) {
-        Rec_1e73b0* rec = &recs[slot->rec];
+    for (int n = HULK_SPM_N; n != 0; --n) {
+        Rec_1e73b0* rec = &HULK_SPM_ND(recs, slot->rec);
         if (*slotId == id) {
             bool release = true;
             if (rec->flags & 1) {
@@ -812,10 +846,10 @@ void Pool_1e73b0::FUN_001e73b0(int id)
                 FUN_001e5bc0(rec->link);
             }
         }
-        slotId = &slot->nextId;
-        ++slot;
+        SPM_NEXT_1e73b0;
     }
 }
+#undef SPM_NEXT_1e73b0
 
 
 // 0x001e7440 FUN_001e7440 (42 B): matches/0x001e7440.cpp
@@ -1134,6 +1168,38 @@ O("spm_SpewCollectables", 001e40f0, 001e4e50)
             r14[i].x = 0xffff;
         }
     }
+#if defined(HULK_PORT_ABI)
+    // (wprop2) the placement table past 0x800 (game/spm_table.h): it starts at 0x800 and grows only when an add finds it
+    // full (hulk_spm_grow decides the ceiling). Items and nodes 0x800.. are set up as the inline ones.
+    {
+        hulk_spm_cap = 0x800;
+        Vec4 q;
+        q.x = 0; q.y = 0; q.z = 0; q.w = 1.0f;
+        for (i = 0x800; i < HULK_SPM_MAX; i++) {
+            Entry40& x = HULK_SPM_I(e, i);
+            Rec14& y = HULK_SPM_ND(r14, i);
+            x.a.FUN_0027af00();
+            x.b.FUN_0027af00();
+            x.a.FUN_0027b040(0);
+            x.b.FUN_0027b040(0);
+            x.d1c = 0;
+            x.c.FUN_001db780(&q);
+            x.d18 = 0;
+            x.w20 = 0;
+            x.w16 = 0;
+            x.b26 = 0;
+            x.w24 = 0;
+            x.b27 = 1;
+            x.w22 = 0xffff;
+            y.a = 0;
+            y.b = 0;
+            y.c = 0;
+            y.d = 3.4028235e38f;
+            y.w = 0;
+            y.x = 0xffff;
+        }
+    }
+#endif
 }
 } // namespace fn_001e7470
 #undef E

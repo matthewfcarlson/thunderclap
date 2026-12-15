@@ -15,6 +15,7 @@
 namespace fn_f75938cb {} using namespace fn_f75938cb;
 #include "game/global.h"
 #include "game/script_bind.h"
+#include "game/spm_table.h"   // (wprop2) the placement table past 0x800 (port builds)
 
 // ---- declarations shared by the functions below
 namespace fn_f75938cb {
@@ -2383,18 +2384,24 @@ namespace fn_f75938cb {
 
 // 0x001dbe60 FUN_001dbe60 (94 B): matches/0x001dbe60.cpp
 // sym: ?run@CSPManager_1dbe60@fn_f75938cb@@QAEXXZ
+// (wprop2) the port builds walk hulk_spm_n() items, item i through HULK_SPM_I (game/spm_table.h)
+#if defined(HULK_PORT_ABI)
+#define SPM_NEXT_1dbe60 p = &HULK_SPM_I(entries, i)[0]
+#else
+#define SPM_NEXT_1dbe60 p += 20
+#endif
 void CSPManager_1dbe60::run() {
     int i = index + 1;
-    if (i < 0x800) {
-        short* p = &entries[i][0];
+    if (i < HULK_SPM_N) {
+        short* p = &HULK_SPM_I(entries, i)[0];
         do {
             if (*p == 0) {
                 index = i;
                 return;
             }
             ++i;
-            p += 20;
-        } while (i < 0x800);
+            SPM_NEXT_1dbe60;
+        } while (i < HULK_SPM_N);
     }
     i = 0;
     if (index < 0)
@@ -2406,9 +2413,10 @@ void CSPManager_1dbe60::run() {
             return;
         }
         ++i;
-        p += 20;
+        SPM_NEXT_1dbe60;
     } while (i <= *(volatile int*)&index);
 }
+#undef SPM_NEXT_1dbe60
 
 
 // 0x001dbec0 FUN_001dbec0 (287 B): equivalent/0x001dbec0.cpp
@@ -2455,8 +2463,8 @@ class CSPManager_1dbfe0 {
 };
 int CSPManager_1dbfe0::Find(int x) {
     __int64 key = FUN_00096d80(x);
-    for (int i = 0; i < 2048; i++) {
-        if (entries[i].value == key)
+    for (int i = 0; i < HULK_SPM_N; i++) {
+        if (HULK_SPM_I(entries, i).value == key)
             return i;
     }
     return -1;
@@ -2469,7 +2477,7 @@ namespace fn_f75938cb {
 // sym: ?FUN_001dc070@CSPManager_1dc070@fn_f75938cb@@QAEHPBUKey@2@@Z @27f19064a017 @w28ec4c80f09c @v23cf82381ac4
 // STATUS: equivalent (tools/equiv.py level 3: 5999 inputs, branch coverage 6/6)
 // FUN_001dc070 @ 0x001dc070
-int CSPManager_1dc070::FUN_001dc070(const Key* key) { for (int i = 0; i < 0x800; ++i) { if (entries[i].first == key->first && entries[i].second == key->second) return i; } return -1; }
+int CSPManager_1dc070::FUN_001dc070(const Key* key) { for (int i = 0; i < HULK_SPM_N; ++i) { if (HULK_SPM_I(entries, i).first == key->first && HULK_SPM_I(entries, i).second == key->second) return i; } return -1; }
 
 } // namespace fn_f75938cb
 
@@ -2488,8 +2496,8 @@ hulk_intptr owners::CGrabAction_1dc0b0::FUN_001dc0b0(int index) {
 // 0x001dc0d0 FUN_001dc0d0 (33 B): matches/0x001dc0d0.cpp
 // sym: ?FUN_001dc0d0@Obj_1dc0d0@owners@@QAEHH@Z
 hulk_intptr owners::Obj_1dc0d0::FUN_001dc0d0(hulk_intptr i) {
-    if (((int)i) >= 0 && ((int)i) < 0x800)
-        return vals[((int)i)][0];
+    if (((int)i) >= 0 && ((int)i) < HULK_SPM_N)
+        return HULK_SPM_I(vals, ((int)i))[0];
     return 0;
 }
 
@@ -2503,8 +2511,8 @@ char CSPManager::FUN_001dc100(int key, bool set) {
     if (idx < 0)
         return 0;
     char* base = (char*)this;
-    int link = *(short*)(base + idx * 40 + 0x62a);
-    unsigned char* flags = (unsigned char*)(base + (link + 0x104e) * 20);
+    int link = *(short*)HULK_SPM_PORT(hulk_spm_ip(base, idx) + 0x22, (base + idx * 40 + 0x62a));
+    unsigned char* flags = (unsigned char*)HULK_SPM_PORT(hulk_spm_np(base, link) + 0x10, (base + (link + 0x104e) * 20));
     if (set)
         *flags |= 2;
     else
@@ -2523,9 +2531,9 @@ bool SlotTable_1dc170::FUN_001dc170(const KeyRef* ref, char set)
 {
     int hi = ref->key.hi;
     int lo = ref->key.lo;
-    for (int i = 0; i < 0x800; i++) {
-        if (entries[i].key.lo == lo && entries[i].key.hi == hi) {
-            Slot_1dc170* slot = &slots[entries[i].slot];
+    for (int i = 0; i < HULK_SPM_N; i++) {
+        if (HULK_SPM_I(entries, i).key.lo == lo && HULK_SPM_I(entries, i).key.hi == hi) {
+            Slot_1dc170* slot = &HULK_SPM_ND(slots, HULK_SPM_I(entries, i).slot);
             if (set)
                 slot->flags |= 2;
             else
@@ -2544,8 +2552,8 @@ bool owners::Obj_1dc1f0::FUN_001dc1f0(void* param) {
     if (param) {
         int i = ((CSPManager_nv_1dc1f0*)(((CSPManager*)this)))->FUN_001dc070((char*)param + 8);
         if (i >= 0) {
-            int x = values[i * 20];
-            return ((unsigned char*)this)[(x + 0x104e) * 20] >> 1 & 1;
+            int x = HULK_SPM_PORT(*(short*)(hulk_spm_ip(this, i) + 0x22), values[i * 20]);
+            return HULK_SPM_PORT(*(unsigned char*)(hulk_spm_np(this, x) + 0x10), ((unsigned char*)this)[(x + 0x104e) * 20]) >> 1 & 1;
         }
     }
     return false;
@@ -2557,9 +2565,9 @@ namespace fn_f75938cb {
 // sym: ?target@Obj_1dc230@fn_f75938cb@@QAE_NHH@Z
 bool Obj_1dc230::target(int index, int mode) {
     bool result = false;
-    if (index >= 0 && index < 0x800) {
-        short n = indices[index].value;
-        unsigned short* p = (unsigned short*)((char*)this + (n + 0x104e) * 0x14);
+    if (index >= 0 && index < HULK_SPM_N) {
+        short n = HULK_SPM_I(indices, index).value;
+        unsigned short* p = (unsigned short*)HULK_SPM_PORT(hulk_spm_np(this, n) + 0x10, ((char*)this + (n + 0x104e) * 0x14));
         unsigned short v = *p & 0xf3ff;
         if (mode == 1 || mode == 3)
             v |= 0x400;
@@ -2577,9 +2585,9 @@ bool Obj_1dc230::target(int index, int mode) {
 int Obj_1dc290::get(int index) {
     int result = -1;
     if (index >= 0) {
-        Entry* e = (Entry*)((char*)this + 0x608 + index * 0x28);
+        Entry* e = (Entry*)HULK_SPM_PORT(hulk_spm_ip(this, index), ((char*)this + 0x608 + index * 0x28));
         short state = *(short*)((char*)e + 0x22);
-        if ((*(unsigned char*)((char*)this + (state + 0x104e) * 0x14) & 1) != 0) {
+        if ((*(unsigned char*)HULK_SPM_PORT(hulk_spm_np(this, state) + 0x10, ((char*)this + (state + 0x104e) * 0x14)) & 1) != 0) {
             int* p = (int*)((char*)e + 0x18);
             if (*p != 0)
                 return *(int*)((char*)*(hulk_intptr*)p + 0x40);
@@ -2598,8 +2606,8 @@ int Mixer::FUN_001dc2d0(int index, int value) {
     if (index < 0) {
         return -1;
     }
-    Voice_1dc2d0 *voice = &voices[index];
-    Channel *channel = (Channel *)((char *)this + 0x14608) + voice->channel;
+    Voice_1dc2d0 *voice = &HULK_SPM_I(voices, index);
+    Channel *channel = HULK_SPM_PORT((Channel *)hulk_spm_np(this, voice->channel), (Channel *)((char *)this + 0x14608) + voice->channel);
     if ((channel->flags & 1) && voice->player != 0) {
         voice->player->Play(value, 1);
         int handle = voice->player->tracker->FUN_001d5c70(value);
@@ -2622,9 +2630,9 @@ int CSPManager::FUN_001dc350(char* s) {
     int result = -1;
     int idx = ((CSPManager_nv_1dc350*)this)->Find_001dbfe0(s);
     if (idx >= 0 && s != 0 && *s != 0) {
-        char* entry = (char*)this + 0x608 + idx * 0x28;
+        char* entry = HULK_SPM_PORT(hulk_spm_ip(this, idx), (char*)this + 0x608 + idx * 0x28);
         short v = *(short*)(entry + 0x22);
-        if ((*((unsigned char*)this + (v + 0x104e) * 0x14) & 1) != 0 && *(int*)(entry + 0x18) != 0)
+        if ((*HULK_SPM_PORT((unsigned char*)hulk_spm_np(this, v) + 0x10, ((unsigned char*)this + (v + 0x104e) * 0x14)) & 1) != 0 && *(int*)(entry + 0x18) != 0)
             result = *(int*)(*(hulk_intptr*)(entry + 0x18) + 0x40);
         else
             result = (int)*(signed char*)(entry + 0x26);
@@ -2648,8 +2656,8 @@ void *Target_1dc3b0::FUN_001dc3b0(int idx)
     }
     if (idx < 0)
         return ((Vec3_1dc3b0*)&DAT_004e26ac);
-    Entry_1dc3b0 *e = &entries[idx];
-    Record_1dc3b0 *r = &records[e->recordIndex];
+    Entry_1dc3b0 *e = &HULK_SPM_I(entries, idx);
+    Record_1dc3b0 *r = HULK_SPM_PORT((Record_1dc3b0 *)hulk_spm_np(this, e->recordIndex), &records[e->recordIndex]);
     if ((r->flags & 1) == 0)
         return r;
     Link_1dc3b0 *l = e->link;
@@ -2667,8 +2675,8 @@ bool Table_1dc420::FUN_001dc420(int index, Vec3_1dc420 *pos)
 {
     if (index < 0)
         return false;
-    Slot_1dc420 *slot = &slots[index];
-    Entry_1dc420 *e = &entries[slot->link];
+    Slot_1dc420 *slot = &HULK_SPM_I(slots, index);
+    Entry_1dc420 *e = &HULK_SPM_ND(entries, slot->link);
     if ((e->flags & 1) && slot->target) {
         slot->target->FUN_001d7810(*pos);
         return true;
@@ -2682,7 +2690,7 @@ bool Table_1dc420::FUN_001dc420(int index, Vec3_1dc420 *pos)
 // sym: ?target@Owner_1dc4a0@fn_f75938cb@@QAEMH@Z @7d67f0044b96 @wd41956ccd304 @v33f07184fbf8
 // STATUS: equivalent (tools/equiv.py level 3: 20024 inputs, branch coverage 6/6)
 // FUN_001dc4a0 @ 0x001dc4a0
-hulk_freg Owner_1dc4a0::target(int id) { Vec_1dc4a0 out; Transform_1dc4a0 temp; int n=FUN_001dbfe0(id); if(n<0) return 0.0f; Entry_1dc4a0& e=entries[n]; Flag_1dc4a0* flags=(Flag_1dc4a0*)this; if((flags[e.index+0x104e].bits&1) && e.object) { ((owners::M_22c3b0 *)(e.object->query()))->FUN_0022c3b0((float *)(Vec_1dc4a0 *)(((Vec_1dc4a0*)&DAT_004c6194)), (float *)(Vec_1dc4a0 *)(&out)); } else { e.part.FUN_001db820(&temp); temp.FUN_0022b4d0(((Vec_1dc4a0*)&DAT_004c6194),&out); } return FUN_00224ea0(out.x,out.z)*57.2957763671875f; }
+hulk_freg Owner_1dc4a0::target(int id) { Vec_1dc4a0 out; Transform_1dc4a0 temp; int n=FUN_001dbfe0(id); if(n<0) return 0.0f; Entry_1dc4a0& e=HULK_SPM_I(entries, n); Flag_1dc4a0* flags=(Flag_1dc4a0*)this; if((HULK_SPM_PORT(*(Flag_1dc4a0*)(hulk_spm_np(this, e.index)+0x10), flags[e.index+0x104e]).bits&1) && e.object) { ((owners::M_22c3b0 *)(e.object->query()))->FUN_0022c3b0((float *)(Vec_1dc4a0 *)(((Vec_1dc4a0*)&DAT_004c6194)), (float *)(Vec_1dc4a0 *)(&out)); } else { e.part.FUN_001db820(&temp); temp.FUN_0022b4d0(((Vec_1dc4a0*)&DAT_004c6194),&out); } return FUN_00224ea0(out.x,out.z)*57.2957763671875f; }
 
 
 // 0x001dc550 FUN_001dc550 (272 B): equivalent/0x001dc550.cpp
@@ -2692,8 +2700,8 @@ hulk_freg Owner_1dc4a0::target(int id) { Vec_1dc4a0 out; Transform_1dc4a0 temp; 
 bool CSPManager_1dc550::target(int key,float x,float y,float z) {
  int index=FUN_001dbfe0(key);
  if(index<0) return false;
- Record_1dc550* record=&entries.records[index];
- if((status.flags[record->id].bits&1) && record->node) {
+ Record_1dc550* record=&HULK_SPM_I(entries.records, index);
+ if((HULK_SPM_ND(status.flags, record->id).bits&1) && record->node) {
   Matrix transform;
   transform.FUN_0022b980();
   ((owners::Target_22be40 *)&transform)->FUN_0022be40((const int *)(const Matrix *)(record->node->FUN_001d6b40()));
@@ -2716,8 +2724,8 @@ Vec_1dc660* CSPManager_1dc660::target(Vec_1dc660* out, int id) {
  Vec_1dc660 value; value.x=0; value.y=0; value.z=0;
  int i=FUN_001dbfe0(id);
  if(i>=0) {
-  Record_1dc660* rec=&entries.records[i];
-  if ((flags[rec->index+0x104e].bits&1) && rec->handle) {
+  Record_1dc660* rec=&HULK_SPM_I(entries.records, i);
+  if ((HULK_SPM_PORT(*(Flag_1dc660*)(hulk_spm_np(this, rec->index)+0x10), flags[rec->index+0x104e]).bits&1) && rec->handle) {
    Node* node=((Result_1dc660 *)((owners::C_1d72e0 *)(rec->handle))->FUN_001d72e0())->node;
    if(node) {
     node->update(0);
@@ -2740,8 +2748,8 @@ Vec_1dc660* CSPManager_1dc660::target(Vec_1dc660* out, int id) {
 bool CSPManager_1dc720::FUN_001dc720(int id, Vec_1dc720 position) {
  int i = FUN_001dbfe0(id);
  if(i < 0) return false;
- Record_1dc720* r = &records[i];
- if(!(flags[r->index].bits & 1) || !r->object) return false;
+ Record_1dc720* r = &HULK_SPM_I(records, i);
+ if(!(HULK_SPM_ND(flags, r->index).bits & 1) || !r->object) return false;
  Motion_1dc720* motion = ((State_1dc720 *)((owners::C_1d72e0 *)(((CSPManager_nv_1dc720*)(r->object))))->FUN_001d72e0())->motion;
  if(motion) { motion->v6(0); motion->FUN_002f5a20(&position); }
  else { Vec_1dc720* destination = ((CSPManager_nv_1dc720*)(r->object))->FUN_001d77c0(); *destination = position; }
@@ -2781,8 +2789,8 @@ Vector* CSPManager_1dc810::FUN_001dc810(Vector* output, unsigned int key) {
  DAT_004e26c0 = 3.402823466e+38f;
  DAT_004e26c4 = 3.402823466e+38f;
  }
- Entry_1dc810& entry = entries[index];
- Position_1dc810& position = positions[entry.index];
+ Entry_1dc810& entry = HULK_SPM_I(entries, index);
+ Position_1dc810& position = HULK_SPM_ND(positions, entry.index);
  Vector* source = &position.value;
  if ((position.flags & 1) && entry.attached) source = &entry.attached->position;
  output->x = source->x;
@@ -2800,9 +2808,9 @@ hulk_freg CSPManager_1dc8d0::Get(int key) {
     hulk_freg r = -1.0f;
     int i = Find_001dbfe0(key);
     if (i >= 0) {
-        Slot_1dc8d0* s = &slots[i];
+        Slot_1dc8d0* s = &HULK_SPM_I(slots, i);
         short idx = *(short*)((char*)&s->p2);
-        if ((((Rec_1dc8d0*)this)[idx + 0x104e].flags & 1) && s->e)
+        if ((HULK_SPM_PORT(*(Rec_1dc8d0*)(hulk_spm_np(this, idx) + 0x10), ((Rec_1dc8d0*)this)[idx + 0x104e]).flags & 1) && s->e)
             return s->e->f;
         r = (hulk_freg)s->cnt;
     }
@@ -2814,7 +2822,7 @@ hulk_freg CSPManager_1dc8d0::Get(int key) {
 // sym: ?FUN_001dc940@CSPManager_1dc940@fn_f75938cb@@QAEHH@Z @71f85c9f019c @w08053edb7e6c @v9a5a91f18bcf
 // STATUS: equivalent (tools/equiv.py level 3: 20002 inputs, branch coverage 6/6)
 // FUN_001dc940 @ 0x001dc940
-int CSPManager_1dc940::FUN_001dc940(int key) { int index = FUN_001dbfe0(key); if (index < 0) return 0; Entry &entry = entries[index]; int id = entry.id; if ((((Flag*)this)[id + 0x104e].bits & 1) && entry.linked) return entry.linked->value; return entry.fallback; }
+int CSPManager_1dc940::FUN_001dc940(int key) { int index = FUN_001dbfe0(key); if (index < 0) return 0; Entry &entry = HULK_SPM_I(entries, index); int id = entry.id; if ((HULK_SPM_PORT(*(Flag*)(hulk_spm_np(this, id) + 0x10), ((Flag*)this)[id + 0x104e]).bits & 1) && entry.linked) return entry.linked->value; return entry.fallback; }
 
 
 // 0x001dc9a0 FUN_001dc9a0 (91 B): matches/0x001dc9a0.cpp
@@ -2822,8 +2830,8 @@ int CSPManager_1dc940::FUN_001dc940(int key) { int index = FUN_001dbfe0(key); if
 void CSPManager_1dc9a0::Func(int key, int val) {
     int n = Find_001dbfe0(key);
     if (n >= 0) {
-        Entry_1dc9a0* e = &entries[n];
-        Flag_1dc9a0* f = (Flag_1dc9a0*)((char*)this + 0x14608 + e->index * 20);
+        Entry_1dc9a0* e = &HULK_SPM_I(entries, n);
+        Flag_1dc9a0* f = (Flag_1dc9a0*)HULK_SPM_PORT(hulk_spm_np(this, e->index), ((char*)this + 0x14608 + e->index * 20));
         if ((f->bits & 1) && e->item) {
             ((owners::C_1d63b0 *)(e->item))->FUN_001d63b0(val);
             return;
@@ -2948,7 +2956,7 @@ bool CSPManager_1dccf0::set(int key, unsigned char value) {
     bool result = false;
     int index = find_001dbfe0(key);
     if (index >= 0) {
-        volatile Entry* e = &entries[index];
+        volatile Entry* e = &HULK_SPM_I(entries, index);
         Item* p = e->item;
         if (p) {
             p->value = value;
@@ -2964,13 +2972,13 @@ bool CSPManager_1dccf0::set(int key, unsigned char value) {
 // STATUS: equivalent (tools/equiv.py level 3: 2546 inputs, branch coverage 18/18)
 // FUN_001dcd30 @ 0x001dcd30
 void CSPManager_1dcd30::FUN_001dcd30(int index) {
- if (index < 0 || index > 2048) return;
+ if (index < 0 || index > HULK_SPM_N) return;
  if (count >= 64) {
   int removed = 0;
-  for (int i = 0; i < 2048; ++i) {
-   int slot = (int)((unsigned int)cursor + (unsigned int)i) % 2048;
-   if (entries[slot].active != 0) {
-    unsigned short flags = records[entries[slot].recordIndex].flags;
+  for (int i = 0; i < HULK_SPM_N; ++i) {
+   int slot = (int)((unsigned int)cursor + (unsigned int)i) % HULK_SPM_N;
+   if (HULK_SPM_I(entries, slot).active != 0) {
+    unsigned short flags = HULK_SPM_ND(records, HULK_SPM_I(entries, slot).recordIndex).flags;
     if ((flags & 0x2000) && !(flags & 1)) {
      FUN_001e5bc0(slot);
      ++removed;
@@ -2979,7 +2987,7 @@ void CSPManager_1dcd30::FUN_001dcd30(int index) {
    if (removed >= 5) break;
   }
  }
- records[entries[index].recordIndex].flags |= 0x2000;
+ HULK_SPM_ND(records, HULK_SPM_I(entries, index).recordIndex).flags |= 0x2000;
  ++count;
 }
 
@@ -3230,9 +3238,9 @@ class Obj_1dd2c0 {
 void Obj_1dd2c0::Target(Search_1dd2c0* search, int value) {
     Node* p = ((Node *)((owners::C_1d6660 *)search)->FUN_001d6660());
     while (p) {
-        char* rec = (char*)this + (p->a[0] * 0x28) + 0x608;
+        char* rec = HULK_SPM_PORT(hulk_spm_ip(this, p->a[0]), (char*)this + (p->a[0] * 0x28) + 0x608);
         short n = *(short*)(rec + 0x22);
-        if (*(unsigned char*)((char*)this + (n + 0x104e) * 0x14) & 1) {
+        if (*(unsigned char*)HULK_SPM_PORT(hulk_spm_np(this, n) + 0x10, ((char*)this + (n + 0x104e) * 0x14)) & 1) {
             Worker_1dd2c0* w = *(Worker_1dd2c0**)(rec + 0x18);
             w->Run_0027d4f0(value);
         }
@@ -3273,8 +3281,8 @@ namespace fn_f75938cb {
 // STATUS: equivalent (tools/equiv.py level 3: 3000 inputs, branch coverage 10/10)
 // FUN_001dd330 @ 0x001dd330
 int CSPManager_1dd330::target(void* a,void* b,Source_1dd330* source,unsigned char mark,unsigned char notify,unsigned char flag,unsigned char enabled) {
- if(count>=2048) return -1;
- Item_1dd330* item=&items[nextItem]; Record_1dd330* record=&records[count];
+ if(HULK_SPM_PORT(count>=HULK_SPM_N && !hulk_spm_grow(&nextItem), count>=2048)) return -1;
+ Item_1dd330* item=&HULK_SPM_I(items, nextItem); Record_1dd330* record=&HULK_SPM_ND(records, count);
  item->FUN_001dbba0();
  record->itemIndex=0xffff;
  record->x=0; record->y=0; record->z=0;
@@ -3311,10 +3319,10 @@ namespace fn_f75938cb {
 // 0x001dd470 FUN_001dd470 (176 B): matches/0x001dd470.cpp
 // sym: ?target@Manager_1dd470@fn_f75938cb@@QAE_NHPBUMatrix@2@I@Z
 bool Manager_1dd470::target(int index, const Matrix* matrix, unsigned int option) {
-    if (index < 0 || index >= 2048)
+    if (index < 0 || index >= HULK_SPM_N)
         return false;
-    Entry_1dd470* entry = &entries[index];
-    Position_1dd470* position = &positions[entry->stateIndex];
+    Entry_1dd470* entry = &HULK_SPM_I(entries, index);
+    Position_1dd470* position = &HULK_SPM_ND(positions, entry->stateIndex);
     if ((position->flags & 1) && entry->object) {
         ((CSPManager_nv_1dd470*)(entry->object))->FUN_001d6b60(*matrix, option);
         return true;
@@ -3333,7 +3341,7 @@ bool Manager_1dd470::target(int index, const Matrix* matrix, unsigned int option
 // sym: ?target@Manager_1dd520@fn_f75938cb@@QAE_NHPAUMatrix@2@@Z @80fa192fa5fd @wdfebabb08c89 @v5066b353bbf1
 // STATUS: equivalent (tools/equiv.py level 3: 3000 inputs, branch coverage 8/8)
 // FUN_001dd520 @ 0x001dd520
-bool Manager_1dd520::target(int index, Matrix* out) { if (index < 0 || index >= 2048) return false; Entry_1dd520* entry = &entries[index]; Type* type = &types[entry->type]; if ((type->flags & 1) && entry->object) { Matrix* source = entry->object->v15(); for (int i=0;i<16;++i) out->words[i]=source->words[i]; return true; } out->FUN_0022b980(); Rotation_1dd520 rotation; entry->orientation.FUN_001db820(&rotation); rotation.FUN_0022b650(out); out->words[12]=type->position[0]; out->words[13]=type->position[1]; out->words[14]=type->position[2]; return true; }
+bool Manager_1dd520::target(int index, Matrix* out) { if (index < 0 || index >= HULK_SPM_N) return false; Entry_1dd520* entry = &HULK_SPM_I(entries, index); Type* type = &HULK_SPM_ND(types, entry->type); if ((type->flags & 1) && entry->object) { Matrix* source = entry->object->v15(); for (int i=0;i<16;++i) out->words[i]=source->words[i]; return true; } out->FUN_0022b980(); Rotation_1dd520 rotation; entry->orientation.FUN_001db820(&rotation); rotation.FUN_0022b650(out); out->words[12]=type->position[0]; out->words[13]=type->position[1]; out->words[14]=type->position[2]; return true; }
 
 
 // 0x001dd5d0 FUN_001dd5d0 (134 B): equivalent/0x001dd5d0.cpp
@@ -3345,14 +3353,14 @@ bool Registry_1dd5d0::GetPosition(const Id_1dd5d0 *key, Vec3_1dd5d0 *out)
     unsigned int lo = key->lo;
     unsigned int hi = key->hi;
     int i;
-    for (i = 0; i < 0x800; i++) {
-        if (entries[i].id.lo == lo && entries[i].id.hi == hi)
+    for (i = 0; i < HULK_SPM_N; i++) {
+        if (HULK_SPM_I(entries, i).id.lo == lo && HULK_SPM_I(entries, i).id.hi == hi)
             break;
     }
-    if (i == 0x800)
+    if (i == HULK_SPM_N)
         return false;
-    Entry_1dd5d0 *e = &entries[i];
-    Slot_1dd5d0 *s = &slots[e->slot];
+    Entry_1dd5d0 *e = &HULK_SPM_I(entries, i);
+    Slot_1dd5d0 *s = &HULK_SPM_ND(slots, e->slot);
     const Vec3_1dd5d0 *src = &s->pos;
     if ((s->flags & 1) && e->anchor != 0)
         src = e->anchor->FUN_001d6b40();
@@ -3462,15 +3470,15 @@ bool Registry_1dd660::FUN_001dd660(Key_1dd660 *key, V3_1dd660 *out)
     int lo = key->lo;
     int hi = key->hi;
     int i;
-    for (i = 0; i < 0x800; i++) {
-        if (entries[i].keyLo == lo && entries[i].keyHi == hi)
+    for (i = 0; i < HULK_SPM_N; i++) {
+        if (HULK_SPM_I(entries, i).keyLo == lo && HULK_SPM_I(entries, i).keyHi == hi)
             break;
     }
-    if (i >= 0x800)
+    if (i >= HULK_SPM_N)
         return false;
 
-    Entry_1dd660 *e = &entries[i];
-    Slot_1dd660 *s = &slots[e->slot];
+    Entry_1dd660 *e = &HULK_SPM_I(entries, i);
+    Slot_1dd660 *s = &HULK_SPM_ND(slots, e->slot);
     Frame_1dd660 f;
     f.v.x = 0.0f;
     f.v.y = 0.75f;
@@ -3500,26 +3508,26 @@ namespace fn_f75938cb {
 // sym: ?FUN_001dd7b0@Table@fn_f75938cb@@QAE_NPBUKey@2@@Z @bdec5271a609 @w0a3ac6614461 @v07e0e6c260f1
 // STATUS: equivalent (tools/equiv.py level 3: 857 inputs, branch coverage 7/8, incomplete)
 // FUN_001dd7b0 @ 0x001dd7b0
-bool Table::FUN_001dd7b0(const Key *key) { for (int i = 0; i < 0x800; ++i) { if (entries[i].first == key->first && entries[i].second == key->second) return true; } return false; }
+bool Table::FUN_001dd7b0(const Key *key) { for (int i = 0; i < HULK_SPM_N; ++i) { if (HULK_SPM_I(entries, i).first == key->first && HULK_SPM_I(entries, i).second == key->second) return true; } return false; }
 
 
 // 0x001dd800 FUN_001dd800 (50 B): matches/0x001dd800.cpp
 // sym: ?target@Obj_1dd800@fn_f75938cb@@QAE_NH@Z
 bool Obj_1dd800::target(int index) {
-    if (index < 0 || index >= 0x800)
+    if (index < 0 || index >= HULK_SPM_N)
         return false;
-    short v = rec[index].index;
-    return *((unsigned char*)this + (v + 0x104e) * 0x14) & 1;
+    short v = HULK_SPM_I(rec, index).index;
+    return *HULK_SPM_PORT((unsigned char*)hulk_spm_np(this, v) + 0x10, ((unsigned char*)this + (v + 0x104e) * 0x14)) & 1;
 }
 
 
 // 0x001dd840 FUN_001dd840 (76 B): matches/0x001dd840.cpp
 // sym: ?Set@Obj_1dd840@fn_f75938cb@@QAEXHE@Z
 void Obj_1dd840::Set(int n, unsigned char value) {
-    if (n >= 0 && n < 0x800) {
-        Entry* e = &entries[n];
+    if (n >= 0 && n < HULK_SPM_N) {
+        Entry* e = &HULK_SPM_I(entries, n);
         int i = e->index;
-        if ((*(unsigned char*)((char*)this + (i + 0x104e) * 0x14) & 1) && e->p) {
+        if ((*(unsigned char*)HULK_SPM_PORT(hulk_spm_np(this, i) + 0x10, ((char*)this + (i + 0x104e) * 0x14)) & 1) && e->p) {
             Result_1dd840* r = ((Result_1dd840 *)((owners::C_1d72e0 *)(e->p))->FUN_001d72e0());
             if (r && r->p)
                 *((unsigned char*)r->p + 0x72) = value;
@@ -3539,9 +3547,9 @@ struct Entry { char pad0[0x18]; Node* node; char pad1[6]; short slot; char pad2[
 struct Flag { char pad[0x10]; unsigned char bits; char rest[3]; };
 struct Owner { char pad0[0x608]; Entry entries[0x800]; Flag flags[1]; void FUN_001dd890(int index, unsigned char value); };
 void Owner::FUN_001dd890(int index, unsigned char value) {
-    if (index < 0 || index >= 0x800) return;
-    Entry& entry = entries[index];
-    Flag& flag = flags[entry.slot];
+    if (index < 0 || index >= HULK_SPM_N) return;
+    Entry& entry = HULK_SPM_I(entries, index);
+    Flag& flag = HULK_SPM_ND(flags, entry.slot);
     if (value) flag.bits |= 0x10;
     else flag.bits &= 0xef;
     if ((flag.bits & 1) && entry.node) entry.node->enabled = value;
@@ -3564,9 +3572,9 @@ struct Controller {
     void FUN_001dd8e0(int index, unsigned char enabled);
 };
 void Controller::FUN_001dd8e0(int index, unsigned char enabled) {
-    if (index < 0 || index >= 0x800) return;
-    Entry& entry = entries[index];
-    State& state = states[entry.stateIndex];
+    if (index < 0 || index >= HULK_SPM_N) return;
+    Entry& entry = HULK_SPM_I(entries, index);
+    State& state = HULK_SPM_ND(states, entry.stateIndex);
     if (enabled) state.flags |= 0x20;
     else state.flags &= 0xdf;
     if ((state.flags & 1) && entry.linked)
@@ -3579,10 +3587,10 @@ namespace fn_f75938cb {
 // 0x001dd930 FUN_001dd930 (88 B): matches/0x001dd930.cpp
 // sym: ?Run@Obj_1dd930@fn_f75938cb@@QAE_NHPAUHelper_1dd930@2@@Z
 bool Obj_1dd930::Run(int index, Helper_1dd930* arg) {
-    if (index < 0 || index >= 0x800)
+    if (index < 0 || index >= HULK_SPM_N)
         return false;
-    Entry_1dd930* e = &entries[index];
-    if ((((char*)this)[(e->index + 0x104e) * 0x14] & 1) && e->ptr != 0) {
+    Entry_1dd930* e = &HULK_SPM_I(entries, index);
+    if ((HULK_SPM_PORT(hulk_spm_np(this, e->index)[0x10], ((char*)this)[(e->index + 0x104e) * 0x14]) & 1) && e->ptr != 0) {
         arg->Use_0027af70((void*)(e->ptr + 8));
         return true;
     }
@@ -3594,11 +3602,11 @@ bool Obj_1dd930::Run(int index, Helper_1dd930* arg) {
 // 0x001dd9e0 FUN_001dd9e0 (78 B): matches/0x001dd9e0.cpp
 // sym: ?Target@Obj_1dd9e0@fn_f75938cb@@QAEEH@Z
 unsigned char Obj_1dd9e0::Target(int index) {
-    if (index < 0 || index >= 0x800)
+    if (index < 0 || index >= HULK_SPM_N)
         return 0;
-    Entry_1dd9e0* e = &entries[index];
+    Entry_1dd9e0* e = &HULK_SPM_I(entries, index);
     int i = e->index + 0x104e;
-    if ((*(unsigned char*)((char*)this + i * 0x14) & 1) && e->node && e->node->next)
+    if ((*(unsigned char*)HULK_SPM_PORT(hulk_spm_np(this, e->index) + 0x10, ((char*)this + i * 0x14)) & 1) && e->node && e->node->next)
         return e->node->next->Check_00078b20();
     return 1;
 }
@@ -3614,8 +3622,8 @@ struct Entry { char pad[17]; unsigned char flags; char rest[2]; };
 struct Mapping { short entry; char rest[38]; };
 struct Object { char pad[0x62a]; union { Mapping mappings[0x800]; struct { char gap[0x14608-0x62a]; Entry entries[1]; } table; } fields; unsigned char FUN_001dda30(int index, unsigned char enabled); };
 unsigned char Object::FUN_001dda30(int index, unsigned char enabled) {
-    if (index < 0 || index >= 0x800) return 0;
-    Entry &entry = fields.table.entries[fields.mappings[index].entry];
+    if (index < 0 || index >= HULK_SPM_N) return 0;
+    Entry &entry = HULK_SPM_ND(fields.table.entries, HULK_SPM_I(fields.mappings, index).entry);
     if (enabled) entry.flags |= 0x10;
     else entry.flags &= 0xef;
     return 1;
@@ -3627,10 +3635,10 @@ namespace fn_f75938cb {
 // 0x001dda80 FUN_001dda80 (53 B): matches/0x001dda80.cpp
 // sym: ?check@CSPManager_1dda80@fn_f75938cb@@QAEEH@Z
 unsigned char CSPManager_1dda80::check(int index) {
-    if (index < 0 || index >= 0x800)
+    if (index < 0 || index >= HULK_SPM_N)
         return 0;
-    short n = *(short*)((char*)this + 0x62a + index * 40);
-    return ((Bits*)((char*)this + (n + 0x104e) * 20))->b;
+    short n = *(short*)HULK_SPM_PORT(hulk_spm_ip(this, index) + 0x22, ((char*)this + 0x62a + index * 40));
+    return ((Bits*)HULK_SPM_PORT(hulk_spm_np(this, n) + 0x10, ((char*)this + (n + 0x104e) * 20)))->b;
 }
 
 
@@ -3639,8 +3647,8 @@ unsigned char CSPManager_1dda80::check(int index) {
 void CSPManager_1ddb30::Set(int id, unsigned char v) {
     int i = Find_001dbfe0(id);
     if (i >= 0) {
-        Entry* e = &entries[i];
-        if (((Record*)this)[(short)e->x + 0x104e].flags & 1) {
+        Entry* e = &HULK_SPM_I(entries, i);
+        if (HULK_SPM_PORT(*(Record*)(hulk_spm_np(this, (short)e->x) + 0x10), ((Record*)this)[(short)e->x + 0x104e]).flags & 1) {
             Obj* o = (Obj*)e->obj;
             if (o)
                 o->flag = v;
@@ -3654,9 +3662,9 @@ void CSPManager_1ddb30::Set(int id, unsigned char v) {
 void CSPManager_1ddb80::Set(int id, unsigned char v) {
     int i = Find_001dbfe0(id);
     if (i >= 0) {
-        Entry* e = &entries[i];
+        Entry* e = &HULK_SPM_I(entries, i);
         int j = e->n + 0x104e;
-        if (((char*)this)[j * 20] & 1) {
+        if (HULK_SPM_PORT(hulk_spm_np(this, e->n)[0x10], ((char*)this)[j * 20]) & 1) {
             char* p = e->p;
             if (p)
                 p[0x1a1] = v;
@@ -3688,9 +3696,9 @@ class CSPManager_1ddbd0 {
 void CSPManager_1ddbd0::Run(int id, int v) {
     int n = Find_001dbfe0(id);
     if (n >= 0) {
-        Item* p = &items[n];
+        Item* p = &HULK_SPM_I(items, n);
         int k = p->a + 0x104e;
-        if (((char*)this)[k * 20] & 1) {
+        if (HULK_SPM_PORT(hulk_spm_np(this, p->a)[0x10], ((char*)this)[k * 20]) & 1) {
             Obj* o = p->obj;
             if (o)
                 ((owners::C_1d6cc0 *)o)->FUN_001d6cc0(v);
@@ -3710,8 +3718,8 @@ void CSPManager_1ddc20::FUN_001ddc20(int key, const char *name)
     int i = FUN_001dbfe0(key);
     if (i < 0)
         return;
-    Entry_1ddc20 *e = &entries[i];
-    if (!(slots[e->slot].flags & 1))
+    Entry_1ddc20 *e = &HULK_SPM_I(entries, i);
+    if (!(HULK_SPM_ND(slots, e->slot).flags & 1))
         return;
     if (e->obj == 0)
         return;
@@ -3742,8 +3750,8 @@ const char *CSPManager_1ddcc0::FUN_001ddcc0(int key)
     int idx = FUN_001dbfe0(key);
     if (idx < 0)
         return 0;
-    Slot_1ddcc0 *s = &slots[idx];
-    if ((pools[s->id].flags & 1) == 0)
+    Slot_1ddcc0 *s = &HULK_SPM_I(slots, idx);
+    if ((HULK_SPM_ND(pools, s->id).flags & 1) == 0)
         return 0;
     if (s->brain == 0)
         return 0;
@@ -3786,9 +3794,9 @@ class CSPManager_1ddd50 {
 void CSPManager_1ddd50::Set(int key, int value) {
     int i = Find_001dbfe0(key);
     if (i >= 0) {
-        Item* p = &items[i];
+        Item* p = &HULK_SPM_I(items, i);
         int n = p->index + 0x104e;
-        if (((char*)this)[n * 20] & 1) {
+        if (HULK_SPM_PORT(hulk_spm_np(this, p->index)[0x10], ((char*)this)[n * 20]) & 1) {
             Obj* o = p->obj;
             if (o)
                 o->value = value;
@@ -3822,9 +3830,9 @@ class CSPManager_1ddda0 {
 float CSPManager_1ddda0::get(int x) {
     int i = find_001dbfe0(x);
     if (i >= 0) {
-        Item* p = &items[i];
+        Item* p = &HULK_SPM_I(items, i);
         int n = p->index + 0x104e;
-        if (flags[n * 20] & 1) {
+        if (HULK_SPM_PORT(hulk_spm_np(this, p->index)[0x10], flags[n * 20]) & 1) {
             Obj* o = p->ptr;
             if (o)
                 return o->val;
@@ -4343,10 +4351,10 @@ void Pool_1dec10::FUN_001dec10()
     q.y = 0.0f;
     q.z = 0.0f;
     q.w = 1.0f;
-    for (i = 0x800; i != 0; i--) {
-        Slot_1dec10 *s = &slots[0x800 - i];
+    for (i = HULK_SPM_N; i != 0; i--) {
+        Slot_1dec10 *s = &HULK_SPM_I(slots, HULK_SPM_N - i);
         if (s->active != 0) {
-            Rec *r = &recs[s->recIndex];
+            Rec *r = &HULK_SPM_ND(recs, s->recIndex);
             if (r->s10 & 1) {
                 if (s->res) {
                     s->res->vfn1();
@@ -4373,7 +4381,7 @@ void Pool_1dec10::FUN_001dec10()
         s->field27 = 1;
     }
     for (i = 0; i < recCount; i++) {
-        Rec *r = &recs[i];
+        Rec *r = &HULK_SPM_ND(recs, i);
         r->a = 0;
         r->b = 0;
         r->c = 0;
@@ -4386,6 +4394,9 @@ void Pool_1dec10::FUN_001dec10()
     f1ec58 = 0;
     f1e60c = 0;
     f1e610 = 0;
+#if defined(HULK_PORT_ABI)
+    hulk_spm_cap = 0x800;   // (wprop2) every item and node is free again: the original's table
+#endif
 }
 
 
@@ -4397,14 +4408,14 @@ void Pool_1dec10::FUN_001dec10()
 void Manager_1deda0::FUN_001deda0(Key_1deda0 *key)
 {
     int i;
-    for (i = 0; i < 0x800; i++) {
-        if (entries[i].keyLo == key->lo && entries[i].keyHi == key->hi)
+    for (i = 0; i < HULK_SPM_N; i++) {
+        if (HULK_SPM_I(entries, i).keyLo == key->lo && HULK_SPM_I(entries, i).keyHi == key->hi)
             break;
     }
-    if (i >= 0x800)
+    if (i >= HULK_SPM_N)
         return;
-    Entry_1deda0 *e = &entries[i];
-    Slot_1deda0 *s = &slots[e->slot];
+    Entry_1deda0 *e = &HULK_SPM_I(entries, i);
+    Slot_1deda0 *s = &HULK_SPM_ND(slots, e->slot);
     if (!(s->flags & 0x300))
         return;
     char *t = (char *)FUN_001b6580() + 0x594;
@@ -4816,10 +4827,10 @@ bool Manager_1df400::FUN_001df400(Arg_1df400 id, int a2, int a3, int a4, const c
 // FUN_001df4c0: is the entry's owner away from the origin
 char Manager_1df4c0::FUN_001df4c0(int index)
 {
-    if (index < 0 || index >= 0x800)
+    if (index < 0 || index >= HULK_SPM_N)
         return 0;
-    Entry_1df4c0 *e = &entries[index];
-    if (!(slots[e->slot].flags & 1))
+    Entry_1df4c0 *e = &HULK_SPM_I(entries, index);
+    if (!(HULK_SPM_ND(slots, e->slot).flags & 1))
         return 0;
     if (e->owner == 0)
         return 0;
@@ -9486,8 +9497,8 @@ public:
 
 Prop_1e2940 *Mgr_1e2940::F(int idx)
 {
-    Slot_1e2940 *slot = &slots[idx];
-    Entry_1e2940 *ent = &entries[slot->entry];
+    Slot_1e2940 *slot = &HULK_SPM_ND(slots, idx);
+    Entry_1e2940 *ent = &HULK_SPM_I(entries, slot->entry);
     if (slot->flags & 1)
         return 0;
     slot->flags = slot->flags | 1;
@@ -9529,8 +9540,8 @@ Prop_1e2940 *Mgr_1e2940::F(int idx)
     prop->v0();
     for (Node *n = ent->list; n; n = n->next) {
         if (n->value >= 0) {
-            int s = entries[n->value].s22;
-            if (!(slots[s].flags & 1))
+            int s = HULK_SPM_I(entries, n->value).s22;
+            if (!(HULK_SPM_ND(slots, s).flags & 1))
                 F(s);
         }
     }
@@ -9765,8 +9776,8 @@ int Inventory_1e2ed0::FUN_001e2ed0(int idx, int lo, int hi)
         return -1;
     Indexer_1e2ed0 *indexer;
     bool direct;
-    Entry_1e2ed0 *e = &entries[idx];
-    Slot_1e2ed0 *s = &slots[e->slot];
+    Entry_1e2ed0 *e = &HULK_SPM_I(entries, idx);
+    Slot_1e2ed0 *s = &HULK_SPM_ND(slots, e->slot);
     if ((s->flags & 1) && e->skel) {
         indexer = e->skel->indexer;
         direct = true;
@@ -9827,9 +9838,9 @@ struct Flags_1e3020 { unsigned char flags; char pad[19]; };
 struct Game_1e3020 { char pad[0x608]; Record_1e3020 records[0x704]; char rest[0x14618 - 0x608 - 0x704*40]; Flags_1e3020 flags[0x800]; char rest2[0x1e830 - 0x14618 - 0x800*20]; Owner_1e3020 *owner; int FUN_001e3020(int index,int key1,int key2); };
 int Game_1e3020::FUN_001e3020(int index,int key1,int key2) {
  if(index < 0) return -1;
- Record_1e3020 &r=records[index];
+ Record_1e3020 &r=HULK_SPM_I(records, index);
  Prop_1e3020 *p;
- if((flags[r.type].flags & 1) && r.linked) p=r.linked->prop;
+ if((HULK_SPM_ND(flags, r.type).flags & 1) && r.linked) p=r.linked->prop;
  else { int a=r.key1,b=r.key2; Service_1e3020 *s=owner->provider->FUN_000862a0(); Resolver_1e3020 *v=s->FUN_00203d70(); content::LoadInventory::DynamicCaster<CSPHulkProp> caster; p=v->find(&caster,a,b); if(!p) return -1; }
  Inventory_1e3020 *inv=p->FUN_001d4fc0();
  if(!inv) return -1;
@@ -9868,8 +9879,8 @@ struct Flag_1e30f0 { unsigned flags; char pad[16]; };
 struct CSPManager_1e30f0 { char pad[0x608]; Record_1e30f0 records[1923]; char rest[0x14618-0x608-1923*40]; Flag_1e30f0 flags[2073]; char tail[0x1e830-0x14618-2073*20]; Owner_1e30f0* owner; int FUN_001dbfe0(unsigned); void target(unsigned id,unsigned value); };
 void CSPManager_1e30f0::target(unsigned id,unsigned value) {
  int n=FUN_001dbfe0(id); if(n<0) return;
- Record_1e30f0* r=&records[n];
- if((flags[r->type].flags&1) && r->object) { r->object->FUN_0027e760(value); return; }
+ Record_1e30f0* r=&HULK_SPM_I(records, n);
+ if((HULK_SPM_ND(flags, r->type).flags&1) && r->object) { r->object->FUN_0027e760(value); return; }
  unsigned k1=r->key1,k2=r->key2;
  Provider_1e30f0* p=owner->context->FUN_000862a0();
  Inventory_1e30f0* inv=p->FUN_00203d70();
@@ -10051,9 +10062,9 @@ int CSPManager_1e32b0::FUN_001e32b0(int name)
     int idx = FUN_001dbfe0(name);
     if (idx < 0)
         return 0;
-    Entry_1e32b0 *e = &entries[idx];
+    Entry_1e32b0 *e = &HULK_SPM_I(entries, idx);
     Slot_1e32b0 *slots = (Slot_1e32b0 *)this;
-    if ((slots[e->group + 0x104e].flags & 1) && e->part != 0)
+    if ((HULK_SPM_PORT(*(Slot_1e32b0 *)(hulk_spm_np(this, e->group) + 0x10), slots[e->group + 0x104e]).flags & 1) && e->part != 0)
         return e->part->item->FUN_001d5dd0(e->part->key);
 
     Factory_1e32b0 *fa = DAT_004dd700->holder->FUN_000862a0()->FUN_00203d70();
@@ -10173,9 +10184,9 @@ int CSPManager_1e3360::FUN_001e3360(int name)
     int idx = FUN_001dbfe0(name);
     if (idx < 0)
         return 0;
-    Entry_1e3360 *e = &entries[idx];
+    Entry_1e3360 *e = &HULK_SPM_I(entries, idx);
     Slot_1e3360 *slots = (Slot_1e3360 *)this;
-    if ((slots[e->group + 0x104e].flags & 1) && e->part != 0)
+    if ((HULK_SPM_PORT(*(Slot_1e3360 *)(hulk_spm_np(this, e->group) + 0x10), slots[e->group + 0x104e]).flags & 1) && e->part != 0)
         return e->part->item->FUN_001d5e80(e->part->key);
 
     Factory_1e3360 *fa = DAT_004dd700->holder->FUN_000862a0()->FUN_00203d70();
@@ -10601,14 +10612,14 @@ void __cdecl FUN_001e4210(Elem20 *first, Elem20 *mid, Elem20 *last)
 // FUN_001e4310 @ 0x001e4310
 int CSPManager_1e4310::FUN_001e4310(Info_1e4310 *info, const Key_1e4310 *key, int unused, int a, int b, int c, int d)
 {
-    for (int i = 0; i < 0x800; i++) {
-        if (entries[i].lo == key->lo && entries[i].hi == key->hi)
+    for (int i = 0; i < HULK_SPM_N; i++) {
+        if (HULK_SPM_I(entries, i).lo == key->lo && HULK_SPM_I(entries, i).hi == key->hi)
             return 0;
     }
     int idx = FUN_001dd330(key, &info->pos, a, b, c, d, 1);
     if (idx == -1)
         return 0;
-    return FUN_001e2940(entries[idx].id);
+    return FUN_001e2940(HULK_SPM_I(entries, idx).id);
 }
 
 } // namespace fn_f75938cb
@@ -11620,8 +11631,8 @@ void Manager_1e5980::FUN_001e5980(int idx)
         Quat_1e5980 rot;
     } fr;
 
-    Entry20 *ent = &entries[idx];
-    Entry40 *slot = &slots[ent->slotIndex];
+    Entry20 *ent = &HULK_SPM_ND(entries, idx);
+    Entry40 *slot = &HULK_SPM_I(slots, ent->slotIndex);
     if (!(ent->flagsLo & 1))
         return;
 
@@ -11761,13 +11772,13 @@ public:
 
 void CSPManager_1e5bc0::FUN_001e5bc0(int idx)
 {
-    if (idx < 0 || idx >= 0x800)
+    if (idx < 0 || idx >= HULK_SPM_N)
         return;
-    Item_1e5bc0* it = &items[idx];
+    Item_1e5bc0* it = &HULK_SPM_I(items, idx);
     if (it->s16 == 0)
         return;
     int ni = it->s22;
-    Node* n = &nodes[ni];
+    Node* n = &HULK_SPM_ND(nodes, ni);
     if (n->flags & 1) {
         FUN_001e5980(ni);
         if (it->s16 == 0)
@@ -11783,7 +11794,8 @@ void CSPManager_1e5bc0::FUN_001e5bc0(int idx)
     // it: two nodes for one item, the room's unload released the other one, and its live prop outlived the room's
     // pool (an indirect call through its freed animation; co-op streaming with more than 20 rooms resident, 116489).
     // The original never fills the table (its 20 rooms), so the cursor is always free here and nothing changes.
-    if (pad1e608 >= 0 && pad1e608 < 0x800 && items[pad1e608].s16 != 0)
+    // (wprop2) The adders now grow the table instead (game/spm_table.h); this still covers a table at its ceiling.
+    if (pad1e608 >= 0 && pad1e608 < HULK_SPM_N && HULK_SPM_I(items, pad1e608).s16 != 0)
         pad1e608 = idx;
 #endif
     int last = c - 1;
@@ -11791,38 +11803,38 @@ void CSPManager_1e5bc0::FUN_001e5bc0(int idx)
     if (ni != last) {
         if (ni < a) {
             if (ni != a - 1) {
-                nodes[ni] = nodes[a - 1];
-                items[nodes[ni].item].s22 = (short)ni;
+                HULK_SPM_ND(nodes, ni) = HULK_SPM_ND(nodes, a - 1);
+                HULK_SPM_I(items, HULK_SPM_ND(nodes, ni).item).s22 = (short)ni;
                 e = a - 1;
             }
             if (b <= c - 1) {
-                nodes[e] = nodes[b];
-                items[nodes[e].item].s22 = (short)e;
+                HULK_SPM_ND(nodes, e) = HULK_SPM_ND(nodes, b);
+                HULK_SPM_I(items, HULK_SPM_ND(nodes, e).item).s22 = (short)e;
                 e = b;
             }
             if (e < c - 1) {
-                nodes[e] = nodes[c - 1];
-                items[nodes[e].item].s22 = (short)e;
+                HULK_SPM_ND(nodes, e) = HULK_SPM_ND(nodes, c - 1);
+                HULK_SPM_I(items, HULK_SPM_ND(nodes, e).item).s22 = (short)e;
             }
             a = a - 1;
             b = b - 1;
         } else if (ni <= b && b <= last) {
             if (ni != b) {
-                nodes[ni] = nodes[b];
-                items[nodes[ni].item].s22 = (short)ni;
+                HULK_SPM_ND(nodes, ni) = HULK_SPM_ND(nodes, b);
+                HULK_SPM_I(items, HULK_SPM_ND(nodes, ni).item).s22 = (short)ni;
                 e = b;
             }
             if (e < c - 1) {
-                nodes[e] = nodes[c - 1];
-                items[nodes[e].item].s22 = (short)e;
+                HULK_SPM_ND(nodes, e) = HULK_SPM_ND(nodes, c - 1);
+                HULK_SPM_I(items, HULK_SPM_ND(nodes, e).item).s22 = (short)e;
             }
             b = b - 1;
         } else {
-            nodes[ni] = nodes[c - 1];
-            items[nodes[ni].item].s22 = (short)ni;
+            HULK_SPM_ND(nodes, ni) = HULK_SPM_ND(nodes, c - 1);
+            HULK_SPM_I(items, HULK_SPM_ND(nodes, ni).item).s22 = (short)ni;
         }
     }
-    Node* t = &nodes[c - 1];
+    Node* t = &HULK_SPM_ND(nodes, c - 1);
     t->w0 = 0;
     t->w4 = 0;
     t->w8 = 0;
@@ -11838,3 +11850,27 @@ void CSPManager_1e5bc0::FUN_001e5bc0(int idx)
 }
 } // namespace fn_001e5bc0
 
+
+#if defined(HULK_PORT_ABI)
+// (wprop2) game/spm_table.h: the placement table past 0x800, module game state (wasm_port.py's hulk_game_state section)
+extern "C" int hulk_spm_cap = 0;
+extern "C" int hulk_spm_max = 0;
+extern "C" int hulk_spm_refused = 0;
+extern "C" unsigned char hulk_spm_items[(HULK_SPM_MAX - 0x800) * 0x28] = {};
+extern "C" unsigned char hulk_spm_nodes[(HULK_SPM_MAX - 0x800) * 0x14] = {};
+// An add (0x001dd330, CSPManager::vfunc_1 0x001e5f10) that finds every item and node in use: the next 0x800 entries
+// join the table and the free-item cursor goes to the first of them (every item below it is in use, the cursor the
+// original's adders fill without looking), or, at the ceiling, the add is refused as the original refuses it.
+extern "C" int hulk_spm_grow(int* cursor) {
+    int n = hulk_spm_n();
+    int top = hulk_wsm_rooms > 20 ? HULK_SPM_MAX : 0x800;   // more rooms than the original's 20 stream in
+    hulk_spm_max = top;
+    if (n >= top) {
+        hulk_spm_refused++;
+        return 0;
+    }
+    hulk_spm_cap = n + 0x800 < top ? n + 0x800 : top;
+    *cursor = n;
+    return 1;
+}
+#endif
